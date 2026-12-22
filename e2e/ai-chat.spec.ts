@@ -68,7 +68,7 @@ const addedRound = {
   startSeconds: 0,
   durationSeconds: 20,
   question: 'Quel est ce morceau ?',
-  options: ['Queen — Bohemian Rhapsody', 'ABBA', 'Toto', 'Europe'],
+  options: ['Bohemian Rhapsody', 'ABBA', 'Toto', 'Europe'],
   correctIndex: 0,
   answerLabel: 'Queen — Bohemian Rhapsody',
 };

@@ -354,7 +354,8 @@ describe('Chat IA — serveur configuré', () => {
       answerLabel: 'Queen — Bohemian Rhapsody',
       correctIndex: 0,
     });
-    expect(body.rounds[1].options[0]).toBe('Queen — Bohemian Rhapsody');
+    expect(body.rounds[1].options[0]).toBe('Bohemian Rhapsody');
+    expect(body.rounds[1].options).not.toContain('Queen — Bohemian Rhapsody');
     // Une seule recherche de preview (le morceau ajouté), jamais pour l'existant.
     expect(previewFetch).toHaveBeenCalledTimes(1);
     expect(youtubeSearch).not.toHaveBeenCalled();

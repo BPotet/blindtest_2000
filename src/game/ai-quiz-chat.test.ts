@@ -275,7 +275,66 @@ describe('AiQuizChat — édition conversationnelle', () => {
     const body = JSON.parse(String((llmFetch.mock.calls[0] as any)[1].body));
     expect(body.messages[0].role).toBe('system');
     expect(body.messages[0].content).toMatch(/DONNÉES NON FIABLES/);
+    expect(body.messages[0].content).toMatch(/titres de morceaux seuls/i);
     expect(body.messages.at(-1).content).toMatch(/Brouillon courant/);
+    expect(result.rounds[0].options).toEqual([
+      'Bohemian Rhapsody',
+      'We Will Rock You',
+      "Don't Stop Me Now",
+      'Under Pressure',
+    ]);
+  });
+
+  it('normalise en titres seuls un ajout LLM où seule la bonne proposition porte l’artiste', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Ajouté.',
+        operations: [
+          {
+            op: 'add',
+            rounds: [
+              candidate({
+                options: [
+                  'Queen — Bohemian Rhapsody',
+                  'We Will Rock You',
+                  "Don't Stop Me Now",
+                  'Under Pressure',
+                ],
+              }),
+            ],
+          },
+        ],
+      }),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({
+        itunes: [{ match: 'bohemian', track: itunesTrack() }],
+      }) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      apiKey: 'sk-test-secret',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message: 'Ajoute Bohemian Rhapsody',
+      draft: emptyDraft(),
+    });
+    expect(result.rounds[0]).toMatchObject({
+      options: [
+        'Bohemian Rhapsody',
+        'We Will Rock You',
+        "Don't Stop Me Now",
+        'Under Pressure',
+      ],
+      correctIndex: 0,
+      answerLabel: 'Queen — Bohemian Rhapsody',
+    });
+    expect(result.rounds[0].options.some((option) => option.includes('Queen'))).toBe(false);
   });
 
   it('réserve YouTube au repli quand aucun extrait officiel n’existe', async () => {
@@ -791,7 +850,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
   });
 
-  it('contrôle la cohérence titre / réponse révélée et canonicalise si options + answerLabel sont fournis', async () => {
+  it('contrôle la cohérence titre / réponse révélée et n’injecte jamais answerLabel dans les options', async () => {
     const round = draftRound({
       previewTitle: 'La vie en rose',
       previewArtist: 'Édith Piaf',
@@ -833,14 +892,37 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(titleOnly.rounds[0].options[0]).toBe('La vie en rose');
     expect(titleOnly.rounds[0].answerLabel).toBe('Édith Piaf — La vie en rose');
 
-    // Options + answerLabel explicitement fournis : la bonne proposition reprend
-    // le libellé révélé (comportement historique).
+    // Options + answerLabel explicitement fournis : la réponse révélée est mise
+    // à jour mais n'est jamais réinjectée dans les options (titres seuls).
     const canonical = await run({
       options: ['La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
       answerLabel: 'Édith Piaf — La vie en rose (1946)',
     });
-    expect(canonical.rounds[0].options[0]).toBe('Édith Piaf — La vie en rose (1946)');
+    expect(canonical.rounds[0].options[0]).toBe('La vie en rose');
     expect(canonical.rounds[0].answerLabel).toBe('Édith Piaf — La vie en rose (1946)');
+
+    // Même avec un préfixe artiste envoyé par le LLM sur la bonne proposition,
+    // les options sont normalisées en titres seuls et restent au même index.
+    const normalized = await run({
+      options: ['Édith Piaf — La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
+    });
+    expect(normalized.rounds[0].options).toEqual([
+      'La vie en rose',
+      'Leurre A',
+      'Leurre B',
+      'Leurre C',
+    ]);
+    expect(normalized.rounds[0].correctIndex).toBe(0);
+    expect(normalized.rounds[0].answerLabel).toBe('Édith Piaf — La vie en rose');
+
+    // Options + answerLabel avec préfixe artiste sur la bonne option : le
+    // libellé révélé mis à jour n'est pas réinjecté dans les options.
+    const relabeled = await run({
+      options: ['Édith Piaf — La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
+      answerLabel: 'Édith Piaf — La vie en rose (1946)',
+    });
+    expect(relabeled.rounds[0].options[0]).toBe('La vie en rose');
+    expect(relabeled.rounds[0].answerLabel).toBe('Édith Piaf — La vie en rose (1946)');
 
     // AnswerLabel incohérent avec le morceau.
     await expect(run({ answerLabel: 'Autre Artiste — Autre Chanson' })).rejects.toThrow(
@@ -853,6 +935,69 @@ describe('AiQuizChat — édition conversationnelle', () => {
     await expect(
       run({ options: ['Édith Piaf', 'Leurre A', 'Leurre B', 'Leurre C'] }),
     ).rejects.toThrow(/incohérente/);
+  });
+
+  it('remplace une manche avec des options homogènes en titres seuls et answerLabel « Artiste — Titre »', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Remplacé.',
+        operations: [
+          {
+            op: 'replace',
+            index: 0,
+            round: candidate({
+              title: 'Take On Me',
+              artist: 'a-ha',
+              options: [
+                'a-ha - Take On Me',
+                'The Sun Always Shines on T.V.',
+                'Hunting High and Low',
+                'Cry Wolf',
+              ],
+              answerLabel: 'a-ha — Take On Me',
+            }),
+          },
+        ],
+      }),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({
+        itunes: [
+          {
+            match: 'take on me',
+            track: itunesTrack({
+              trackId: 222,
+              trackName: 'Take On Me',
+              artistName: 'a-ha',
+              previewUrl: 'https://audio.test/take.m4a',
+            }),
+          },
+        ],
+      }) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+    const result = await chat.chat({
+      message: 'Remplace la manche 1',
+      draft: emptyDraft([draftRound()]),
+    });
+    expect(result.rounds[0]).toMatchObject({
+      options: [
+        'Take On Me',
+        'The Sun Always Shines on T.V.',
+        'Hunting High and Low',
+        'Cry Wolf',
+      ],
+      correctIndex: 0,
+      answerLabel: 'a-ha — Take On Me',
+    });
+    expect(result.rounds[0].options.some((option) => option.includes('a-ha'))).toBe(false);
   });
 
   it('ajoute une note honnête quand aucune modification effective n’est appliquée', async () => {

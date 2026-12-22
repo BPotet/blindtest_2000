@@ -295,7 +295,7 @@ describe('QuizGenerator — résolution des extraits', () => {
       answerLabel: 'Queen — Bohemian Rhapsody',
     });
     expect(round.options).toEqual([
-      'Queen — Bohemian Rhapsody',
+      'Bohemian Rhapsody',
       'We Will Rock You',
       "Don't Stop Me Now",
       'Under Pressure',
@@ -311,8 +311,44 @@ describe('QuizGenerator — résolution des extraits', () => {
     expect(body.model).toBe('modele-test');
     expect(body.messages[0].role).toBe('system');
     expect(body.messages[0].content).toMatch(/UNIQUEMENT un sujet de quiz/i);
+    expect(body.messages[0].content).toMatch(/titres de morceaux seuls/i);
+    expect(body.messages[0].content).toMatch(/SANS nom d'artiste/i);
     expect(body.messages[1].content).toContain('Années 70');
     expect(body.messages[1].content).toContain('"mode":"theme"');
+  });
+
+  it('normalise en titres seuls homogènes une bonne proposition préfixée par l’artiste', async () => {
+    for (const prefixedCorrect of [
+      'Queen — Bohemian Rhapsody',
+      'Queen - Bohemian Rhapsody',
+    ]) {
+      const llmFetch = vi.fn(async () =>
+        llmReply(
+          envelope([
+            candidate({
+              options: [prefixedCorrect, 'We Will Rock You', "Don't Stop Me Now", 'Under Pressure'],
+            }),
+          ]),
+        ),
+      );
+      const generator = makeGenerator(llmFetch, { previews: { itunes: [itunesTrack()] } });
+
+      const result = await generator.generate({ theme: 'Queen', count: 1 });
+      const round = result.rounds[0];
+      expect(round.options).toEqual([
+        'Bohemian Rhapsody',
+        'We Will Rock You',
+        "Don't Stop Me Now",
+        'Under Pressure',
+      ]);
+      expect(round.options.some((option) => option.includes('Queen'))).toBe(false);
+      expect(round.correctIndex).toBe(0);
+      expect(round.answerLabel).toBe('Queen — Bohemian Rhapsody');
+      // Les métadonnées de l'extrait officiel restent intactes.
+      expect(round.previewTitle).toBe('Bohemian Rhapsody');
+      expect(round.previewArtist).toBe('Queen');
+      expect(round.previewUrl).toBe('https://audio-ssl.itunes.apple.com/preview.m4a');
+    }
   });
 
   it('bascule sur Deezer quand iTunes ne renvoie rien', async () => {

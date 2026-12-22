@@ -8,6 +8,7 @@ import {
   coversTokens,
   extractJsonObject,
   llmRoundSchema,
+  normalizeOptionsTitlesOnly,
   parseCandidateRound,
   resolveGeneratedCandidate,
   type LlmCandidate,
@@ -261,16 +262,16 @@ const CHAT_SYSTEM_PROMPT = [
   'Schéma exact attendu :',
   '{"reply":"Réponse courte en français","operations":[...]}',
   'Opérations autorisées (appliquées dans l\'ordre du tableau, index 0 = manche 1) :',
-  '- {"op":"add","rounds":[{"title":"Titre exact du morceau","artist":"Artiste","question":"Question QCM courte","options":["4 réponses courtes et distinctes dont la bonne","...","...","..."],"correctIndex":0,"answerLabel":"Artiste — Titre"}]}',
+  '- {"op":"add","rounds":[{"title":"Titre exact du morceau","artist":"Artiste","question":"Question QCM courte","options":["Titre du morceau","Autre titre","Autre titre","Autre titre"],"correctIndex":0,"answerLabel":"Artiste — Titre"}]}',
   '- {"op":"remove","index":0}',
-  '- {"op":"replace","index":0,"round":{"title":"...","artist":"...","question":"...","options":["...","...","...","..."],"correctIndex":0,"answerLabel":"Artiste — Titre"}}',
-  '- {"op":"update","index":0,"patch":{"question":"...","options":["...","...","...","..."],"correctIndex":0,"answerLabel":"..."}} (un ou plusieurs champs parmi question, options, correctIndex, answerLabel)',
+  '- {"op":"replace","index":0,"round":{"title":"...","artist":"...","question":"...","options":["Titre du morceau","Autre titre","Autre titre","Autre titre"],"correctIndex":0,"answerLabel":"Artiste — Titre"}}',
+  '- {"op":"update","index":0,"patch":{"question":"...","options":["Titre du morceau","Autre titre","Autre titre","Autre titre"],"correctIndex":0,"answerLabel":"..."}} (un ou plusieurs champs parmi question, options, correctIndex, answerLabel)',
   '- {"op":"title","title":"Nouveau titre du quiz"}',
   '- {"op":"move","from":0,"to":2}',
   'Règles :',
   "- La playlist résultante doit contenir entre 1 et 30 manches. Les index sont 0-based (manche 1 = index 0).",
-  "- Pour chaque manche ajoutée ou remplacée : 4 propositions distinctes, une seule bonne réponse, correctIndex entre 0 et 3, answerLabel au format « Artiste — Titre » et la proposition correcte doit contenir le titre du morceau.",
-  "- Pour update : si patch.options est fourni sans answerLabel, conserve la proposition correcte telle que demandée (par exemple le titre seul sans l'artiste) ; le serveur ne la réécrit pas avec l'ancien answerLabel et laisse answerLabel inchangé. Si patch.answerLabel est fourni, il remplace la réponse révélée. La proposition correcte et l'answerLabel résultants doivent rester cohérents avec le titre du morceau.",
+  "- Pour chaque manche ajoutée ou remplacée : 4 propositions distinctes, une seule bonne réponse, correctIndex entre 0 et 3, answerLabel au format « Artiste — Titre » et la proposition correcte doit contenir le titre du morceau. Les 4 propositions doivent être dans le même format homogène : des titres de morceaux seuls, SANS nom d'artiste (l'artiste ne va que dans artist et answerLabel) ; la proposition correcte ne doit jamais être la seule à contenir l'artiste. Exemple : options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »], answerLabel « Édith Piaf — La vie en rose ».",
+  "- Pour update : les 4 propositions restent des titres seuls et homogènes (même format, sans nom d'artiste). Si patch.options est fourni sans answerLabel, conserve la proposition correcte telle que demandée (par exemple le titre seul sans l'artiste) ; le serveur ne la réécrit pas avec l'ancien answerLabel et laisse answerLabel inchangé. Si patch.answerLabel est fourni, il remplace la réponse révélée (« Artiste — Titre ») sans être réinjecté dans les options. La proposition correcte et l'answerLabel résultants doivent rester cohérents avec le titre du morceau.",
   "- Ne fournis jamais d'URL audio, vidéo ou d'image : le serveur résout et vérifie lui-même chaque source audio.",
   "- Les morceaux ajoutés doivent être réels, sans doublon avec la playlist existante ; préserve l'ordre demandé par l'utilisateur.",
   "- Les questions sont en français. Pour rendre les questions plus faciles, simplifie l'énoncé ou les leurres sans casser le QCM.",
@@ -578,7 +579,7 @@ function validateUpdatedQcm(
 ): void {
   const normalized = options.map((o) => normalizePreviewText(o));
   if (normalized.some((o) => !o) || new Set(normalized).size !== options.length) {
-    throw new LLMGenerationError('Les propositions QCM doivent être distinctes.');
+    throw new LLMGenerationError('Les propositions QCM doivent être non vides et distinctes.');
   }
   if (correctIndex < 0 || correctIndex >= options.length) {
     throw new LLMGenerationError('La bonne réponse doit désigner une proposition existante.');
@@ -760,15 +761,21 @@ export class AiQuizChat {
         }
         const current = rounds[op.index];
         const patch = op.patch;
-        const nextOptions = patch.options ? patch.options.slice() : current.options.slice();
+        const currentArtist =
+          (current.previewArtist || '').trim() || splitAnswerLabel(current.answerLabel).artist;
+        const nextLabelArtist =
+          patch.answerLabel !== undefined ? splitAnswerLabel(patch.answerLabel).artist : '';
+        const nextOptions = patch.options
+          ? normalizeOptionsTitlesOnly(patch.options, [currentArtist, nextLabelArtist])
+          : current.options.slice();
         const nextCorrectIndex = patch.correctIndex ?? current.correctIndex;
         if (nextCorrectIndex < 0 || nextCorrectIndex >= nextOptions.length) {
           throw new LLMGenerationError('La bonne réponse doit désigner une proposition existante.');
         }
         // Sans patch.answerLabel, la réponse révélée existante est conservée
-        // telle quelle (même vide) et la bonne proposition du LLM n'est pas
-        // réécrite : demander « retire l'artiste des réponses » donne donc
-        // « La vie en rose » au lieu de réinjecter « Édith Piaf — La vie en rose ».
+        // telle quelle (même vide). Avec ou sans patch.answerLabel, la bonne
+        // proposition n'est jamais réécrite avec le libellé révélé
+        // « Artiste — Titre » : les 4 options restent des titres seuls.
         const nextLabel = (patch.answerLabel !== undefined ? patch.answerLabel : current.answerLabel).trim();
         if (patch.answerLabel !== undefined) {
           const previousTitle = titleFromLabel(current.answerLabel) || (current.previewTitle || '').trim();
@@ -776,11 +783,6 @@ export class AiQuizChat {
           if (previousTitle && !textsCoherent(nextTitleFromLabel, previousTitle)) {
             throw new LLMGenerationError('La réponse révélée est incohérente avec le titre du morceau.');
           }
-        }
-        if (patch.options && patch.answerLabel !== undefined) {
-          // Compatibilité : quand le LLM fournit explicitement les deux champs,
-          // la bonne proposition reprend le libellé révélé (canonisation historique).
-          nextOptions[nextCorrectIndex] = nextLabel;
         }
         const nextTitle = titleForUpdatedQcm(current, nextOptions, nextCorrectIndex, nextLabel);
         validateUpdatedQcm(nextOptions, nextCorrectIndex, nextLabel, nextTitle);

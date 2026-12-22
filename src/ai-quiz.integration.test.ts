@@ -315,7 +315,13 @@ describe('Génération IA — serveur configuré', () => {
       answerLabel: 'a-ha — Take On Me',
       correctIndex: 0,
     });
-    expect(body.rounds[1].options).toContain('a-ha — Take On Me');
+    expect(body.rounds[1].options).toEqual([
+      'Take On Me',
+      'The Sun Always Shines on T.V.',
+      'Hunting High and Low',
+      'Cry Wolf',
+    ]);
+    expect(body.rounds[1].options).not.toContain('a-ha — Take On Me');
     expect(body.rounds[1].previewUrl).toBeUndefined();
 
     // La requête LLM porte bien le modèle/URL configurés et le thème en donnée.
