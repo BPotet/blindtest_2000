@@ -124,10 +124,13 @@ body {
 }
 .brand__tag { color: var(--text-muted); font-size: 14px; }
 
-/* Shell hôte : sidebar de navigation persistante à gauche, contenu à droite. */
+/* Coque hôte : sidebar collée au bord gauche, pleine largeur de la fenêtre
+   sur desktop (aucun plafond ni centrage — la zone principale occupe tout
+   l'espace restant, y compris sur écrans ultra-larges). */
 .app.host-shell {
-  max-width: 1440px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   padding: 0;
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr);
@@ -222,7 +225,8 @@ body {
 
 /* Écran de connexion : sidebar et top bar masquées pour rester focalisé. */
 body[data-screen="screen-login"] .app.host-shell {
-  display: block; max-width: 1100px; padding: clamp(16px, 4vw, 40px);
+  display: block; width: 100%; max-width: 1100px; margin: 0 auto;
+  padding: clamp(16px, 4vw, 40px);
 }
 body[data-screen="screen-login"] .host-main { padding: 0; }
 body[data-screen="screen-login"] .host-sidebar,
@@ -1001,8 +1005,15 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
 .round-topline { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .host-stage .yt-wrap { width: min(100%, calc(38vh * 16 / 9)); margin-inline: auto; }
 .host-progress { margin: 14px 0 12px; }
-.host-question { font-size: clamp(22px, 3vw, 34px); margin: 4px 0 6px; }
-.stage-hint { font-size: 13px; margin: 0 0 14px; }
+/* Contenu de scène lisible sur ultra-large : le média et les options restent
+   centrés dans la carte plutôt que de s'étirer sur 2000 px. */
+.host-stage .preview-stage,
+.host-stage .round-media-img,
+.host-question,
+.host-stage .stage-hint,
+.host-options { max-width: min(100%, 1100px); margin-left: auto; margin-right: auto; }
+.host-question { font-size: clamp(22px, 3vw, 34px); margin-top: 4px; margin-bottom: 6px; }
+.stage-hint { font-size: 13px; margin: 0 auto 14px; }
 .host-options { margin-top: 4px; gap: 10px; }
 .host-options .option { min-height: 64px; padding: 14px 16px; font-size: clamp(15px, 1.8vw, 19px); }
 .host-options .option__shape { font-size: 20px; }
@@ -1311,6 +1322,20 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
 .editor-savebar .btn { flex-shrink: 0; }
 .editor-savebar--ready { border-color: var(--success); }
 .editor-savebar--warn { border-color: var(--warning); }
+/* Ultra-large : les trois sections d'une manche s'alignent en colonnes pour
+   garder des champs lisibles sans étirer la carte sur toute la largeur. */
+@media (min-width: 1600px) {
+  .builder-round {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.75fr) minmax(0, 1.1fr);
+    column-gap: 24px;
+    align-items: start;
+  }
+  .builder-round__head, .builder-round__problem { grid-column: 1 / -1; }
+  .builder-round > .round-section {
+    border-top: none; margin-top: 0; padding-top: 0; min-width: 0;
+  }
+}
 
 /* Lobby : code + QR en héros, mur des joueurs, CTA unique. */
 .lobby-layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 20px; align-items: start; }
@@ -1318,7 +1343,7 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
 .lobby-hero, .lobby-side { min-width: 0; }
 .lobby-quiz-title { margin: 6px 0 0; font-weight: 700; font-size: 18px; }
 .lobby-hero .lobby-code { margin: 4px 0 12px; }
-.lobby-join { min-width: 0; }
+.lobby-join { min-width: 0; max-width: 560px; }
 .lobby-join__lead { margin: 0 0 6px; font-weight: 600; }
 .lobby-copy-row { margin-top: 8px; }
 .lobby-side { display: flex; flex-direction: column; }
