@@ -1,13 +1,25 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, request as playwrightRequest, type BrowserContext, type Page } from '@playwright/test';
 
 // Confort hôte / UX : thème clair-sombre, aide (onboarding) et duplication de
 // quiz — validés dans un vrai navigateur (bout en bout pour la duplication).
+
+// Un seul login pour tout le fichier : le limiteur de /api/login (10/min/IP)
+// est partagé avec les autres specs e2e et ne doit pas être saturé.
+let hostCookies: Awaited<ReturnType<BrowserContext['cookies']>> = [];
+test.beforeAll(async () => {
+  const port = process.env.E2E_PORT || '3210';
+  const ctx = await playwrightRequest.newContext({ baseURL: `http://localhost:${port}` });
+  const res = await ctx.post('/api/login', { data: { username: 'admin', password: 'admin' } });
+  expect(res.ok()).toBeTruthy();
+  const state = await ctx.storageState();
+  hostCookies = state.cookies;
+  await ctx.dispose();
+});
+
 async function loginHost(page: Page): Promise<void> {
   await page.route(/youtube\.com|googlevideo\.com|ytimg\.com/, (r) => r.abort());
+  await page.context().addCookies(hostCookies);
   await page.goto('/');
-  await page.fill('#login-username', 'admin');
-  await page.fill('#login-password', 'admin');
-  await page.click('#login-btn');
   await expect(page.locator('#screen-home')).toHaveClass(/screen--active/);
 }
 
