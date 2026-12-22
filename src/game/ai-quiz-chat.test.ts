@@ -140,7 +140,7 @@ describe('parseLlmChatResponse — contrat strict', () => {
     ).toThrow(LLMGenerationError);
     expect(() =>
       parseLlmChatResponse(
-        JSON.stringify({ reply: 'ok', operations: [{ op: 'remove', index: 50 }] }),
+        JSON.stringify({ reply: 'ok', operations: [{ op: 'remove', index: 100 }] }),
       ),
     ).toThrow(LLMGenerationError);
     expect(() =>
@@ -609,8 +609,8 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(result.reply).toMatch(/non ajouté/);
   });
 
-  it('refuse de dépasser 50 manches et les index hors limites', async () => {
-    const rounds = Array.from({ length: 50 }, (_, i) =>
+  it('refuse de dépasser 100 manches et les index hors limites', async () => {
+    const rounds = Array.from({ length: 100 }, (_, i) =>
       draftRound({
         previewProviderId: String(1000 + i),
         previewTitle: `Titre ${i}`,
@@ -635,7 +635,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
     await expect(
       chat.chat({ message: 'Ajoute encore', draft: emptyDraft(rounds) }),
-    ).rejects.toThrow(/limite de 50 manches/);
+    ).rejects.toThrow(/limite de 100 manches/);
 
     const badIndexLlm = vi.fn(async () =>
       llmReply({ reply: 'Supprime.', operations: [{ op: 'remove', index: 5 }] }),

@@ -258,7 +258,7 @@ describe('Génération IA — serveur configuré', () => {
     expect(tooShort.status).toBe(400);
     const tooLong = await generate({ theme: 'x'.repeat(301) });
     expect(tooLong.status).toBe(400);
-    const badCount = await generate({ theme: 'Années 80', count: 51 });
+    const badCount = await generate({ theme: 'Années 80', count: 101 });
     expect(badCount.status).toBe(400);
     const badDuration = await generate({ theme: 'Années 80', durationSeconds: 31 });
     expect(badDuration.status).toBe(400);
@@ -275,14 +275,14 @@ describe('Génération IA — serveur configuré', () => {
     expect(llmFetch).toHaveBeenCalledTimes(3);
   });
 
-  it('accepte count=50 et borne les lots LLM à 5 appels par défaut', async () => {
-    const res = await generate({ theme: 'Tubes pop', count: 50 });
+  it('accepte count=100 et borne les lots LLM à 8 appels par défaut', async () => {
+    const res = await generate({ theme: 'Tubes pop', count: 100 });
     expect(res.status).toBe(200);
     const body = (await res.json()) as any;
-    expect(body.requestedCount).toBe(50);
+    expect(body.requestedCount).toBe(100);
     expect(body.count).toBe(2);
     expect(body.rounds).toHaveLength(2);
-    expect(llmFetch).toHaveBeenCalledTimes(5);
+    expect(llmFetch).toHaveBeenCalledTimes(8);
   });
 
   it('renvoie un brouillon preview + repli YouTube, puis persiste via /api/quizzes', async () => {
