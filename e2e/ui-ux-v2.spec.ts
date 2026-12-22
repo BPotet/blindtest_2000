@@ -1,0 +1,294 @@
+import { test, expect, request as playwrightRequest, type BrowserContext, type Page } from '@playwright/test';
+
+// Vague 2 + Vague 3 : éditeur en cartes, lobby héros, mobile joueur XXL,
+// résultats/fin de partie, thème clair par jetons et animations réduites.
+
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+);
+
+// Un seul login pour tout le fichier : le limiteur de /api/login (10/min/IP)
+// est partagé avec les autres specs e2e et ne doit pas être saturé.
+let hostCookies: Awaited<ReturnType<BrowserContext['cookies']>> = [];
+test.beforeAll(async () => {
+  const port = process.env.E2E_PORT || '3210';
+  const ctx = await playwrightRequest.newContext({ baseURL: `http://localhost:${port}` });
+  const res = await ctx.post('/api/login', { data: { username: 'admin', password: 'admin' } });
+  expect(res.ok()).toBeTruthy();
+  const state = await ctx.storageState();
+  hostCookies = state.cookies;
+  await ctx.dispose();
+});
+
+async function blockYouTube(page: Page): Promise<void> {
+  await page.route(/youtube\.com|googlevideo\.com|ytimg\.com/, (r) => r.abort());
+}
+
+async function loginHost(page: Page): Promise<void> {
+  await blockYouTube(page);
+  await page.context().addCookies(hostCookies);
+  await page.goto('/');
+  await expect(page.locator('#screen-home')).toHaveClass(/screen--active/);
+}
+
+async function createQuiz(page: Page, title: string, rounds: unknown[]): Promise<void> {
+  const res = await page.request.post('/api/quizzes', { data: { title, rounds } });
+  expect(res.status()).toBe(201);
+}
+
+function round(question: string, options: string[], extra: Record<string, unknown> = {}) {
+  return {
+    youtube: '',
+    startSeconds: 0,
+    durationSeconds: 20,
+    question,
+    options,
+    correctIndex: 0,
+    ...extra,
+  };
+}
+
+async function openLobbyFor(page: Page, title: string): Promise<string> {
+  await page.reload();
+  const item = page.locator('.quiz-item', { hasText: title });
+  await item.locator('button', { hasText: 'Ouvrir une salle' }).click();
+  await expect(page.locator('#room-config-modal')).toBeVisible();
+  await page.click('#room-config-confirm');
+  await expect(page.locator('#screen-lobby')).toHaveClass(/screen--active/);
+  return (await page.locator('#lobby-code').textContent())?.trim() ?? '';
+}
+
+test('éditeur : cartes de manches, statuts, barre collante et aperçu image', async ({ page }) => {
+  await page.route('**/indice-v2.png', (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }));
+  await loginHost(page);
+  await page.click('#toggle-builder');
+
+  const block = page.locator('.builder-round').first();
+  await expect(block.locator('.builder-round__status')).toContainText('À compléter');
+  await expect(page.locator('#builder-count')).toHaveText('1 manche');
+  await expect(page.locator('#builder-todo')).toBeVisible();
+
+  await page.fill('#quiz-title', 'Quiz cartes v2');
+  await expect(page.locator('#savebar-title')).toHaveText('1 manche à compléter');
+
+  await block.locator('.r-opt').nth(0).fill('Alpha');
+  await block.locator('.r-opt').nth(1).fill('Beta');
+  await expect(block.locator('.builder-round__status')).toContainText('Prête');
+  await expect(page.locator('#builder-ready')).toHaveText('1 prête');
+  await expect(page.locator('#builder-todo')).toBeHidden();
+  await expect(page.locator('#savebar-title')).toHaveText('Tout est prêt');
+  await expect(page.locator('#editor-savebar')).toHaveClass(/editor-savebar--ready/);
+
+  const position = await page.locator('#editor-savebar').evaluate((el) => getComputedStyle(el).position);
+  expect(position).toBe('sticky');
+
+  // Chaque proposition porte sa pastille de couleur (forme + couleur).
+  await expect(block.locator('.option-swatch')).toHaveCount(4);
+
+  await block.locator('.r-img').fill('https://example.test/indice-v2.png');
+  await expect(block.locator('.r-img-preview')).toBeVisible();
+  await expect.poll(async () => block.locator('.r-img-preview img').evaluate((img: HTMLImageElement) => (
+    img.complete && img.naturalWidth > 0
+  ))).toBe(true);
+  await expect(block.locator('.builder-round__meta')).toContainText('Image');
+
+  // La barre d'enregistrement reste dans le viewport quand on a fait défiler.
+  await page.locator('#editor-savebar').scrollIntoViewIfNeeded();
+  const box = await page.locator('#editor-savebar').boundingBox();
+  const vh = page.viewportSize()?.height ?? 720;
+  expect(box).toBeTruthy();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(vh + 1);
+
+  // Le bouton reste cliquable quand c'est incomplet : la validation garde ses toasts.
+  await page.fill('#quiz-title', '');
+  await expect(page.locator('#editor-savebar')).toHaveClass(/editor-savebar--warn/);
+  await expect(page.locator('#save-quiz')).toBeEnabled();
+});
+
+test('lobby : code et QR en héros, mur des joueurs et récap des réglages', async ({ page, context }) => {
+  const title = `Lobby UX ${Date.now()}`;
+  await loginHost(page);
+  await createQuiz(page, title, [round('Quel est ce morceau ?', ['Alpha', 'Beta'])]);
+  const code = await openLobbyFor(page, title);
+
+  const heroCode = page.locator('#lobby-code');
+  await expect(heroCode).toHaveText(code);
+  const codeStyle = await heroCode.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  expect(codeStyle).toBeGreaterThanOrEqual(40);
+  await expect(page.locator('#lobby-qr')).toBeVisible();
+  await expect(page.locator('#lobby-url')).toContainText(code);
+  await expect(page.locator('#lobby-recap')).toContainText('Individuel');
+  await expect(page.locator('#lobby-recap')).toContainText('Combo activé');
+  await expect(page.locator('#lobby-teams-summary')).toBeHidden();
+
+  const player = await context.newPage();
+  await blockYouTube(player);
+  await player.setViewportSize({ width: 375, height: 812 });
+  await player.goto(`/join?code=${code}`);
+  await player.fill('#join-pseudo', 'Alice');
+  await player.click('#join-btn');
+  await expect(player.locator('#screen-wait')).toHaveClass(/screen--active/);
+  await expect(player.locator('#wait-avatar')).toHaveText('A');
+  await expect(player.locator('#wait-quiz')).toContainText(title);
+  await expect(player.locator('#wait-status')).toBeVisible();
+  await expect(player.locator('#wait-tip')).toBeVisible();
+
+  await expect(page.locator('#player-count')).toHaveText('1');
+  await expect(page.locator('#lobby-players')).toContainText('Alice');
+});
+
+test('mobile joueur : options XXL, nettoyage entre manches, feedback et fin de partie', async ({ page, context }) => {
+  const title = `Parcours v2 ${Date.now()}`;
+  await loginHost(page);
+  await createQuiz(page, title, [
+    round('Première question', ['Alpha', 'Beta'], { imageUrl: 'https://example.test/indice-v2.png' }),
+    round('Deuxième question', ['Gamma', 'Delta']),
+  ]);
+  const code = await openLobbyFor(page, title);
+
+  const player = await context.newPage();
+  await blockYouTube(player);
+  await player.route('**/indice-v2.png', (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }));
+  await player.setViewportSize({ width: 375, height: 812 });
+  await player.goto(`/join?code=${code}`);
+  await player.fill('#join-pseudo', 'Alice');
+  await player.click('#join-btn');
+  await expect(player.locator('#screen-wait')).toHaveClass(/screen--active/);
+
+  await page.click('#start-game');
+  await expect(player.locator('#screen-question')).toHaveClass(/screen--active/);
+  await expect(player.locator('#q-options .option')).toHaveCount(2, { timeout: 10000 });
+
+  const optionHeights = await player.locator('#q-options .option').evaluateAll((els) => (
+    els.map((el) => el.getBoundingClientRect().height)
+  ));
+  expect(Math.min(...optionHeights)).toBeGreaterThanOrEqual(56);
+  expect(await player.locator('#q-options .option__key').allTextContents()).toEqual(['A', 'B']);
+  await expect(player.locator('#q-options .option__shape')).toHaveCount(2);
+  await expect(player.locator('#q-options .option-check')).toHaveCount(2);
+  await expect(player.locator('#team-lock-btn')).toBeHidden();
+  await expect(player.locator('#q-status')).not.toBeEmpty();
+
+  // Débordement horizontal nul sur mobile.
+  const docOverflow = await player.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(docOverflow).toBeLessThanOrEqual(0);
+
+  await player.locator('#q-options .option').first().click();
+  await expect(player.locator('#q-status')).toContainText('verrouillée');
+  await expect(player.locator('#q-options .option').first().locator('.option-check')).toBeVisible();
+  await expect(page.locator('#answer-count')).toHaveText('1 / 1');
+
+  // Révélation : feedback lisible (réponse, rang, score, bonnes réponses).
+  await page.click('#reveal-answer');
+  await expect(player.locator('#screen-feedback')).toHaveClass(/screen--active/);
+  await expect(player.locator('#feedback-answer')).toHaveText('Alpha');
+  await expect(player.locator('#feedback-rank')).toContainText('#');
+  await expect(player.locator('#feedback-score')).toContainText('pts');
+  await expect(player.locator('#feedback-correct-count')).toContainText('1 / 1');
+  await expect(player.locator('#feedback-leaderboard')).toContainText('Alice');
+
+  await expect(page.locator('#screen-result')).toHaveClass(/screen--active/);
+  await expect(page.locator('#result-progress')).toHaveText('Manche 1 / 2');
+  await expect(page.locator('#result-answer')).toHaveText('Alpha');
+  await expect(page.locator('#result-correct-count')).toContainText('1 / 1 ont trouvé');
+  await expect(page.locator('#result-leaderboard')).toContainText('Alice');
+
+  // Nettoyage entre les manches : la 2e question n'hérite pas de l'image/options.
+  await page.click('#next-round');
+  await expect(page.locator('#screen-round')).toHaveClass(/screen--active/);
+  await expect(player.locator('#screen-question')).toHaveClass(/screen--active/);
+  await expect(player.locator('#q-options')).toContainText('Gamma', { timeout: 10000 });
+  await expect(player.locator('#q-options')).not.toContainText('Alpha');
+  await expect(player.locator('#q-image')).toBeHidden();
+  await expect(player.locator('#player-audio-section')).toBeHidden();
+
+  await page.click('#reveal-answer');
+  await expect(page.locator('#screen-result')).toHaveClass(/screen--active/);
+  await page.click('#end-game');
+
+  // Fin de partie hôte : podium, classement complet, méta et actions.
+  await expect(page.locator('#screen-ended')).toHaveClass(/screen--active/);
+  await expect(page.locator('#final-podium')).toContainText('Alice');
+  await expect(page.locator('#final-leaderboard .lb-row')).toHaveCount(1);
+  await expect(page.locator('#final-meta')).toContainText('1 joueur');
+  await expect(page.locator('#final-meta')).toContainText('2 manches');
+  await expect(page.locator('#replay-game')).toBeVisible();
+  await expect(page.locator('#home-game')).toBeVisible();
+
+  // Fin de partie joueur : avatar, podium, rang/score en grand, palmarès.
+  await expect(player.locator('#screen-final')).toHaveClass(/screen--active/);
+  await expect(player.locator('#final-avatar')).toHaveText('A');
+  await expect(player.locator('#player-podium')).toContainText('Alice');
+  await expect(player.locator('#player-podium .podium-avatar')).toHaveText('A');
+  await expect(player.locator('#final-rank')).toContainText('#');
+  await expect(player.locator('#final-score')).toContainText('points');
+  await expect(player.locator('#player-awards')).toBeVisible();
+
+  // Rejouer rouvre la config du même quiz ; Accueil revient à la liste.
+  await page.click('#replay-game');
+  await expect(page.locator('#room-config-modal')).toBeVisible();
+  await expect(page.locator('#room-config-title')).toContainText(title);
+  await page.click('#room-config-cancel');
+  await page.click('#home-game');
+  await expect(page.locator('#screen-home')).toHaveClass(/screen--active/);
+});
+
+test('thème clair : jetons de contraste appliqués aux surfaces et bordures', async ({ page }) => {
+  await page.addInitScript(() => {
+    try { localStorage.setItem('bt-theme', 'light'); } catch (_) { /* ignore */ }
+  });
+  await loginHost(page);
+  const tokens = await page.evaluate(() => {
+    const root = getComputedStyle(document.documentElement);
+    const card = document.querySelector('#screen-home .card');
+    const ghost = document.querySelector('#toggle-builder');
+    const read = (name: string) => root.getPropertyValue(name).trim().toLowerCase();
+    return {
+      theme: document.documentElement.dataset.theme,
+      line: read('--line'),
+      lineStrong: read('--line-strong'),
+      accentInk: read('--accent-ink'),
+      warningText: read('--warning-text'),
+      rank1: read('--rank-1'),
+      cardBorder: card ? getComputedStyle(card).borderTopColor : '',
+      ghostBorder: ghost ? getComputedStyle(ghost).borderTopColor : '',
+      ghostColor: ghost ? getComputedStyle(ghost).color : '',
+    };
+  });
+  expect(tokens.theme).toBe('light');
+  expect(tokens.accentInk).toBe('#6d28d9');
+  expect(tokens.warningText).toBe('#92400e');
+  expect(tokens.rank1).toBe('#92400e');
+  expect(tokens.cardBorder).not.toContain('255, 255, 255');
+  expect(tokens.ghostBorder).not.toContain('255, 255, 255');
+  expect(tokens.cardBorder).toMatch(/rgba?\(35, 22, 72/);
+  // Un bouton fantôme (fond transparent) reprend l'encre foncée, pas le blanc.
+  expect(tokens.ghostColor).toBe('rgb(28, 19, 48)');
+});
+
+test('animations réduites : pas de confettis ni d\'animation de podium', async ({ page, context }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/present');
+  const ctrl = await context.newPage();
+  await ctrl.goto('/api/health');
+  await ctrl.evaluate(() => {
+    const ch = new BroadcastChannel('bt-present');
+    ch.postMessage({
+      type: 'ended',
+      totalRounds: 1,
+      leaderboard: [{ rank: 1, pseudo: 'Alice', score: 1000, playerId: 'p1' }],
+      awards: [{ emoji: '⚡', title: "L'Éclair", winner: 'Alice', detail: '1 main la plus rapide' }],
+    });
+    setTimeout(() => ch.close(), 50);
+  });
+  await expect(page.locator('#present-ended')).toHaveClass(/screen--active/);
+  await expect(page.locator('#p-final-podium')).toContainText('Alice');
+  const podiumAnimation = await page.locator('#p-final-podium .podium-col').first().evaluate(
+    (el) => getComputedStyle(el).animationName,
+  );
+  expect(podiumAnimation).toBe('none');
+  // Les confettis sont programmés après 1,4 s : avec reduced-motion, rien n'apparaît.
+  await page.waitForTimeout(1800);
+  await expect(page.locator('.confetti-canvas')).toHaveCount(0);
+});
