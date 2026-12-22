@@ -199,12 +199,16 @@
                   </select>
                 </div>
                 <div>
-                  <label for="ai-count">Nombre de manches</label>
-                  <select id="ai-count">
+                  <label for="ai-count">Nombre de manches (max 30)</label>
+                  <select id="ai-count" aria-describedby="ai-count-hint">
                     <option value="5">5 manches</option>
                     <option value="10" selected>10 manches</option>
                     <option value="15">15 manches</option>
+                    <option value="20">20 manches</option>
+                    <option value="25">25 manches</option>
+                    <option value="30">30 manches</option>
                   </select>
+                  <p class="hint" id="ai-count-hint" style="margin-top:4px;">Maximum 30 manches par génération.</p>
                 </div>
                 <div>
                   <label for="ai-duration">Durée des extraits (s)</label>
