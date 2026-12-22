@@ -7,12 +7,24 @@ import vm from 'node:vm';
 // La logique cliente pure (public/js/quiz-form.js) est évaluée dans un bac à
 // sable muni d'un faux `window` : on teste le code réellement livré au
 // navigateur, là où vivait le bug « quiz invalide ».
+interface QuizFormRound {
+  youtube: string;
+  imageUrl: string;
+  startSeconds: number;
+  durationSeconds: number;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  answerLabel: string;
+}
+
 interface QuizForm {
   mapOptions(rows: Array<{ value: unknown; checked?: boolean }>): {
     options: string[];
     correctIndex: number;
   };
   parseYtId(input: unknown): string | null;
+  fromApiRound(round: Record<string, unknown>): QuizFormRound;
 }
 
 let form: QuizForm;
@@ -88,5 +100,45 @@ describe('parseYtId — extraction d\'ID YouTube', () => {
     expect(form.parseYtId('pas une url')).toBeNull();
     expect(form.parseYtId('https://youtu.be/trop-court')).toBeNull();
     expect(form.parseYtId(null)).toBeNull();
+  });
+});
+
+describe('fromApiRound — manche API vers formulaire du constructeur', () => {
+  it('conserve tous les champs, y compris l\'indice visuel imageUrl', () => {
+    const round = {
+      youtubeId: '',
+      imageUrl: 'https://example.com/indice.jpg',
+      startSeconds: 12,
+      durationSeconds: 30,
+      question: 'Quel est ce morceau ?',
+      options: ['A', 'B', 'C'],
+      correctIndex: 2,
+      answerLabel: 'C — détail',
+    };
+    expect(form.fromApiRound(round)).toEqual({
+      youtube: '',
+      imageUrl: 'https://example.com/indice.jpg',
+      startSeconds: 12,
+      durationSeconds: 30,
+      question: 'Quel est ce morceau ?',
+      options: ['A', 'B', 'C'],
+      correctIndex: 2,
+      answerLabel: 'C — détail',
+    });
+    // La copie des options ne partage pas la référence d'origine.
+    expect(form.fromApiRound(round).options).not.toBe(round.options);
+  });
+
+  it('retombe sur des valeurs neutres pour une manche incomplète', () => {
+    expect(form.fromApiRound({})).toEqual({
+      youtube: '',
+      imageUrl: '',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: '',
+      options: [],
+      correctIndex: 0,
+      answerLabel: '',
+    });
   });
 });

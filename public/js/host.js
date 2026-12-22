@@ -520,15 +520,7 @@
       $('#quiz-title').value = quiz.title;
       $('#builder-rounds').innerHTML = '';
       roundCount = 0;
-      quiz.rounds.forEach((r) => addRoundBlock({
-        youtube: r.youtubeId,
-        startSeconds: r.startSeconds,
-        durationSeconds: r.durationSeconds,
-        question: r.question,
-        options: r.options,
-        correctIndex: r.correctIndex,
-        answerLabel: r.answerLabel,
-      }));
+      quiz.rounds.forEach((r) => addRoundBlock(BT_quizForm.fromApiRound(r)));
       $('#save-quiz').textContent = '💾 Mettre à jour';
       $('#builder').scrollIntoView({ behavior: 'smooth' });
     } catch (_) { toast('Erreur réseau.', 'error'); }

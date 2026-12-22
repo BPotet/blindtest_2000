@@ -34,6 +34,39 @@ test('ouvre et ferme l\'aide (onboarding hôte)', async ({ page }) => {
   await expect(page.locator('#help-modal')).toBeHidden();
 });
 
+test('conserve l\'indice visuel (image) lors de l\'édition puis de l\'enregistrement', async ({ page }) => {
+  await loginHost(page);
+  const image = 'https://example.com/indice.jpg';
+  const create = await page.request.post('/api/quizzes', {
+    data: {
+      title: 'Quiz indice visuel',
+      rounds: [{
+        youtube: '',
+        image,
+        startSeconds: 0,
+        durationSeconds: 20,
+        question: 'Quel est ce morceau ?',
+        options: ['A', 'B'],
+        correctIndex: 0,
+      }],
+    },
+  });
+  expect(create.status()).toBe(201);
+  const { id } = (await create.json()) as { id: string };
+
+  await page.reload();
+  const item = page.locator('.quiz-item', { hasText: 'Quiz indice visuel' });
+  await item.locator('button', { hasText: 'Éditer' }).click();
+  await expect(page.locator('#builder .r-img')).toHaveValue(image);
+
+  await page.click('#save-quiz');
+  await expect(page.locator('#toast')).toHaveClass(/toast--success/);
+  const saved = (await (await page.request.get(`/api/quizzes/${id}`)).json()) as {
+    rounds: Array<{ imageUrl?: string }>;
+  };
+  expect(saved.rounds[0].imageUrl).toBe(image);
+});
+
 test('duplique un quiz de démo en une copie éditable', async ({ page }) => {
   await loginHost(page);
   await page.locator('.quiz-item').first().waitFor({ state: 'visible' });

@@ -47,5 +47,25 @@
     return null;
   }
 
-  root.BT_quizForm = { mapOptions: mapOptions, parseYtId: parseYtId };
+  // Convertit une manche au format API (`youtubeId`, `imageUrl`…) vers la forme
+  // attendue par le constructeur (`youtube`, `imageUrl`…) — sans perdre l'indice visuel.
+  function fromApiRound(r) {
+    var src = r && typeof r === 'object' ? r : {};
+    return {
+      youtube: src.youtubeId || '',
+      imageUrl: src.imageUrl || '',
+      startSeconds: src.startSeconds != null ? src.startSeconds : 0,
+      durationSeconds: src.durationSeconds != null ? src.durationSeconds : 20,
+      question: src.question != null ? src.question : '',
+      options: Array.isArray(src.options) ? src.options.slice() : [],
+      correctIndex: src.correctIndex != null ? src.correctIndex : 0,
+      answerLabel: src.answerLabel != null ? src.answerLabel : '',
+    };
+  }
+
+  root.BT_quizForm = {
+    mapOptions: mapOptions,
+    parseYtId: parseYtId,
+    fromApiRound: fromApiRound,
+  };
 })(typeof window !== 'undefined' ? window : this);
