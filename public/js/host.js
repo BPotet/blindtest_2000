@@ -311,6 +311,8 @@
     const register = mode === 'register';
     $('#tab-login').classList.toggle('active', !register);
     $('#tab-register').classList.toggle('active', register);
+    $('#tab-login').setAttribute('aria-pressed', register ? 'false' : 'true');
+    $('#tab-register').setAttribute('aria-pressed', register ? 'true' : 'false');
     $('#login-heading').textContent = register ? 'Créer un compte hôte' : 'Connexion hôte';
     $('#login-sub').textContent = register
       ? 'Choisis un identifiant et un mot de passe pour héberger tes blindtests.'
@@ -411,20 +413,20 @@
       `</div></div>` +
       `<label>Lien YouTube <span class="muted">(facultatif — laisse vide pour une question sans musique)</span></label>` +
       `<div style="display:flex; gap:8px; align-items:center;">` +
-      `<input class="r-yt" style="flex:1" placeholder="Lien/ID YouTube, ou vide pour un quiz sans son" value="${escapeHtml(d?.youtube ?? '')}" />` +
+      `<input class="r-yt" style="flex:1" placeholder="Lien/ID YouTube, ou vide pour un quiz sans son" aria-label="Lien YouTube (facultatif)" value="${escapeHtml(d?.youtube ?? '')}" />` +
       `<button type="button" class="btn btn--ghost btn--sm r-preview" title="Écouter l'extrait pour te rappeler le morceau">▶️ Aperçu</button>` +
       `</div>` +
       `<label>Image <span class="muted">(URL, facultatif — indice visuel à la place de la vidéo)</span></label>` +
-      `<input class="r-img" placeholder="https://.../image.jpg" value="${escapeHtml(d?.imageUrl ?? '')}" />` +
+      `<input class="r-img" placeholder="https://.../image.jpg" aria-label="Image (URL facultative, indice visuel)" value="${escapeHtml(d?.imageUrl ?? '')}" />` +
       `<div class="field-row">` +
-      `<div style="flex:1"><label>Départ (s)</label><input class="r-start" type="number" min="0" value="${d?.startSeconds ?? 0}" /></div>` +
-      `<div style="flex:1"><label>Durée (s)</label><input class="r-dur" type="number" min="5" max="60" value="${d?.durationSeconds ?? 20}" /></div></div>` +
-      `<label>Question posée aux joueurs</label><input class="r-q" value="${escapeHtml(d?.question ?? 'Quel est ce morceau ?')}" />` +
+      `<div style="flex:1"><label>Départ (s)</label><input class="r-start" type="number" min="0" aria-label="Départ en secondes" value="${d?.startSeconds ?? 0}" /></div>` +
+      `<div style="flex:1"><label>Durée (s)</label><input class="r-dur" type="number" min="5" max="60" aria-label="Durée en secondes" value="${d?.durationSeconds ?? 20}" /></div></div>` +
+      `<label>Question posée aux joueurs</label><input class="r-q" aria-label="Question posée aux joueurs" value="${escapeHtml(d?.question ?? 'Quel est ce morceau ?')}" />` +
       `<label>Propositions (coche la bonne réponse)</label>` +
-      `<div class="r-options">` +
+      `<div class="r-options" role="radiogroup" aria-label="Propositions — coche la bonne réponse">` +
       opts.map((val, i) => optionInput(n, i, val, i === correct)).join('') +
       `</div>` +
-      `<label>Réponse révélée — facultatif <span style="font-weight:400; color:var(--text-muted)">(vide = la bonne proposition)</span></label><input class="r-answer" placeholder="Laisse vide, ou détaille : Artiste — Titre (année)" value="${escapeHtml(d?.answerLabel ?? '')}" />`;
+      `<label>Réponse révélée — facultatif <span style="font-weight:400; color:var(--text-muted)">(vide = la bonne proposition)</span></label><input class="r-answer" aria-label="Réponse révélée (facultative)" placeholder="Laisse vide, ou détaille : Artiste — Titre (année)" value="${escapeHtml(d?.answerLabel ?? '')}" />`;
     $('#builder-rounds').appendChild(block);
     renumberRounds();
   }
@@ -432,8 +434,8 @@
   function optionInput(n, i, value, checked) {
     return (
       `<div class="option-input-row">` +
-      `<input type="radio" name="correct-${n}" value="${i}" ${checked ? 'checked' : ''} />` +
-      `<input class="r-opt" placeholder="Proposition ${i + 1}" value="${escapeHtml(value || '')}" />` +
+      `<input type="radio" name="correct-${n}" value="${i}" aria-label="Bonne réponse : proposition ${i + 1}" ${checked ? 'checked' : ''} />` +
+      `<input class="r-opt" aria-label="Proposition ${i + 1}" placeholder="Proposition ${i + 1}" value="${escapeHtml(value || '')}" />` +
       `</div>`
     );
   }
@@ -443,12 +445,17 @@
   function renumberRounds() {
     const blocks = $$('.builder-round');
     blocks.forEach((b, i) => {
+      const n = i + 1;
+      b.setAttribute('role', 'group');
+      b.setAttribute('aria-label', `Manche ${n}`);
       const title = b.querySelector('.builder-round__title');
-      if (title) title.textContent = `Manche ${i + 1}`;
+      if (title) title.textContent = `Manche ${n}`;
       const up = b.querySelector('.r-up');
       const down = b.querySelector('.r-down');
-      if (up) up.disabled = i === 0;
-      if (down) down.disabled = i === blocks.length - 1;
+      const del = b.querySelector('.r-del');
+      if (up) { up.disabled = i === 0; up.setAttribute('aria-label', `Monter la manche ${n}`); }
+      if (down) { down.disabled = i === blocks.length - 1; down.setAttribute('aria-label', `Descendre la manche ${n}`); }
+      if (del) del.setAttribute('aria-label', `Supprimer la manche ${n}`);
     });
   }
 
@@ -1048,10 +1055,17 @@
     }
   }
 
+  function setPressed(id, on) {
+    const el = document.getElementById(id);
+    if (el) el.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
   function setMode(m) {
     state.mode = m;
     $('#mode-solo').classList.toggle('active', m === 'solo');
     $('#mode-teams').classList.toggle('active', m === 'teams');
+    setPressed('mode-solo', m === 'solo');
+    setPressed('mode-teams', m === 'teams');
     updateRoomSummary();
   }
 
@@ -1059,6 +1073,8 @@
     state.combo = on;
     $('#combo-on').classList.toggle('active', on);
     $('#combo-off').classList.toggle('active', !on);
+    setPressed('combo-on', on);
+    setPressed('combo-off', !on);
     updateRoomSummary();
   }
 
@@ -1066,6 +1082,8 @@
     state.autoplay = on;
     $('#auto-on').classList.toggle('active', on);
     $('#auto-off').classList.toggle('active', !on);
+    setPressed('auto-on', on);
+    setPressed('auto-off', !on);
     $('#auto-delay-row').style.display = on ? '' : 'none';
     updateRoomSummary();
   }
@@ -1074,6 +1092,8 @@
     state.playerAudio = on;
     $('#audio-on').classList.toggle('active', on);
     $('#audio-off').classList.toggle('active', !on);
+    setPressed('audio-on', on);
+    setPressed('audio-off', !on);
     $('#audio-hint').style.display = on ? '' : 'none';
     updateRoomSummary();
   }
@@ -1082,9 +1102,64 @@
     state.manualReveal = on;
     $('#reveal-manual').classList.toggle('active', on);
     $('#reveal-auto').classList.toggle('active', !on);
+    setPressed('reveal-manual', on);
+    setPressed('reveal-auto', !on);
     $('#reveal-hint').style.display = on ? '' : 'none';
     updateRoomSummary();
   }
+
+  // --- Modales accessibles (focus piégé, Échap, focus restitué) ----------
+  const FOCUSABLE_SELECTOR =
+    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), ' +
+    'textarea:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])';
+  let activeModal = null;
+  let modalReturnFocus = null;
+
+  function openModal(id, initialSelector) {
+    const modal = document.getElementById(id);
+    if (!modal) return;
+    modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    modal.style.display = 'flex';
+    activeModal = modal;
+    const target = (initialSelector && modal.querySelector(initialSelector)) || modal.querySelector(FOCUSABLE_SELECTOR);
+    if (target && typeof target.focus === 'function') target.focus();
+  }
+
+  function closeModal(id) {
+    const modal = document.getElementById(id);
+    if (!modal || modal.style.display === 'none') return;
+    modal.style.display = 'none';
+    if (activeModal === modal) activeModal = null;
+    const back = modalReturnFocus;
+    modalReturnFocus = null;
+    if (back && typeof back.focus === 'function' && document.contains(back)) {
+      try { back.focus(); } catch (_) { /* focus impossible */ }
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (!activeModal) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (activeModal.id === 'preview-modal') closePreview();
+      else if (activeModal.id === 'help-modal') closeModal('help-modal');
+      else closeRoomConfig();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const items = Array.from(activeModal.querySelectorAll(FOCUSABLE_SELECTOR))
+      .filter((el) => !el.hidden && el.offsetParent !== null);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
 
   // --- Modale de configuration de la salle -------------------------------
   function updateRoomSummary() {
@@ -1105,11 +1180,11 @@
     $('#room-config-title').textContent = `Configurer « ${quizTitle} »`;
     $('#auto-delay-row').style.display = state.autoplay ? '' : 'none';
     updateRoomSummary();
-    $('#room-config-modal').style.display = 'flex';
+    openModal('room-config-modal', '#mode-solo');
   }
 
   function closeRoomConfig() {
-    $('#room-config-modal').style.display = 'none';
+    closeModal('room-config-modal');
   }
 
   function confirmRoomConfig() {
@@ -1129,12 +1204,12 @@
     $('#preview-player').innerHTML =
       `<iframe src="https://www.youtube.com/embed/${id}?start=${start}&autoplay=1&rel=0" ` +
       `allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
-    $('#preview-modal').style.display = 'flex';
+    openModal('preview-modal', '#preview-close');
   }
 
   function closePreview() {
     $('#preview-player').innerHTML = ''; // vide l'iframe -> stoppe la lecture
-    $('#preview-modal').style.display = 'none';
+    closeModal('preview-modal');
   }
 
   function previewRound(block) {
@@ -1188,9 +1263,9 @@
   $('#preview-close').onclick = closePreview;
   $('#preview-modal').addEventListener('click', (e) => { if (e.target.id === 'preview-modal') closePreview(); });
   // Aide / onboarding hôte.
-  $('#help-btn').onclick = () => { $('#help-modal').style.display = 'flex'; };
-  $('#help-close').onclick = () => { $('#help-modal').style.display = 'none'; };
-  $('#help-modal').addEventListener('click', (e) => { if (e.target.id === 'help-modal') $('#help-modal').style.display = 'none'; });
+  $('#help-btn').onclick = () => openModal('help-modal', '#help-close');
+  $('#help-close').onclick = () => closeModal('help-modal');
+  $('#help-modal').addEventListener('click', (e) => { if (e.target.id === 'help-modal') closeModal('help-modal'); });
   // Copier le lien d'invitation / le code de la salle (partage rapide).
   $('#copy-link').onclick = () => copyText($('#lobby-url').textContent, 'Lien');
   $('#copy-code').onclick = () => copyText($('#lobby-code').textContent, 'Code');

@@ -30,6 +30,15 @@ test('ouvre et ferme l\'aide (onboarding hôte)', async ({ page }) => {
   await page.click('#help-btn');
   await expect(page.locator('#help-modal')).toBeVisible();
   await expect(page.locator('#help-modal')).toContainText('Comment lancer une partie');
+  // La modale est un vrai dialogue, focus placé dedans à l'ouverture.
+  await expect(page.locator('#help-modal')).toHaveAttribute('role', 'dialog');
+  await expect(page.locator('#help-close')).toBeFocused();
+  // Échap ferme la modale et restitue le focus au déclencheur.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#help-modal')).toBeHidden();
+  await expect(page.locator('#help-btn')).toBeFocused();
+  // Fermeture par le bouton toujours fonctionnelle.
+  await page.click('#help-btn');
   await page.click('#help-close');
   await expect(page.locator('#help-modal')).toBeHidden();
 });

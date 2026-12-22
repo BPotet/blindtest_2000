@@ -25,21 +25,21 @@
     <!-- Connexion / inscription hôte -->
     <section id="screen-login" class="screen screen--active">
       <div class="card" style="max-width:440px; margin:24px auto;">
-        <div class="auth-tabs">
-          <button id="tab-login" type="button" class="chip-btn active">Se connecter</button>
-          <button id="tab-register" type="button" class="chip-btn">Créer un compte</button>
+        <div class="auth-tabs" role="group" aria-label="Connexion ou création de compte">
+          <button id="tab-login" type="button" class="chip-btn active" aria-pressed="true">Se connecter</button>
+          <button id="tab-register" type="button" class="chip-btn" aria-pressed="false">Créer un compte</button>
         </div>
         <h1 id="login-heading">Connexion hôte</h1>
         <p class="muted" id="login-sub">Connecte-toi pour retrouver tes quiz.</p>
         <label for="login-username">Identifiant</label>
-        <input id="login-username" autocomplete="username" placeholder="ton pseudo d'hôte" />
+        <input id="login-username" name="username" autocomplete="username" placeholder="ton pseudo d'hôte" aria-describedby="login-error" />
         <label for="login-password">Mot de passe</label>
-        <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••" />
+        <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" aria-describedby="login-error" />
         <div id="confirm-row" style="display:none;">
           <label for="login-confirm">Confirme le mot de passe</label>
-          <input id="login-confirm" type="password" autocomplete="new-password" placeholder="••••••••" />
+          <input id="login-confirm" name="password_confirm" type="password" autocomplete="new-password" placeholder="••••••••" aria-describedby="login-error" />
         </div>
-        <div class="field-error" id="login-error"></div>
+        <div class="field-error" id="login-error" role="alert"></div>
         <button id="login-btn" class="btn btn--lg" style="margin-top:12px;">Se connecter</button>
         <p class="hint center" id="register-hint" style="display:none;">
           Ton compte est perso : tes playlists ne seront visibles que par toi.</p>
@@ -66,7 +66,7 @@
           <p class="muted">Colle le lien d'une playlist YouTube <strong>sur un thème</strong> : on fabrique
             automatiquement un QCM par morceau (les mauvaises réponses sont d'autres titres de la playlist).</p>
           <label for="import-url">Lien de la playlist YouTube</label>
-          <input id="import-url" placeholder="https://www.youtube.com/playlist?list=..." />
+          <input id="import-url" name="playlist_url" placeholder="https://www.youtube.com/playlist?list=..." aria-describedby="import-error" />
           <label for="import-title">Titre du blindtest</label>
           <input id="import-title" placeholder="Ex. Spécial années 80" />
           <div class="field-row">
@@ -74,7 +74,7 @@
             <div style="flex:1"><label for="import-start">Départ (s)</label><input id="import-start" type="number" min="0" value="30" /></div>
             <div style="flex:1"><label for="import-dur">Durée (s)</label><input id="import-dur" type="number" min="5" max="60" value="30" /></div>
           </div>
-          <div class="field-error" id="import-error"></div>
+          <div class="field-error" id="import-error" role="alert"></div>
           <div class="btn-row" style="margin-top:12px;">
             <button id="run-import-blind" class="btn btn--success">🎲 Générer en surprise</button>
             <button id="run-import-review" class="btn btn--ghost">👁️ Générer et relire</button>
@@ -155,7 +155,7 @@
         <p class="center" style="margin-top:16px;">
           Réponses reçues : <span class="count-pill" id="answer-count">0 / 0</span>
         </p>
-        <p class="center" id="round-status" style="margin-top:8px; font-weight:700; color:var(--accent-2);"></p>
+        <p class="center" id="round-status" aria-live="polite" style="margin-top:8px; font-weight:700; color:var(--accent-2);"></p>
         <!-- Votes en direct (écran de l'hôte uniquement) : où penchent les joueurs. -->
         <div class="dist live-dist" id="round-live-dist" style="margin-top:8px;"></div>
         <div class="btn-row" id="manual-controls" style="margin-top:16px;">
@@ -213,42 +213,42 @@
     </section>
 
     <!-- Modale : configuration de la salle (avant ouverture) -->
-    <div id="room-config-modal" class="modal-overlay" style="display:none;">
+    <div id="room-config-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="room-config-title">
       <div class="modal">
         <h2 id="room-config-title">Configurer la salle</h2>
         <p class="muted">Choisis tes réglages, puis ouvre la salle.</p>
-        <div class="mode-select">
+        <div class="mode-select" role="group" aria-label="Mode de jeu">
           <span class="muted">Mode :</span>
-          <button id="mode-solo" type="button" class="chip-btn active">👤 Individuel</button>
-          <button id="mode-teams" type="button" class="chip-btn">👥 Équipes</button>
+          <button id="mode-solo" type="button" class="chip-btn active" aria-pressed="true">👤 Individuel</button>
+          <button id="mode-teams" type="button" class="chip-btn" aria-pressed="false">👥 Équipes</button>
         </div>
-        <div class="mode-select">
+        <div class="mode-select" role="group" aria-label="Combo">
           <span class="muted">Combo (bonus de série) :</span>
-          <button id="combo-on" type="button" class="chip-btn active">🔥 Activé</button>
-          <button id="combo-off" type="button" class="chip-btn">Désactivé</button>
+          <button id="combo-on" type="button" class="chip-btn active" aria-pressed="true">🔥 Activé</button>
+          <button id="combo-off" type="button" class="chip-btn" aria-pressed="false">Désactivé</button>
         </div>
-        <div class="mode-select">
+        <div class="mode-select" role="group" aria-label="Partie automatique">
           <span class="muted">Partie automatique (l'hôte joue aussi) :</span>
-          <button id="auto-on" type="button" class="chip-btn">🎮 Oui</button>
-          <button id="auto-off" type="button" class="chip-btn active">Non</button>
+          <button id="auto-on" type="button" class="chip-btn" aria-pressed="false">🎮 Oui</button>
+          <button id="auto-off" type="button" class="chip-btn active" aria-pressed="true">Non</button>
         </div>
         <div class="mode-select" id="auto-delay-row" style="display:none;">
           <span class="muted">Attente entre manches :</span>
-          <input id="auto-delay" type="number" min="2" max="30" value="6" style="width:64px;" />
+          <input id="auto-delay" type="number" min="2" max="30" value="6" style="width:64px;" aria-label="Attente entre manches en secondes" />
           <span class="muted">secondes</span>
         </div>
-        <div class="mode-select">
+        <div class="mode-select" role="group" aria-label="Son sur les téléphones des joueurs">
           <span class="muted">🔊 Son sur les téléphones des joueurs :</span>
-          <button id="audio-on" type="button" class="chip-btn">Oui</button>
-          <button id="audio-off" type="button" class="chip-btn active">Non</button>
+          <button id="audio-on" type="button" class="chip-btn" aria-pressed="false">Oui</button>
+          <button id="audio-off" type="button" class="chip-btn active" aria-pressed="true">Non</button>
         </div>
         <p class="hint" id="audio-hint" style="display:none;">Chaque joueur entendra l'extrait sur son
           téléphone (il devra appuyer sur « Écouter »). Idéal à distance ; en présentiel, coupe le son de
           l'écran de l'hôte pour éviter l'écho.</p>
-        <div class="mode-select">
+        <div class="mode-select" role="group" aria-label="Révélation de la réponse en fin de minuteur">
           <span class="muted">🎬 Révélation de la réponse en fin de minuteur :</span>
-          <button id="reveal-auto" type="button" class="chip-btn active">Automatique</button>
-          <button id="reveal-manual" type="button" class="chip-btn">Manuelle</button>
+          <button id="reveal-auto" type="button" class="chip-btn active" aria-pressed="true">Automatique</button>
+          <button id="reveal-manual" type="button" class="chip-btn" aria-pressed="false">Manuelle</button>
         </div>
         <p class="hint" id="reveal-hint" style="display:none;">En fin de minuteur, la manche attend : les
           réponses sont closes, tu peux rejouer l'extrait autant que tu veux, puis tu cliques « Révéler la
@@ -262,10 +262,10 @@
     </div>
 
     <!-- Modale : aperçu d'un extrait (pour se rappeler le morceau) -->
-    <div id="preview-modal" class="modal-overlay" style="display:none;">
+    <div id="preview-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="preview-title">
       <div class="modal">
         <div class="round-head">
-          <h2 style="margin:0;">🎧 Aperçu de l'extrait</h2>
+          <h2 id="preview-title" style="margin:0;">🎧 Aperçu de l'extrait</h2>
           <button id="preview-close" class="btn btn--ghost btn--sm">✖️ Fermer</button>
         </div>
         <div class="yt-wrap" style="margin-top:12px;"><div id="preview-player"></div></div>
@@ -274,10 +274,10 @@
     </div>
 
     <!-- Aide / onboarding hôte : comment lancer une partie, dans l'ordre. -->
-    <div id="help-modal" class="modal-overlay" style="display:none;">
+    <div id="help-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="help-title">
       <div class="modal">
         <div class="round-head">
-          <h2 style="margin:0;">❓ Comment lancer une partie</h2>
+          <h2 id="help-title" style="margin:0;">❓ Comment lancer une partie</h2>
           <button id="help-close" class="btn btn--ghost btn--sm">✖️ Fermer</button>
         </div>
         <ol class="help-steps">

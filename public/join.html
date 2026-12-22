@@ -21,12 +21,13 @@
       <div class="card">
         <h1>Rejoindre une partie</h1>
         <label for="join-code">Code de la salle</label>
-        <input id="join-code" inputmode="latin" autocapitalize="characters" autocomplete="off"
-               maxlength="6" placeholder="Ex. ABCDE" style="text-transform:uppercase; letter-spacing:0.2em; font-weight:800;" />
-        <div class="field-error" id="code-error"></div>
+        <input id="join-code" name="code" inputmode="text" autocapitalize="characters" autocomplete="off"
+               maxlength="6" placeholder="Ex. ABCDE" aria-describedby="code-error"
+               style="text-transform:uppercase; letter-spacing:0.2em; font-weight:800;" />
+        <div class="field-error" id="code-error" role="alert"></div>
         <label for="join-pseudo">Ton pseudo</label>
-        <input id="join-pseudo" maxlength="24" autocomplete="off" placeholder="Ex. DJ Kévin" />
-        <div class="field-error" id="pseudo-error"></div>
+        <input id="join-pseudo" name="pseudo" maxlength="24" autocomplete="off" placeholder="Ex. DJ Kévin" aria-describedby="pseudo-error" />
+        <div class="field-error" id="pseudo-error" role="alert"></div>
         <div id="team-section" style="display:none;">
           <div class="team-picker">
             <h2 class="team-picker__title">👥 Choisis ton équipe</h2>
@@ -37,8 +38,8 @@
             <p class="muted team-empty" id="team-empty">Aucune équipe pour l'instant — crée la première 👇</p>
             <div class="team-or">ou</div>
             <label for="new-team">Créer une nouvelle équipe</label>
-            <input id="new-team" maxlength="24" autocomplete="off" placeholder="Nom de ta nouvelle équipe" />
-            <div class="field-error" id="team-error"></div>
+            <input id="new-team" name="new_team" maxlength="24" autocomplete="off" placeholder="Nom de ta nouvelle équipe" aria-describedby="team-error" />
+            <div class="field-error" id="team-error" role="alert"></div>
           </div>
         </div>
         <button id="join-btn" class="btn btn--lg" style="margin-top:12px;">Rejoindre</button>
@@ -50,7 +51,7 @@
       <div class="card center">
         <h1>Bienvenue, <span id="wait-pseudo"></span> !</h1>
         <p class="muted" id="wait-quiz"></p>
-        <div class="spinner" style="margin:24px auto; width:36px; height:36px;"></div>
+        <div class="spinner" aria-hidden="true" style="margin:24px auto; width:36px; height:36px;"></div>
         <p id="wait-status">En attente du démarrage par l'hôte…</p>
       </div>
     </section>
@@ -77,7 +78,7 @@
         </div>
         <div class="options" id="q-options"></div>
         <button id="team-lock-btn" class="btn btn--lg btn--success" style="display:none; margin-top:12px;" disabled>🔒 Verrouiller la réponse</button>
-        <p class="center muted" id="q-status" style="margin-top:16px;"></p>
+        <p class="center muted" id="q-status" aria-live="polite" style="margin-top:16px;"></p>
       </div>
     </section>
 

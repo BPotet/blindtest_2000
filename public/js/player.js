@@ -176,6 +176,7 @@
       btn.className = 'option';
       btn.dataset.c = String(i % 6);
       btn.dataset.i = String(i);
+      btn.setAttribute('aria-pressed', 'false');
       btn.innerHTML =
         `<span class="option__shape">${OPTION_SHAPES[i % 6]}</span>` +
         `<span class="option__label"><span class="option__text">${escapeHtml(opt)}</span>` +
@@ -221,7 +222,11 @@
       state.myVote = i;
       socket.emit(BT_EVENTS.PLAYER_ANSWER, { optionIndex: i });
       window.App.Sound.tick();
-      $$('#q-options .option').forEach((b) => b.classList.toggle('chosen', Number(b.dataset.i) === i));
+      $$('#q-options .option').forEach((b) => {
+        const chosen = Number(b.dataset.i) === i;
+        b.classList.toggle('chosen', chosen);
+        b.setAttribute('aria-pressed', chosen ? 'true' : 'false');
+      });
       return;
     }
 
@@ -232,7 +237,9 @@
     socket.emit(BT_EVENTS.PLAYER_ANSWER, { optionIndex: i });
     $$('#q-options .option').forEach((b) => {
       b.disabled = true;
-      if (Number(b.dataset.i) !== i) b.classList.add('dimmed');
+      const chosen = Number(b.dataset.i) === i;
+      if (!chosen) b.classList.add('dimmed');
+      b.setAttribute('aria-pressed', chosen ? 'true' : 'false');
     });
     btn.classList.add('chosen', 'locked');
     if (!btn.querySelector('.option-lock')) {
@@ -466,6 +473,7 @@
         b.disabled = true;
         const idx = Number(b.dataset.i);
         b.classList.toggle('chosen', idx === p.lockedIndex);
+        b.setAttribute('aria-pressed', idx === p.lockedIndex ? 'true' : 'false');
         if (idx !== p.lockedIndex) b.classList.add('dimmed');
       });
       lockBtn.style.display = 'none';
