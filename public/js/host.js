@@ -1786,11 +1786,20 @@
       body.rounds.every((r) => r && typeof r === 'object');
   }
 
+  // Les réponses no-op ne doivent jamais laisser croire que le brouillon a été
+  // modifié, même si le texte brut du LLM l'affirme.
+  function ensureHonestNoChangeReply(reply) {
+    const text = typeof reply === 'string' ? reply.trim() : '';
+    if (/aucune modification|aucun changement|rien à modifier/i.test(text)) return text;
+    const note = "Aucune modification effective n'a été appliquée au brouillon.";
+    return text ? `${text} ${note}` : note;
+  }
+
   // Applique le brouillon renvoyé par l'assistant sans toucher à l'état
   // d'édition (state.editingQuizId), au titre du constructeur, à la note de
   // brouillon ni au libellé du bouton d'enregistrement (sauvegarde manuelle).
   function applyChatDraftToBuilder(body) {
-    if (body.changed === false) return;
+    if (body.changed !== true) return;
     const titleInput = $('#quiz-title');
     if (titleInput) titleInput.value = body.title;
     if (typeof body.theme === 'string' && body.theme) state.aiChatTheme = body.theme;
@@ -1875,12 +1884,14 @@
         if (errEl) errEl.textContent = "Réponse inattendue de l'assistant IA : le quiz n'a pas été modifié.";
         return;
       }
+      const applied = body.changed === true;
+      const assistantReply = applied ? body.reply : ensureHonestNoChangeReply(body.reply);
       state.aiChatHistory.push(
         { role: 'user', content: message },
-        { role: 'assistant', content: body.reply },
+        { role: 'assistant', content: assistantReply },
       );
-      appendAiChatBubble('assistant', body.reply);
-      if (body.changed) {
+      appendAiChatBubble('assistant', assistantReply);
+      if (applied) {
         applyChatDraftToBuilder(body);
         if (statusEl) statusEl.textContent = '✅ Brouillon mis à jour — pense à enregistrer le quiz.';
       } else {

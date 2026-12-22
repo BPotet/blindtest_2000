@@ -270,6 +270,7 @@ const CHAT_SYSTEM_PROMPT = [
   'Règles :',
   "- La playlist résultante doit contenir entre 1 et 30 manches. Les index sont 0-based (manche 1 = index 0).",
   "- Pour chaque manche ajoutée ou remplacée : 4 propositions distinctes, une seule bonne réponse, correctIndex entre 0 et 3, answerLabel au format « Artiste — Titre » et la proposition correcte doit contenir le titre du morceau.",
+  "- Pour update : si patch.options est fourni sans answerLabel, conserve la proposition correcte telle que demandée (par exemple le titre seul sans l'artiste) ; le serveur ne la réécrit pas avec l'ancien answerLabel et laisse answerLabel inchangé. Si patch.answerLabel est fourni, il remplace la réponse révélée. La proposition correcte et l'answerLabel résultants doivent rester cohérents avec le titre du morceau.",
   "- Ne fournis jamais d'URL audio, vidéo ou d'image : le serveur résout et vérifie lui-même chaque source audio.",
   "- Les morceaux ajoutés doivent être réels, sans doublon avec la playlist existante ; préserve l'ordre demandé par l'utilisateur.",
   "- Les questions sont en français. Pour rendre les questions plus faciles, simplifie l'énoncé ou les leurres sans casser le QCM.",
@@ -516,22 +517,64 @@ function skipReasonLabel(reason: SkippedCandidate['reason']): string {
   return 'écarté';
 }
 
-function appendSkippedNote(reply: string, skipped: SkippedCandidate[]): string {
-  if (skipped.length === 0) return reply;
-  const details = skipped
-    .slice(0, 3)
-    .map((s) => `${s.artist} — ${s.title} (${skipReasonLabel(s.reason)})`)
-    .join(' · ');
-  const suffix =
-    ` ${skipped.length} morceau${skipped.length > 1 ? 'x' : ''} non ajouté${skipped.length > 1 ? 's' : ''} ` +
-    `: ${details}${skipped.length > 3 ? '…' : ''}.`;
-  return `${reply}${suffix}`.slice(0, AI_CHAT_MAX_REPLY_LENGTH);
+const NO_CHANGE_NOTE = " Aucune modification effective n'a été appliquée au brouillon.";
+
+function finalizeReply(reply: string, skipped: SkippedCandidate[], changed: boolean): string {
+  const notes: string[] = [];
+  if (skipped.length > 0) {
+    const details = skipped
+      .slice(0, 3)
+      .map((s) => `${s.artist} — ${s.title} (${skipReasonLabel(s.reason)})`)
+      .join(' · ');
+    notes.push(
+      ` ${skipped.length} morceau${skipped.length > 1 ? 'x' : ''} non ajouté${skipped.length > 1 ? 's' : ''} ` +
+        `: ${details}${skipped.length > 3 ? '…' : ''}.`,
+    );
+  }
+  if (!changed) notes.push(NO_CHANGE_NOTE);
+  if (notes.length === 0) return reply;
+  const suffix = notes.join('');
+  // On tronque le texte du LLM avant la note pour que les avertissements
+  // (morceaux écartés, absence de changement effectif) restent toujours lisibles.
+  const maxBase = Math.max(0, AI_CHAT_MAX_REPLY_LENGTH - suffix.length);
+  return `${reply.slice(0, maxBase).trimEnd()}${suffix}`.slice(0, AI_CHAT_MAX_REPLY_LENGTH);
+}
+
+function textsCoherent(a: string, b: string): boolean {
+  const normA = normalizePreviewText(a);
+  const normB = normalizePreviewText(b);
+  if (!normA || !normB) return false;
+  return (
+    normA === normB ||
+    coversTokens(a, b) ||
+    coversTokens(b, a)
+  );
+}
+
+function titleFromLabel(label: string): string {
+  return splitAnswerLabel(label).title;
+}
+
+function titleForUpdatedQcm(
+  current: AiChatRound,
+  nextOptions: string[],
+  nextCorrectIndex: number,
+  nextAnswerLabel: string,
+): string {
+  const fromNextLabel = titleFromLabel(nextAnswerLabel);
+  if (fromNextLabel) return fromNextLabel;
+  const previewTitle = (current.previewTitle || '').trim();
+  if (previewTitle) return previewTitle;
+  const fromCurrentLabel = titleFromLabel(current.answerLabel);
+  if (fromCurrentLabel) return fromCurrentLabel;
+  return (nextOptions[nextCorrectIndex] || '').trim();
 }
 
 function validateUpdatedQcm(
   options: string[],
   correctIndex: number,
   answerLabel: string,
+  title: string,
 ): void {
   const normalized = options.map((o) => normalizePreviewText(o));
   if (normalized.some((o) => !o) || new Set(normalized).size !== options.length) {
@@ -541,12 +584,15 @@ function validateUpdatedQcm(
     throw new LLMGenerationError('La bonne réponse doit désigner une proposition existante.');
   }
   const correctOption = options[correctIndex];
-  if (
-    !coversTokens(correctOption, answerLabel) &&
-    !coversTokens(answerLabel, correctOption) &&
-    normalizePreviewText(correctOption) !== normalizePreviewText(answerLabel)
-  ) {
-    throw new LLMGenerationError('La bonne réponse est incohérente avec la réponse révélée.');
+  // Règle de cohérence : la bonne proposition et, si elle est renseignée, la
+  // réponse révélée contiennent le titre du morceau (ou en sont une forme
+  // abrégée) ; l'artiste peut être absent de la bonne proposition sans que le
+  // serveur la réécrive avec answerLabel.
+  if (title && !textsCoherent(correctOption, title)) {
+    throw new LLMGenerationError('La bonne réponse est incohérente avec le titre du morceau.');
+  }
+  if (answerLabel && !textsCoherent(answerLabel, title || answerLabel)) {
+    throw new LLMGenerationError('La réponse révélée est incohérente avec le titre du morceau.');
   }
 }
 
@@ -648,8 +694,11 @@ export class AiQuizChat {
       }
 
       if (op.op === 'title') {
-        title = op.title.trim().slice(0, 120);
-        applied.titleChanged = true;
+        const nextTitle = op.title.trim().slice(0, 120);
+        if (nextTitle !== title) {
+          title = nextTitle;
+          applied.titleChanged = true;
+        }
         continue;
       }
 
@@ -657,9 +706,12 @@ export class AiQuizChat {
         if (op.from >= rounds.length || op.to >= rounds.length) {
           throw new LLMGenerationError('Indice de manche hors limites.');
         }
-        const [moved] = rounds.splice(op.from, 1);
-        rounds.splice(op.to, 0, moved);
-        applied.moved += 1;
+        if (op.from !== op.to) {
+          const beforeMove = JSON.stringify(rounds);
+          const [moved] = rounds.splice(op.from, 1);
+          rounds.splice(op.to, 0, moved);
+          if (JSON.stringify(rounds) !== beforeMove) applied.moved += 1;
+        }
         continue;
       }
 
@@ -713,31 +765,34 @@ export class AiQuizChat {
         if (nextCorrectIndex < 0 || nextCorrectIndex >= nextOptions.length) {
           throw new LLMGenerationError('La bonne réponse doit désigner une proposition existante.');
         }
-        const fallbackLabel = patch.options
-          ? nextOptions[nextCorrectIndex]
-          : (current.options[current.correctIndex] ?? nextOptions[nextCorrectIndex]);
-        const nextLabel = (
-          patch.answerLabel ??
-          (current.answerLabel || fallbackLabel || '')
-        ).trim();
-        validateUpdatedQcm(nextOptions, nextCorrectIndex, nextLabel);
-        if (patch.options) {
-          // Canonisation comme la génération : la bonne proposition reprend le
-          // libellé révélé résolu.
-          nextOptions[nextCorrectIndex] = nextLabel;
-          const normalized = nextOptions.map((o) => normalizePreviewText(o));
-          if (normalized.some((o) => !o) || new Set(normalized).size !== nextOptions.length) {
-            throw new LLMGenerationError('Les propositions QCM doivent être distinctes.');
+        // Sans patch.answerLabel, la réponse révélée existante est conservée
+        // telle quelle (même vide) et la bonne proposition du LLM n'est pas
+        // réécrite : demander « retire l'artiste des réponses » donne donc
+        // « La vie en rose » au lieu de réinjecter « Édith Piaf — La vie en rose ».
+        const nextLabel = (patch.answerLabel !== undefined ? patch.answerLabel : current.answerLabel).trim();
+        if (patch.answerLabel !== undefined) {
+          const previousTitle = titleFromLabel(current.answerLabel) || (current.previewTitle || '').trim();
+          const nextTitleFromLabel = titleFromLabel(nextLabel) || nextLabel;
+          if (previousTitle && !textsCoherent(nextTitleFromLabel, previousTitle)) {
+            throw new LLMGenerationError('La réponse révélée est incohérente avec le titre du morceau.');
           }
         }
-        rounds[op.index] = {
+        if (patch.options && patch.answerLabel !== undefined) {
+          // Compatibilité : quand le LLM fournit explicitement les deux champs,
+          // la bonne proposition reprend le libellé révélé (canonisation historique).
+          nextOptions[nextCorrectIndex] = nextLabel;
+        }
+        const nextTitle = titleForUpdatedQcm(current, nextOptions, nextCorrectIndex, nextLabel);
+        validateUpdatedQcm(nextOptions, nextCorrectIndex, nextLabel, nextTitle);
+        const updatedRound: AiChatRound = {
           ...current,
           question: patch.question ?? current.question,
           options: nextOptions,
           correctIndex: nextCorrectIndex,
           answerLabel: nextLabel,
         };
-        applied.updated += 1;
+        rounds[op.index] = updatedRound;
+        if (JSON.stringify(updatedRound) !== JSON.stringify(current)) applied.updated += 1;
       }
     }
 
@@ -761,7 +816,7 @@ export class AiQuizChat {
     }
 
     const changed = JSON.stringify({ title, rounds }) !== initialSnapshot;
-    const finalReply = appendSkippedNote(reply, skipped);
+    const finalReply = finalizeReply(reply, skipped, changed);
 
     return {
       reply: finalReply,
