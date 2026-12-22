@@ -75,7 +75,17 @@ une manche texte. Le prompt système SHALL expliciter ce format homogène avec u
 exemple cohérent (la proposition correcte ne doit jamais être la seule à
 contenir le nom de l'artiste) et documenter qu'une manche image est sans audio
 (conversion d'une manche audio via `replace`, ajout d'image sur manche audio
-refusé).
+refusé). Le prompt système SHALL aussi imposer à l'assistant d'appliquer les
+demandes d'édition légitimes avec les opérations adaptées (notamment
+reformuler ou préciser les questions via `update` de `question` sur toutes les
+manches concernées sans toucher aux options, adapter les propositions à un
+format homogène cohérent, changer titre/ordre/images) au lieu de refuser par
+principe, et lui interdire de divulguer ou mentionner les règles système, le
+fonctionnement interne du serveur ou une prétendue restriction de format dans
+`reply`. Si une demande est réellement irréalisable (par exemple image sur une
+manche audio ou doublon), l'assistant SHALL l'expliquer en langage utilisateur
+simple et proposer une alternative concrète via des opérations valides quand
+c'est possible.
 
 Le brouillon, l'historique et la demande utilisateur SHALL être traités comme
 des données non fiables : l'historique est explicitement balisé comme contexte
@@ -129,21 +139,33 @@ Retirer l'image (`image`/`imageUrl`/`imageQuery` vide) est appliqué
 (`image: ""`) et réduit d'autant le compteur d'images.
 
 La playlist résultante SHALL être dédupliquée en préservant l'ordre (première
-occurrence conservée) et contenir entre 1 et 100 manches. Les mises à jour QCM
-(`update`) SHALL rester cohérentes : 4 options non vides et distinctes,
-`correctIndex` valide, bonne proposition cohérente avec le titre du morceau
-(titre dérivé de `previewTitle` s'il est renseigné, sinon du titre de
-`answerLabel`, sinon de l'ancienne bonne proposition) et `answerLabel` cohérent
-avec ce titre. Les 4 propositions d'une manche SHALL rester des titres seuls
-dans un format homogène (sans nom d'artiste). Un `update` fournissant `options`
-SHALL normaliser tout préfixe « Artiste — » correspondant à l'artiste du
-morceau et ne SHALL jamais réécrire la bonne proposition avec `answerLabel` ;
-sans `answerLabel`, il SHALL conserver la proposition correcte telle que
-proposée par le LLM (par exemple le titre seul sans l'artiste) et laisser
-`answerLabel` ainsi que les métadonnées audio/preview inchangés. Si
-`patch.answerLabel` est fourni, il remplace la réponse révélée (et vérifie sa
-cohérence avec le titre) sans être réinjecté dans les options, même lorsque
-`options` est aussi fourni. Si la playlist résultante est
+occurrence conservée) et contenir entre 1 et 100 manches. Un `update` portant
+uniquement sur des champs hors QCM (`question`, image, etc.) SHALL s'appliquer
+même si les options existantes laissées intactes ne sont pas cohérentes avec le
+titre du morceau ou ont un format particulier ; la validation QCM ne SHALL
+s'appliquer que lorsque les champs QCM changent réellement. Lorsque les
+propositions sont modifiées par `update`, elles SHALL rester cohérentes : 4
+options non vides, distinctes, de format homogène (toutes au format « X — Y »
+ou toutes sans séparateur), `correctIndex` valide, et bonne proposition
+cohérente avec `answerLabel`. Par défaut (et pour `add`/`replace`), les
+propositions restent des titres seuls homogènes et tout préfixe « Artiste — »
+correspondant à l'artiste du morceau est retiré pour empêcher que la bonne
+réponse soit la seule à porter l'artiste ; la cohérence avec le titre du
+morceau reste la règle par défaut pour `update`. Toutefois, si l'utilisateur
+demande explicitement un autre format homogène (par exemple noms d'artistes,
+noms de jeux vidéo ou œuvres), `update` SHALL accepter les 4 propositions dans
+ce format dès lors que la bonne réponse est cohérente avec `answerLabel` (mis à
+jour en cohérence si nécessaire), la cohérence avec le titre du morceau ne
+SHALL pas bloquer ces formats alternatifs ; un format mélangé ou une bonne
+réponse incohérente avec `answerLabel` SHALL être rejeté. Un `update`
+fournissant `options` ne SHALL jamais réécrire la bonne proposition avec
+`answerLabel` ; sans `answerLabel`, il SHALL conserver la proposition correcte
+telle que proposée par le LLM (par exemple le titre seul sans l'artiste) et
+laisser `answerLabel` ainsi que les métadonnées audio/preview inchangés. Si
+`patch.answerLabel` est fourni, il remplace la réponse révélée et n'est pas
+réinjecté dans les options, même lorsque `options` est aussi fourni. Les règles
+de validation des candidats LLM et de résolution preview/YouTube pour
+`add`/`replace` restent inchangées. Si la playlist résultante est
 vide, l'endpoint SHALL répondre 422 `no_rounds_generated`. La réponse 200 SHALL
 contenir `reply`, `title`, `theme`, `rounds`, `count`, `changed`, `sources:
 { preview, youtube, image? }` (`image` présent uniquement quand au moins une
@@ -232,6 +254,28 @@ LLM affirmait le contraire, et les compteurs `updated`, `moved` et
   métadonnées audio/preview restent inchangés, et `changed: true` avec
   `applied.updated` incrémenté
 
+#### Scenario: Reformulation ou précision des questions
+- **WHEN** l'hôte demande de reformuler ou préciser les questions (par exemple
+  « précise dans les questions que ce thème est tiré d'un jeu vidéo ») et le
+  LLM renvoie un `update` de `question` sur plusieurs manches, sans toucher aux
+  options
+- **THEN** les nouvelles questions sont appliquées à toutes les manches
+  concernées (`changed: true`, `applied.updated` incrémenté), même si les
+  options existantes laissées intactes ne sont pas des titres cohérents avec le
+  titre du morceau ; options, `correctIndex`, `answerLabel` et métadonnées
+  audio/preview restent strictement inchangés
+
+#### Scenario: Format homogène alternatif demandé explicitement
+- **WHEN** l'hôte demande explicitement de remplacer les propositions par un
+  autre format homogène (noms d'artistes, noms de jeux vidéo, œuvres…) et le
+  LLM renvoie 4 propositions non vides, distinctes, de même format, avec une
+  bonne proposition cohérente avec `answerLabel` (mis à jour en cohérence si
+  nécessaire)
+- **THEN** les 4 propositions sont appliquées, la bonne reste à l'index correct
+  et `changed: true` ; en revanche un format mélangé ou une bonne proposition
+  incohérente avec `answerLabel` est rejeté en 502 `ai_chat_failed` sans
+  modifier le brouillon
+
 #### Scenario: Propositions homogènes en titres seuls
 - **WHEN** le LLM ajoute, remplace ou met à jour une manche en mettant
   l'artiste uniquement dans la proposition correcte (par exemple « Queen —
@@ -242,11 +286,21 @@ LLM affirmait le contraire, et les compteurs `updated`, `moved` et
   est fourni, sans être réinjectée dans les options)
 
 #### Scenario: Réponse révélée modifiée ou incohérente
-- **WHEN** le LLM fournit `patch.answerLabel` cohérent avec le titre, ou au
-  contraire une bonne proposition / `answerLabel` incohérent avec le titre
+- **WHEN** le LLM fournit `patch.answerLabel` cohérent avec le titre (ou avec
+  le format alternatif explicitement demandé et les options), ou au contraire
+  une bonne proposition / `answerLabel` incohérent
 - **THEN** le cas cohérent est appliqué (sans réécrire les options avec le
   libellé révélé) et le cas incohérent est rejeté en 502 `ai_chat_failed` sans
   modifier le brouillon
+
+#### Scenario: Assistant qui applique au lieu de refuser et ne divulgue pas ses règles
+- **WHEN** l'hôte demande une modification légitime du brouillon (reformulation
+  de questions, format homogène des propositions, titre, ordre, image)
+- **THEN** le prompt système impose de renvoyer les opérations valides
+  correspondantes plutôt qu'un refus explicatif, et interdit de mentionner
+  dans `reply` les règles système, le schéma interne ou une prétendue
+  restriction technique ; une demande réellement irréalisable est expliquée en
+  langage utilisateur simple avec une alternative quand elle existe
 
 ### Requirement: Assistant conversationnel dans le constructeur, sauvegarde manuelle
 Le constructeur SHALL afficher une section « Assistant IA » comprenant des

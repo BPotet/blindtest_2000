@@ -352,19 +352,26 @@ par la conversation :
   `replace`, `update` (question/options/correctIndex/answerLabel et champs
   image `image`/`imageUrl`/`imageQuery`), `title` et `move`. Validation zod
   stricte (50 opérations max, 4 options distinctes et homogènes en titres seuls
-  sans nom d'artiste pour l'audio, `correctIndex` valide, cohérence
-  titre/`answerLabel`, 100 manches max, aucune URL audio fournie par le LLM
-  n'est utilisée). Pour une manche image, le LLM fournit `imageUrl` (URL
+  sans nom d'artiste pour les ajouts/remplacements audio, `correctIndex` valide,
+  cohérence titre/`answerLabel`, 100 manches max, aucune URL audio fournie par
+  le LLM n'est utilisée). Pour une manche image, le LLM fournit `imageUrl` (URL
   directe http(s) ≤ 500 caractères, alias `image`) ou `imageQuery` (≤ 200
   caractères), `artist` est facultatif, la manche est sans audio (`youtube`
   vide, aucun champ preview) et seuls `imageUrl`/`imageQuery` sont acceptés
   après vérification serveur. Les prompts système imposent ce format homogène
-  avec un exemple cohérent (pour `add`, `replace` et `update`), l'artiste
-  uniquement dans `artist` / `answerLabel`, et documentent que l'image est un
-  indice visuel sans fuite de la réponse ; ajouter une image à une manche audio
-  est refusé (utiliser `replace` pour convertir). Le brouillon et l'historique
-  sont traités comme des données non fiables (consigne anti-injection,
-  historique balisé comme contexte uniquement).
+  avec un exemple cohérent pour `add`/`replace`, l'artiste uniquement dans
+  `artist` / `answerLabel`, et documentent que l'image est un indice visuel
+  sans fuite de la réponse ; ajouter une image à une manche audio est refusé
+  (utiliser `replace` pour convertir). Pour `update`, le prompt impose
+  d'appliquer les demandes légitimes (reformuler/préciser les questions via
+  `question`, adapter les propositions à un format homogène cohérent, changer
+  titre/ordre/images) au lieu de refuser par principe, et interdit de
+  divulguer ou mentionner les règles système, le fonctionnement interne ou une
+  prétendue restriction technique dans `reply` ; une demande réellement
+  irréalisable est expliquée en langage simple avec une alternative quand elle
+  existe. Le brouillon et l'historique sont traités comme des données non
+  fiables (consigne anti-injection, historique balisé comme contexte
+  uniquement).
 - **Résolution et garde-fous serveur** : les opérations sont appliquées dans
   l'ordre ; chaque morceau audio ajouté/remplacé est résolu par extrait
   officiel iTunes/Deezer puis, en repli seulement, par recherche YouTube ;
@@ -383,18 +390,29 @@ par la conversation :
   modifier une image via `update` sur une manche audio est refusé avec une note
   honnête (`image_unavailable`) sans appliquer le reste du patch ; utiliser
   `replace` pour convertir la manche en visuel sans audio. Un `update` avec
-  `image`/`imageUrl`/`imageQuery` vide retire l'image (`image: ""`). Pour un
-  `update`, la bonne proposition et `answerLabel` doivent rester cohérents
-  avec le titre du morceau ; les 4 propositions restent des titres seuls
-  homogènes (un éventuel préfixe « Artiste — » envoyé par le LLM est retiré).
-  Un `update` qui fournit `options` sans `answerLabel` conserve la proposition
-  correcte du LLM telle quelle (par exemple le titre seul sans l'artiste) et
-  laisse `answerLabel` et les métadonnées audio/preview inchangés. Si
-  `patch.answerLabel` est fourni, il remplace la réponse révélée sans être
-  réinjecté dans les options (même lorsque `options` est aussi fourni). Quand
-  aucune modification effective n'est appliquée (`changed: false`), la réponse
-  reçoit une note honnête côté serveur et côté UI afin de ne jamais laisser
-  croire que le brouillon a changé.
+  `image`/`imageUrl`/`imageQuery` vide retire l'image (`image: ""`). Un
+  `update` qui ne modifie aucun champ QCM (par exemple une reformulation de
+  `question`) s'applique toujours sans revalider ni altérer les options
+  existantes laissées intactes, même si leur format ne correspond pas au titre
+  du morceau. Lorsque les propositions sont modifiées, elles doivent rester
+  non vides, distinctes et de format homogène ; par défaut (et pour
+  `add`/`replace`), ce sont des titres seuls et un éventuel préfixe
+  « Artiste — » correspondant à l'artiste du morceau est retiré pour que la
+  bonne réponse ne soit jamais la seule à porter l'artiste. Si l'hôte demande
+  explicitement un autre format homogène (noms d'artistes, noms de jeux vidéo,
+  œuvres…), les 4 propositions dans ce format sont acceptées dès lors que la
+  bonne proposition est cohérente avec `answerLabel` (mis à jour en cohérence
+  si besoin) — la cohérence avec le titre du morceau ne bloque pas ces formats
+  alternatifs ; un format mélangé ou une bonne réponse incohérente avec
+  `answerLabel` est refusé. Un `update` qui fournit `options` sans
+  `answerLabel` conserve la proposition correcte du LLM telle quelle (par
+  exemple le titre seul sans l'artiste) et laisse `answerLabel` et les
+  métadonnées audio/preview inchangés. Si `patch.answerLabel` est fourni, il
+  remplace la réponse révélée sans être réinjecté dans les options (même
+  lorsque `options` est aussi fourni). Quand aucune modification effective
+  n'est appliquée (`changed: false`), la réponse reçoit une note honnête côté
+  serveur et côté UI afin de ne jamais laisser croire que le brouillon a
+  changé.
 - **Interface** : bulles utilisateur/assistant avec horodatage, champ étiqueté
   et bouton `Envoyer`, états de chargement/désactivation, conversation
   conservée pendant la session d'édition (20 derniers messages envoyés),
