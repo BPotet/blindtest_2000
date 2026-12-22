@@ -60,8 +60,14 @@ les surfaces).
 
 ## Composants clés
 
-- **Coque hôte (sidebar desktop + drawer mobile)** : `.host-shell` en grille
-  `240px minmax(0, 1fr)` (max 1440 px) avec `<aside id="host-sidebar">`,
+- **Coque hôte (sidebar desktop + drawer mobile)** : `.host-shell` occupe toute
+  la largeur de la fenêtre sur desktop (pas de `max-width` ni de centrage) en
+  grille `240px minmax(0, 1fr)` : la sidebar est collée au bord gauche et la
+  zone principale utilise tout l'espace restant, y compris sur écrans
+  ultra-larges (1920×1080, 2560×1440) ; les contenus internes (scène de manche,
+  sections du constructeur) bornent leur largeur pour rester lisibles. Sur
+  `screen-login`, la coque reste centrée et la carte de connexion compacte
+  (≤ 440 px). La coque porte `<aside id="host-sidebar">`,
   `<nav aria-label="Navigation principale">` et `<main id="host-main">`.
   La sidebar collante pleine hauteur (`100dvh`) reste visible sur l'accueil, le
   constructeur, le lobby, la manche, les résultats et la fin de partie ; elle
@@ -170,10 +176,12 @@ les surfaces).
       (`common.js` + `.confetti-canvas`), animations de podium, flamme de
       série, spinner, transitions du drawer hôte et transitions décoratives ;
       l'information reste visible.
-- [ ] **Responsive** : pas de débordement horizontal à 375 px ni à 1280 px, dans
-      les deux thèmes ; barre d'enregistrement accessible sans scroll infini ;
-      sidebar desktop ≥ 1024 px (colonnes de partie repliées sous 1180 px pour
-      garder de la place au contenu) et top bar compacte + drawer sous 1024 px.
+- [ ] **Responsive** : pas de débordement horizontal à 375 px, 1280 px, 1920 px
+      ni 2560 px, dans les deux thèmes ; coque hôte pleine largeur sur desktop
+      (sidebar au bord gauche, zone principale sur le reste de l'écran) ; barre
+      d'enregistrement accessible sans scroll infini ; sidebar desktop ≥ 1024 px
+      (colonnes de partie repliées sous 1180 px pour garder de la place au
+      contenu) et top bar compacte + drawer sous 1024 px.
 - [ ] **Nettoyage d'état** : aucune image, options, verrou ou message de la
       manche précédente ne subsiste sur les écrans attente/décompte/chargement.
 - [ ] **Sans spoiler** : les propositions restent masquées tant que l'extrait

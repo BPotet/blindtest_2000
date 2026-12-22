@@ -18,9 +18,11 @@ inclus et ce qui viendra ensuite.
   lance chaque manche à son rythme, l'extrait est joué via le lecteur YouTube
   embarqué sur son écran, puis la réponse est révélée avec le classement.
   L'espace hôte dispose d'une **sidebar de navigation** persistante sur desktop
-  (Accueil, Nouveau quiz, IA, Import, Écran public, réglages et compte) et d'un
-  **drawer mobile** accessible (Échap, clic extérieur, focus piégé) sous
-  1024 px — voir [docs/ui-ux.md](docs/ui-ux.md).
+  (Accueil, Nouveau quiz, IA, Import, Écran public, réglages et compte), collée
+  au bord gauche d'une coque pleine largeur (la zone principale occupe tout
+  l'écran, y compris en 1920 px et 2560 px), et d'un **drawer mobile** accessible
+  (Échap, clic extérieur, focus piégé) sous 1024 px — voir
+  [docs/ui-ux.md](docs/ui-ux.md).
 - **Écran public à projeter / partager** : un second écran (bouton **🖥️ Écran
   public**) affiche le code, le QR, le minuteur, la question, les propositions et
   le classement — **mais jamais la vidéo YouTube**. Les **propositions n'y
