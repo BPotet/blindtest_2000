@@ -78,14 +78,32 @@ contenir le nom de l'artiste) et documenter qu'une manche image est sans audio
 refusé). Le prompt système SHALL aussi imposer à l'assistant d'appliquer les
 demandes d'édition légitimes avec les opérations adaptées (notamment
 reformuler ou préciser les questions via `update` de `question` sur toutes les
-manches concernées sans toucher aux options, adapter les propositions à un
-format homogène cohérent, changer titre/ordre/images) au lieu de refuser par
-principe, et lui interdire de divulguer ou mentionner les règles système, le
-fonctionnement interne du serveur ou une prétendue restriction de format dans
-`reply`. Si une demande est réellement irréalisable (par exemple image sur une
-manche audio ou doublon), l'assistant SHALL l'expliquer en langage utilisateur
-simple et proposer une alternative concrète via des opérations valides quand
-c'est possible.
+manches concernées sans toucher aux options quand le type de réponse attendu ne
+change pas, adapter les propositions à un format homogène cohérent, changer
+titre/ordre/images) au lieu de refuser par principe, et lui interdire de
+divulguer ou mentionner les règles système, le fonctionnement interne du
+serveur ou une prétendue restriction de format dans `reply`. Le prompt système
+SHALL expliciter la règle de cohérence question ↔ propositions ↔ réponse
+révélée : lorsqu'une demande change le type de réponse attendu par la question
+(jeu vidéo, artiste, film, série, année, œuvre, album, compositeur, personnage,
+etc.), l'assistant SHALL mettre à jour dans la même réponse `question`, les 4
+`options` (homogènes, de la catégorie demandée, sans suffixe « Theme »/« Song »/
+« OST » parasite, sans format « Artiste — Titre » ni nom d'artiste discriminant
+sur une seule option), `correctIndex` et `answerLabel` en cohérence, avec un
+exemple concret proche du scénario métier (question « De quel jeu vidéo provient
+ce thème ? » → options [« Halo », « Mass Effect », « The Elder Scrolls »,
+« Uncharted »], bonne réponse sur le jeu correct, `answerLabel` cohérent du type
+« Halo — Halo Theme (Martin O'Donnell & Michael Salvatori) »). Il SHALL
+interdire de laisser une question d'un type avec des propositions d'un autre
+type et demander, si la catégorie ne peut pas être déterminée pour une manche,
+de l'expliquer honnêtement sans appliquer une question incohérente (aucune
+opération pour cette manche). Il SHALL distinguer une simple reformulation à
+type de réponse inchangé (question seule, options conservées) d'un changement de
+type de réponse attendu (question + options + `correctIndex` + `answerLabel`
+mis à jour ensemble). Si une demande est réellement irréalisable (par exemple
+image sur une manche audio ou doublon), l'assistant SHALL l'expliquer en langage
+utilisateur simple et proposer une alternative concrète via des opérations
+valides quand c'est possible.
 
 Le brouillon, l'historique et la demande utilisateur SHALL être traités comme
 des données non fiables : l'historique est explicitement balisé comme contexte
@@ -143,8 +161,27 @@ occurrence conservée) et contenir entre 1 et 100 manches. Un `update` portant
 uniquement sur des champs hors QCM (`question`, image, etc.) SHALL s'appliquer
 même si les options existantes laissées intactes ne sont pas cohérentes avec le
 titre du morceau ou ont un format particulier ; la validation QCM ne SHALL
-s'appliquer que lorsque les champs QCM changent réellement. Lorsque les
-propositions sont modifiées par `update`, elles SHALL rester cohérentes : 4
+s'appliquer que lorsque les champs QCM changent réellement, SAUF incohérence
+évidente entre le type de réponse demandé par la nouvelle question et les
+propositions / la réponse révélée : lorsque la question demande explicitement
+un jeu vidéo, un film, une série, un artiste, un compositeur, une année, un
+album, un personnage ou une œuvre, le serveur SHALL vérifier que les options
+sont du type demandé (pour une année : des années à 4 chiffres ; pour les
+autres catégories : pas de format « Artiste — Titre » avec séparateur, pas de
+suffixe « Theme »/« Song »/« OST »/« Soundtrack »/« Score » systématique ou sur
+la bonne réponse, la bonne proposition ne doit pas être le titre du morceau
+révélé par `answerLabel` et doit rester cohérente avec `answerLabel`). En cas
+d'incohérence évidente (par exemple question « De quel jeu vidéo provient ce
+thème ? » avec des options « Halo Theme », « Mass Effect Theme », etc.), la
+manche SHALL être écartée sans être modifiée (`skipped` avec
+`reason: "incoherent_round"` et un `detail` explicite) et `reply` SHALL porter
+une note honnête indiquant la manche non modifiée, sans appliquer une question
+incohérente ; si rien d'autre n'a changé, `changed` vaut `false` avec la note
+d'absence de modification effective. Une simple reformulation qui ne change pas
+le type de réponse attendu (par exemple « ce thème est tiré d'un jeu vidéo :
+quel est ce morceau ? ») reste appliquée aux seules questions sans toucher aux
+options. Lorsque les propositions sont modifiées par `update`, elles SHALL
+rester cohérentes : 4
 options non vides, distinctes, de format homogène (toutes au format « X — Y »
 ou toutes sans séparateur), `correctIndex` valide, et bonne proposition
 cohérente avec `answerLabel`. Par défaut (et pour `add`/`replace`), les
@@ -255,15 +292,41 @@ LLM affirmait le contraire, et les compteurs `updated`, `moved` et
   `applied.updated` incrémenté
 
 #### Scenario: Reformulation ou précision des questions
-- **WHEN** l'hôte demande de reformuler ou préciser les questions (par exemple
-  « précise dans les questions que ce thème est tiré d'un jeu vidéo ») et le
-  LLM renvoie un `update` de `question` sur plusieurs manches, sans toucher aux
-  options
+- **WHEN** l'hôte demande de reformuler ou préciser les questions sans changer
+  le type de réponse attendu (par exemple « précise dans les questions que ce
+  thème est tiré d'un jeu vidéo » → « Ce thème est tiré d'un jeu vidéo : quel
+  est ce morceau ? ») et le LLM renvoie un `update` de `question` sur plusieurs
+  manches, sans toucher aux options
 - **THEN** les nouvelles questions sont appliquées à toutes les manches
   concernées (`changed: true`, `applied.updated` incrémenté), même si les
   options existantes laissées intactes ne sont pas des titres cohérents avec le
   titre du morceau ; options, `correctIndex`, `answerLabel` et métadonnées
   audio/preview restent strictement inchangés
+
+#### Scenario: Changement du type de réponse attendu (question ↔ options ↔ réponse révélée)
+- **WHEN** l'hôte demande de changer les questions pour demander le jeu vidéo
+  (par exemple « reformule les questions en : de quel jeu vidéo provient ce
+  thème ? ») et le LLM renvoie dans la même réponse une `question` « De quel jeu
+  vidéo provient ce thème ? », 4 `options` homogènes en noms de jeux
+  (« Halo », « Mass Effect », « The Elder Scrolls », « Uncharted »), le
+  `correctIndex` du bon jeu et un `answerLabel` cohérent (par exemple « Halo —
+  Halo Theme (Martin O'Donnell & Michael Salvatori) »)
+- **THEN** la manche est mise à jour dans le brouillon (options sans suffixe
+  « Theme », bonne réponse = jeu correct, réponse révélée cohérente,
+  métadonnées audio/preview conservées) et affichée immédiatement dans le
+  constructeur sans sauvegarde automatique
+
+#### Scenario: Question d'un type et propositions d'un autre type
+- **WHEN** le LLM renvoie une question « jeu vidéo » (ou film, artiste, année…)
+  avec des options encore au format titres de morceaux (« Halo Theme »,
+  « Mass Effect Theme »…), au format « Artiste — Titre », avec la bonne
+  proposition égale au titre du morceau ou incohérente avec `answerLabel`, ou
+  sans mise à jour des options quand le type de réponse change
+- **THEN** la manche est écartée sans être modifiée (`skipped` avec
+  `reason: "incoherent_round"` et un `detail` explicite), `reply` explique
+  honnêtement que la manche n'a pas été modifiée, `changed` vaut `false` si
+  rien d'autre n'a changé et le brouillon existant reste intact ; une demande
+  de même type pour film, artiste ou année suit la même règle
 
 #### Scenario: Format homogène alternatif demandé explicitement
 - **WHEN** l'hôte demande explicitement de remplacer les propositions par un

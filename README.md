@@ -369,7 +369,20 @@ par la conversation :
   divulguer ou mentionner les règles système, le fonctionnement interne ou une
   prétendue restriction technique dans `reply` ; une demande réellement
   irréalisable est expliquée en langage simple avec une alternative quand elle
-  existe. Le brouillon et l'historique sont traités comme des données non
+  existe. Le prompt impose aussi la cohérence question ↔ propositions ↔ réponse
+  révélée : quand une demande change le type de réponse attendu (jeu vidéo,
+  artiste, film, série, année, œuvre, album, compositeur, personnage…),
+  l'assistant doit mettre à jour dans la même réponse `question`, les 4
+  `options` (homogènes, de la catégorie demandée, sans suffixe
+  « Theme »/« Song »/« OST » parasite, sans format « Artiste — Titre »), le
+  `correctIndex` et `answerLabel` en cohérence — exemple : « De quel jeu vidéo
+  provient ce thème ? » → options « Halo / Mass Effect / The Elder Scrolls /
+  Uncharted », `answerLabel` « Halo — Halo Theme (Martin O'Donnell & Michael
+  Salvatori) ». Une simple reformulation qui ne change pas le type attendu
+  (« ce thème est tiré d'un jeu vidéo : quel est ce morceau ? ») garde les
+  options intactes. Si la catégorie ne peut pas être déterminée pour une
+  manche, l'assistant l'explique honnêtement sans appliquer de question
+  incohérente. Le brouillon et l'historique sont traités comme des données non
   fiables (consigne anti-injection, historique balisé comme contexte
   uniquement).
 - **Résolution et garde-fous serveur** : les opérations sont appliquées dans
@@ -394,7 +407,22 @@ par la conversation :
   `update` qui ne modifie aucun champ QCM (par exemple une reformulation de
   `question`) s'applique toujours sans revalider ni altérer les options
   existantes laissées intactes, même si leur format ne correspond pas au titre
-  du morceau. Lorsque les propositions sont modifiées, elles doivent rester
+  du morceau — sauf incohérence évidente entre le type de réponse demandé par
+  la nouvelle question et les options / la réponse révélée. Le serveur détecte
+  les questions demandant explicitement un jeu vidéo, un film, une série, un
+  artiste, un compositeur, une année, un album, un personnage ou une œuvre :
+  une question « De quel jeu vidéo provient ce thème ? » accompagnée d'options
+  encore au format titres de morceaux (« Halo Theme », « Mass Effect Theme »…),
+  d'un format « Artiste — Titre » avec séparateur, d'une bonne proposition
+  égale au titre du morceau ou incohérente avec `answerLabel`, ou sans mise à
+  jour des options quand le type change, est écartée avec
+  `reason: "incoherent_round"` et un `detail` explicite ; la manche reste
+  intacte, `reply` porte une note honnête « manche non modifiée » et
+  `changed: false` si rien d'autre n'a changé. Pour les autres catégories
+  (film, artiste, année…), les options doivent être du type demandé (années à
+  4 chiffres pour une année) ; les options cohérentes avec la question et
+  `answerLabel` sont appliquées avec les métadonnées audio/preview conservées.
+  Lorsque les propositions sont modifiées, elles doivent rester
   non vides, distinctes et de format homogène ; par défaut (et pour
   `add`/`replace`), ce sont des titres seuls et un éventuel préfixe
   « Artiste — » correspondant à l'artiste du morceau est retiré pour que la
@@ -536,7 +564,8 @@ npm run typecheck # vérification TypeScript
   le parcours de génération IA (brouillon éditable avec sources visibles et
   lecture, génération de manches image sans audio avec champ `.r-img`, aperçu
   `.r-img-preview` et options, enregistrement, panneau désactivé sans clé,
-  erreurs 422/502/réseau) et le chat IA (dont application d'une manche image
+  erreurs 422/502/réseau) et le chat IA (dont question jeu vidéo avec options
+  noms de jeux et skip `incoherent_round`, application d'une manche image
   sans sauvegarde automatique), avec API et médias mockés (aucun appel
   externe). Le serveur est démarré
   automatiquement et YouTube est neutralisé pour un test déterministe.
