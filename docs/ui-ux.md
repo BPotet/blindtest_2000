@@ -60,10 +60,29 @@ les surfaces).
 
 ## Composants clés
 
-- **Accueil hôte** : en-tête `.host-header` avec identité, `.host-tools`
-  (boutons icônes 44 px + libellés visibles `.header-tool__label` Son / Thème /
-  Aide), `#open-present` et `#host-account` (avatar + `#host-user` +
-  déconnexion). `.home-layout` en deux colonnes : liste des quiz à gauche
+- **Coque hôte (sidebar desktop + drawer mobile)** : `.host-shell` en grille
+  `240px minmax(0, 1fr)` (max 1440 px) avec `<aside id="host-sidebar">`,
+  `<nav aria-label="Navigation principale">` et `<main id="host-main">`.
+  La sidebar collante pleine hauteur (`100dvh`) reste visible sur l'accueil, le
+  constructeur, le lobby, la manche, les résultats et la fin de partie ; elle
+  est masquée sur `screen-login`. Elle regroupe la marque compacte, la
+  navigation (`#nav-home`, `#nav-new-quiz`, `#nav-ai`, `#nav-import`,
+  `#open-present`), les contrôles existants (`#mute-btn`, `#theme-toggle`,
+  `#help-btn`) et le compte (`#host-account`, `#host-avatar`, `#host-user`,
+  `#logout-btn`). Une seule source de vérité par contrôle : les IDs et
+  gestionnaires existants sont déplacés, jamais dupliqués. L'entrée active porte
+  `aria-current="page"` (Accueil par défaut ; IA / Import quand leur panneau est
+  ouvert ; Nouveau quiz quand le constructeur est ouvert ; aucune sur les écrans
+  de partie). Les badges `#nav-ai-badge` / `#nav-import-badge` reprennent
+  `Indisponible` selon la disponibilité serveur. Sous 1024 px, la sidebar
+  devient un drawer hors écran (`min(300px, 86vw)`) ouvert par
+  `#host-menu-btn` (`aria-controls`, `aria-expanded`) avec fond
+  `#host-sidebar-backdrop`, bouton ✕, fermeture par Échap, clic extérieur ou
+  action de navigation ; le focus entre dans le drawer à l'ouverture, boucle
+  avec Tab/Maj+Tab et revient au bouton menu à la fermeture. Toutes les cibles
+  font ≥ 44 px ; les transitions sont neutralisées par
+  `prefers-reduced-motion: reduce`.
+- **Accueil hôte** : `.home-layout` en deux colonnes : liste des quiz à gauche
   (`.quiz-group--personal` « Mes quiz » puis `.quiz-group--demo` « Démo », avec
   compteurs), bloc `.home-create-card#new-quiz` à droite. Chaque `.quiz-item`
   porte un titre, une pastille `.quiz-kind--personal` / `--demo`, un badge de
@@ -134,17 +153,25 @@ les surfaces).
       options joueur ≥ 56 px de hauteur (68 px sur mobile).
 - [ ] **Focus clavier** : anneau `--focus-ring` visible (3 px, offset 2 px) sur
       boutons, liens, champs, options ; modales avec focus piégé et Échap.
-- [ ] **Sémantique** : `aria-live="polite"` sur les statuts qui changent,
+- [ ] **Sémantique** : landmarks `<aside>` / `<nav>` / `<main>` avec labels
+      explicites, `aria-live="polite"` sur les statuts qui changent,
       `role="alert"` sur les toasts d'erreur, `role="timer"` sur le minuteur,
-      `aria-pressed` sur les choix, `aria-label` explicites sur les boutons
-      icônes.
+      `aria-pressed` sur les choix, `aria-current="page"` sur la navigation
+      active, `aria-label` explicites sur les boutons icônes.
+- [ ] **Sidebar / drawer hôte** : une seule source de vérité par contrôle
+      (pas de doublon d'ID), drawer mobile fermable par Échap, fond, bouton ✕
+      ou navigation, focus piégé puis restitué au bouton menu, cibles ≥ 44 px,
+      contenu principal jamais recouvert par la sidebar desktop.
 - [ ] **Couleur jamais seule** : lettre + forme + coche sur les options,
       libellés texte sur les répartitions et pastilles de statut.
 - [ ] **Mouvement** : `prefers-reduced-motion: reduce` coupe confettis
       (`common.js` + `.confetti-canvas`), animations de podium, flamme de
-      série, spinner et transitions décoratives ; l'information reste visible.
+      série, spinner, transitions du drawer hôte et transitions décoratives ;
+      l'information reste visible.
 - [ ] **Responsive** : pas de débordement horizontal à 375 px ni à 1280 px, dans
-      les deux thèmes ; barre d'enregistrement accessible sans scroll infini.
+      les deux thèmes ; barre d'enregistrement accessible sans scroll infini ;
+      sidebar desktop ≥ 1024 px (colonnes de partie repliées sous 1180 px pour
+      garder de la place au contenu) et top bar compacte + drawer sous 1024 px.
 - [ ] **Nettoyage d'état** : aucune image, options, verrou ou message de la
       manche précédente ne subsiste sur les écrans attente/décompte/chargement.
 - [ ] **Sans spoiler** : les propositions restent masquées tant que l'extrait
@@ -156,10 +183,10 @@ les surfaces).
 ```bash
 npm test                                       # unitaires + intégration (dont src/ui-theme.test.ts)
 npm run typecheck
-npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts
+npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts et e2e/host-sidebar.spec.ts
 ```
 
 Captures de contrôle recommandées (375 px et 1280 px, thème sombre et clair) :
-accueil hôte (liste vide, liste avec quiz perso + démos, constructeur ouvert),
-éditeur, lobby, question mobile, feedback mobile, résultat hôte, fin de partie
-hôte/joueur.
+accueil hôte (liste vide, liste avec quiz perso + démos, constructeur ouvert,
+drawer mobile ouvert/fermé), éditeur, lobby, manche hôte (après le décompte),
+question mobile, feedback mobile, résultat hôte, fin de partie hôte/joueur.
