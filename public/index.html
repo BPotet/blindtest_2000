@@ -268,14 +268,17 @@
               <div style="flex:1"><label for="import-start">Départ (s)</label><input id="import-start" type="number" min="0" value="30" /></div>
               <div style="flex:1"><label for="import-dur">Durée (s)</label><input id="import-dur" type="number" min="5" max="60" value="30" /></div>
             </div>
-            <div class="field-error" id="import-error" role="alert"></div>
+            <div class="field-error" id="import-error" role="alert" aria-live="assertive"></div>
+            <ul class="import-skipped" id="import-skipped" aria-live="polite" hidden></ul>
             <div class="btn-row" style="margin-top:12px;">
               <button id="run-import-blind" class="btn btn--success">🎲 Générer en surprise</button>
               <button id="run-import-review" class="btn btn--ghost">👁️ Générer et relire</button>
             </div>
             <p class="hint"><strong>Surprise</strong> : le quiz est créé sans que tu voies les morceaux — tu
               les découvres en jouant, comme les joueurs. <strong>Relire</strong> : ouvre le constructeur pour
-              tout vérifier/ajuster avant d'enregistrer (tu verras alors les réponses).</p>
+              tout vérifier/ajuster avant d'enregistrer (tu verras alors les réponses). Chaque vidéo est vérifiée
+              côté serveur (lisible dans un lecteur intégré et piste audio détectée) ; les vidéos refusées ou non
+              vérifiables sont écartées et signalées.</p>
           </div>
 
           <div id="builder" class="creation-panel" style="display:none;">
@@ -330,8 +333,10 @@
               <button id="add-round" class="btn btn--ghost">➕ Ajouter une manche</button>
             </div>
             <p class="hint">Astuce : colle une URL YouTube (ou juste l'ID), ou recherche un extrait officiel
-              de 30 s (iTunes/Deezer) par titre/artiste. L'extrait est joué sur cet écran ; les joueurs
-              répondent au QCM sur leur téléphone.</p>
+              de 30 s (iTunes/Deezer) par titre/artiste — l'extrait officiel est prioritaire. Chaque vidéo YouTube
+              est vérifiée (lisible en intégration + piste audio détectée) : une vidéo refusée bloque
+              l'enregistrement, une vérification incertaine est signalée mais autorisée. Les joueurs répondent
+              au QCM sur leur téléphone.</p>
             <div class="editor-savebar" id="editor-savebar">
               <div class="editor-savebar__meta">
                 <strong id="savebar-title">Prêt à enregistrer</strong>
@@ -414,6 +419,15 @@
                 <span></span><span></span><span></span><span></span><span></span>
               </div>
               <p class="audio-stage__label">🎧 À l'écoute… l'hôte joue aussi</p>
+            </div>
+            <!-- État de lecture YouTube : autoplay bloqué, erreur ou secours explicite. -->
+            <div id="yt-stage-overlay" class="yt-stage-overlay" role="status" aria-live="assertive" hidden>
+              <p id="yt-stage-text" class="yt-stage-overlay__text"></p>
+              <div class="yt-stage-overlay__actions">
+                <button id="yt-unlock-btn" type="button" class="btn btn--lg btn--success" hidden>🔈 Appuie ici pour lancer le son</button>
+                <button id="yt-retry-btn" type="button" class="btn btn--ghost" hidden>↻ Réessayer</button>
+                <button id="yt-continue-btn" type="button" class="btn btn--ghost" hidden>Continuer sans son</button>
+              </div>
             </div>
           </div>
           <div class="progress host-progress"><div class="progress__bar" id="round-bar"></div></div>
@@ -578,8 +592,11 @@
           <h2 id="preview-title" style="margin:0;">🎧 Aperçu de l'extrait</h2>
           <button id="preview-close" class="btn btn--ghost btn--sm">✖️ Fermer</button>
         </div>
+        <p class="preview-modal__note" id="preview-note" role="status" aria-live="polite">Chargement de l'aperçu…</p>
         <div class="yt-wrap" style="margin-top:12px;"><div id="preview-player"></div></div>
-        <p class="hint">L'aperçu démarre au point de départ que tu as réglé. Ferme cette fenêtre quand tu veux.</p>
+        <p class="hint">L'aperçu démarre au point de départ réglé. Si rien ne se joue ou si tu n'entends rien,
+          ton navigateur a peut-être bloqué la lecture automatique : ferme cette fenêtre puis reclique sur
+          « ▶️ Aperçu », ou <a id="preview-open-youtube" href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer">ouvre la vidéo sur YouTube</a>.</p>
       </div>
     </div>
 

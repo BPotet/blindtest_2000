@@ -10,12 +10,33 @@
     autoNextTimer: null,
     // Son sur le téléphone (si l'hôte l'a activé).
     playerAudio: false, ytReady: false, yt: null, audioVideoId: null, audioStart: 0, audioFallbackTimer: null,
+    audioActive: false, audioError: false, audioToken: 0,
   };
 
   // --- Son sur le téléphone du joueur (lecteur YouTube caché, audio seul) ----
   // On tente la lecture AUTOMATIQUEMENT à chaque manche. Le bouton « Écouter »
   // n'apparait qu'en secours si le navigateur bloque l'autoplay (mobile strict).
   window.onYouTubeIframeAPIReady = function () { state.ytReady = true; };
+
+  function playerSoundEnabled() {
+    return !!(window.App && window.App.Sound && window.App.Sound.enabled);
+  }
+
+  function applyPlayerSound(yt) {
+    if (!yt) return;
+    try {
+      if (playerSoundEnabled()) {
+        if (typeof yt.unMute === 'function') yt.unMute();
+        if (typeof yt.setVolume === 'function') yt.setVolume(100);
+      } else {
+        if (typeof yt.mute === 'function') yt.mute();
+      }
+    } catch (_) {}
+  }
+
+  function syncPlayerAudioSound() {
+    if (state.yt && state.audioActive) applyPlayerSound(state.yt);
+  }
 
   function setAudioPlayingLabel(playing) {
     const label = $('#player-audio-label');
@@ -30,32 +51,157 @@
     if (btn) btn.style.display = 'none';
   }
   function isAudioPlaying() {
-    try { return state.yt && typeof state.yt.getPlayerState === 'function' && state.yt.getPlayerState() === 1; }
+    try { return !!(state.yt && typeof state.yt.getPlayerState === 'function' && state.yt.getPlayerState() === 1); }
     catch (_) { return false; }
+  }
+
+  function audioErrorMessage(code) {
+    switch (code) {
+      case 2: return 'Vidéo YouTube introuvable ou identifiant invalide.';
+      case 5: return 'Le lecteur HTML5 YouTube ne peut pas lire cette vidéo.';
+      case 100: return 'Cette vidéo YouTube n’existe plus ou est privée.';
+      case 101:
+      case 150: return 'Cette vidéo YouTube interdit la lecture intégrée.';
+      default: return 'Son du blindtest indisponible.';
+    }
+  }
+
+  function handleAudioError(code) {
+    if (!state.audioActive) return;
+    state.audioError = true;
+    clearTimeout(state.audioFallbackTimer);
+    const label = $('#player-audio-label');
+    if (label) label.textContent = `⚠️ ${audioErrorMessage(code)}`;
+    const btn = $('#player-audio-btn');
+    if (btn) {
+      btn.style.display = '';
+      btn.textContent = '↻ Réessayer le son';
+      btn.setAttribute('aria-label', 'Réessayer le son du blindtest');
+    }
+  }
+
+  function waitForYouTubeApi(timeoutMs) {
+    if (window.YT && window.YT.Player) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      const startedAt = Date.now();
+      const poll = () => {
+        if (settled) return;
+        if (window.YT && window.YT.Player) { finish(true); return; }
+        if (Date.now() - startedAt >= timeoutMs) { finish(false); return; }
+        setTimeout(poll, 100);
+      };
+      setTimeout(poll, 0);
+    });
+  }
+
+  function onAudioPlaying() {
+    if (!state.audioActive) return;
+    clearTimeout(state.audioFallbackTimer);
+    state.audioError = false;
+    const btn = $('#player-audio-btn');
+    if (btn) {
+      btn.removeAttribute('aria-label');
+      btn.textContent = '🔊 Appuie pour lancer le son';
+    }
+    setAudioPlayingLabel(true);
+    hideAudioFallback();
+    applyPlayerSound(state.yt);
+  }
+
+  function startConfiguredAudio(videoId, start) {
+    try {
+      if (!state.yt) {
+        state.yt = new YT.Player('player-audio', {
+          videoId,
+          playerVars: {
+            start,
+            autoplay: 1,
+            controls: 0,
+            playsinline: 1,
+            rel: 0,
+            modestbranding: 1,
+            mute: 0,
+          },
+          events: {
+            onReady: (e) => {
+              if (!state.audioActive) return;
+              try {
+                e.target.seekTo(Math.max(0, Number(state.audioStart) || 0), true);
+                applyPlayerSound(e.target);
+                e.target.playVideo();
+              } catch (_) {}
+            },
+            // 1 = PLAYING : la lecture a vraiment démarré, on retire le bouton de secours.
+            onStateChange: (e) => {
+              if (!state.audioActive) return;
+              if (e.data === 1) onAudioPlaying();
+            },
+            onError: (e) => {
+              if (!state.audioActive) return;
+              handleAudioError(Number(e && e.data));
+            },
+          },
+        });
+      } else {
+        applyPlayerSound(state.yt);
+        state.yt.loadVideoById({ videoId, startSeconds: start });
+        state.yt.playVideo();
+      }
+    } catch (_) {
+      state.audioError = true;
+      clearTimeout(state.audioFallbackTimer);
+      const label = $('#player-audio-label');
+      if (label) label.textContent = '⚠️ Impossible de démarrer le lecteur YouTube.';
+      const btn = $('#player-audio-btn');
+      if (btn) { btn.style.display = ''; btn.textContent = '↻ Réessayer le son'; }
+    }
+  }
+
+  function scheduleAudioFallback(timeoutMs) {
+    clearTimeout(state.audioFallbackTimer);
+    state.audioFallbackTimer = setTimeout(() => {
+      if (!state.audioActive || state.audioError || isAudioPlaying()) return;
+      showAudioFallback();
+    }, timeoutMs == null ? 1500 : timeoutMs);
   }
 
   function playAudio(videoId, start) {
     if (!videoId) return;
-    try {
-      if (!state.yt) {
-        if (!state.ytReady || !window.YT || !window.YT.Player) { showAudioFallback(); return; }
-        state.yt = new YT.Player('player-audio', {
-          videoId,
-          playerVars: { start, autoplay: 1, controls: 0, playsinline: 1, rel: 0, modestbranding: 1 },
-          events: {
-            onReady: (e) => { try { e.target.seekTo(start, true); e.target.playVideo(); } catch (_) {} },
-            // 1 = PLAYING : la lecture a démarré, on retire le bouton de secours.
-            onStateChange: (e) => { if (e.data === 1) { setAudioPlayingLabel(true); hideAudioFallback(); } },
-          },
-        });
-      } else {
-        state.yt.loadVideoById({ videoId, startSeconds: start });
-        state.yt.playVideo();
-      }
-    } catch (_) { showAudioFallback(); }
+    const token = state.audioToken + 1;
+    state.audioToken = token;
+    state.audioActive = true;
+    state.audioError = false;
+    clearTimeout(state.audioFallbackTimer);
+    setAudioPlayingLabel(false);
+    hideAudioFallback();
+    const begin = () => {
+      if (token !== state.audioToken || !state.audioActive) return;
+      startConfiguredAudio(videoId, start);
+    };
+    if (window.YT && window.YT.Player) {
+      begin();
+    } else {
+      waitForYouTubeApi(3000).then((ready) => {
+        if (token !== state.audioToken || !state.audioActive) return;
+        if (!ready) {
+          handleAudioError(-1);
+          return;
+        }
+        begin();
+      });
+    }
   }
 
   function stopAudio() {
+    state.audioActive = false;
+    state.audioToken += 1;
+    state.audioError = false;
     clearTimeout(state.audioFallbackTimer);
     try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
     setAudioPlayingLabel(false);
@@ -64,18 +210,16 @@
 
   // Prépare le son de la manche : affiche le bloc, mémorise l'extrait, et LANCE
   // la lecture automatiquement. Si rien ne joue après 1,5 s (autoplay bloqué),
-  // on affiche le bouton de secours à taper.
+  // on affiche le bouton de secours à taper. Une erreur YouTube est signalée
+  // clairement avec un bouton « Réessayer ».
   function setupRoundAudio(pr) {
     const section = $('#player-audio-section');
     if (!pr || !pr.audioYoutubeId) { if (section) section.style.display = 'none'; return; }
     state.audioVideoId = pr.audioYoutubeId;
     state.audioStart = pr.audioStartSeconds || 0;
     if (section) section.style.display = '';
-    setAudioPlayingLabel(false);
-    hideAudioFallback();
-    clearTimeout(state.audioFallbackTimer);
     playAudio(state.audioVideoId, state.audioStart);
-    state.audioFallbackTimer = setTimeout(() => { if (!isAudioPlaying()) showAudioFallback(); }, 1500);
+    scheduleAudioFallback(1500);
   }
 
   // Mode auto : décompte visible côté joueur avant la manche suivante.
@@ -781,7 +925,16 @@
     socket.emit(BT_EVENTS.PLAYER_TEAM_LOCK);
   };
   // Le tap sur ce bouton fournit le « geste » requis pour l'autoplay mobile.
-  $('#player-audio-btn').onclick = () => playAudio(state.audioVideoId, state.audioStart);
+  $('#player-audio-btn').onclick = () => {
+    playAudio(state.audioVideoId, state.audioStart);
+    scheduleAudioFallback(1500);
+  };
+  const playerMuteBtn = $('#mute-btn');
+  if (playerMuteBtn) {
+    playerMuteBtn.addEventListener('click', () => {
+      setTimeout(syncPlayerAudioSound, 0);
+    });
+  }
   $('#join-btn').onclick = doJoin;
   $('#new-team').addEventListener('input', () => {
     $$('#team-chips .team-chip').forEach((c) => {

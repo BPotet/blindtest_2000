@@ -22,6 +22,11 @@
     primeToken: 0,
     previewUsingYoutube: false, // repli YouTube d'une manche preview
     previewFailedHandled: false,
+    playToken: 0, // invalide les événements/ minuteries d'une lecture YouTube précédente
+    ytErrorCode: null,
+    ytAutoplayTimer: null,
+    ytErrorContinueTimer: null,
+    ytApiWaiters: [],
     total: 0,
     remaining: 0,
     paused: false,
@@ -213,39 +218,254 @@
     state.clipFallback = setTimeout(onClipStarted, 12000);
   }
 
+  // --- Lecture YouTube robuste (hôte) -------------------------------------
+  // Un lecteur muet ou bloqué ne doit JAMAIS passer inaperçu : on force le son
+  // explicite (unMute + volume 100) quand le son global est actif, on détecte
+  // l'autoplay bloqué et les erreurs du lecteur, et on affiche toujours un
+  // message + des actions (débloquer, réessayer, continuer sans son).
+  function soundEnabled() {
+    return !!(window.App && window.App.Sound && window.App.Sound.enabled);
+  }
+
+  function applyYouTubeSound(yt) {
+    if (!yt) return;
+    try {
+      if (soundEnabled()) {
+        if (typeof yt.unMute === 'function') yt.unMute();
+        if (typeof yt.setVolume === 'function') yt.setVolume(100);
+      } else {
+        if (typeof yt.mute === 'function') yt.mute();
+      }
+    } catch (_) {}
+  }
+
+  function syncYouTubeSound() {
+    if (state.yt && state.round && !isPreviewRound(state.round)) applyYouTubeSound(state.yt);
+  }
+
+  function clearYtTimers() {
+    clearTimeout(state.ytAutoplayTimer);
+    state.ytAutoplayTimer = null;
+    clearTimeout(state.ytErrorContinueTimer);
+    state.ytErrorContinueTimer = null;
+  }
+
+  function hideYtOverlay() {
+    const box = $('#yt-stage-overlay');
+    if (box) box.hidden = true;
+    ['#yt-unlock-btn', '#yt-retry-btn', '#yt-continue-btn'].forEach((sel) => {
+      const b = $(sel);
+      if (b) { b.hidden = true; b.disabled = false; }
+    });
+  }
+
+  function showYtOverlay(text, opts) {
+    const o = opts || {};
+    const box = $('#yt-stage-overlay');
+    const txt = $('#yt-stage-text');
+    if (txt) txt.textContent = text;
+    if (box) box.hidden = false;
+    const btns = [
+      ['#yt-unlock-btn', !!o.unlock],
+      ['#yt-retry-btn', !!o.retry],
+      ['#yt-continue-btn', !!o.continue],
+    ];
+    btns.forEach(([sel, visible]) => {
+      const b = $(sel);
+      if (!b) return;
+      b.hidden = !visible;
+      b.disabled = false;
+    });
+  }
+
+  function waitForYouTubeApi(timeoutMs) {
+    if (window.YT && window.YT.Player) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      state.ytApiWaiters.push(() => finish(!!(window.YT && window.YT.Player)));
+      const startedAt = Date.now();
+      const poll = () => {
+        if (settled) return;
+        if (window.YT && window.YT.Player) { finish(true); return; }
+        if (Date.now() - startedAt >= timeoutMs) { finish(false); return; }
+        setTimeout(poll, 100);
+      };
+      setTimeout(poll, 0);
+    });
+  }
+
+  function youtubeErrorMessage(code) {
+    switch (code) {
+      case 2: return 'Vidéo YouTube introuvable ou identifiant invalide.';
+      case 5: return 'Le lecteur HTML5 YouTube ne peut pas lire cette vidéo.';
+      case 100: return 'Cette vidéo YouTube n’existe plus ou est privée.';
+      case 101:
+      case 150: return 'Cette vidéo YouTube interdit la lecture intégrée.';
+      default: return 'Lecture YouTube impossible.';
+    }
+  }
+
+  function ytPlayerIsPlaying() {
+    try {
+      return !!(state.yt && typeof state.yt.getPlayerState === 'function' && state.yt.getPlayerState() === 1);
+    } catch (_) { return false; }
+  }
+
+  function onYtPlaying(token) {
+    if (token !== state.playToken || !state.round) return;
+    clearYtTimers();
+    state.ytErrorCode = null;
+    hideYtOverlay();
+    applyYouTubeSound(state.yt);
+    const status = $('#round-status');
+    if (status && /YouTube|indisponible|sans son|bloqu/i.test(status.textContent || '')) status.textContent = '';
+    if (!state.clipStarted) onClipStarted();
+  }
+
+  function handleYtErrorText(message, token) {
+    if (token !== state.playToken || !state.round) return;
+    clearTimeout(state.ytAutoplayTimer);
+    state.ytAutoplayTimer = null;
+    state.ytErrorCode = -1;
+    showYtOverlay(`⚠️ ${message} La manche va démarrer sans son.`, { retry: true, continue: true });
+    const status = $('#round-status');
+    if (status) status.textContent = `⚠️ ${message} Manche sans son.`;
+    clearTimeout(state.ytErrorContinueTimer);
+    if (!state.clipStarted) {
+      state.ytErrorContinueTimer = setTimeout(() => {
+        if (token !== state.playToken || state.clipStarted) return;
+        onClipStarted();
+      }, 1800);
+    }
+  }
+
+  function handleYtError(code, token) {
+    if (token !== state.playToken || !state.round) return;
+    handleYtErrorText(youtubeErrorMessage(code), token);
+  }
+
+  function checkYtAutoplay(token) {
+    if (token !== state.playToken || !state.round) return;
+    if (state.ytErrorCode != null) return;
+    if (ytPlayerIsPlaying()) { onYtPlaying(token); return; }
+    if (state.clipStarted) return;
+    showYtOverlay('🔈 Le navigateur a bloqué la lecture automatique de la vidéo.', { unlock: true, continue: true });
+    const status = $('#round-status');
+    if (status) status.textContent = '🔈 Son bloqué par le navigateur — appuie sur « lancer le son ».';
+  }
+
+  function unlockYoutubePlayback() {
+    const r = state.round;
+    if (!r) return;
+    const btn = $('#yt-unlock-btn');
+    if (btn) btn.disabled = true;
+    const token = state.playToken;
+    if (state.yt) {
+      try {
+        applyYouTubeSound(state.yt);
+        state.yt.seekTo(Math.max(0, Number(r.startSeconds) || 0), true);
+        state.yt.playVideo();
+      } catch (_) {}
+    } else {
+      playYouTubeClip(r);
+      return;
+    }
+    setTimeout(() => {
+      if (token !== state.playToken || !state.round) return;
+      if (ytPlayerIsPlaying()) { onYtPlaying(token); return; }
+      if (state.clipStarted) return;
+      showYtOverlay('🔈 Toujours bloqué ? Vérifie que le son de l’onglet n’est pas coupé, puis réessaie ou continue sans son.', { unlock: true, continue: true });
+    }, 1800);
+  }
+
+  function retryYoutubePlayback() {
+    const r = state.round;
+    if (!r || !r.youtubeId) return;
+    clearYtTimers();
+    hideYtOverlay();
+    state.ytErrorCode = null;
+    playYouTubeClip(r);
+  }
+
+  function continueWithoutYoutubeSound() {
+    clearYtTimers();
+    hideYtOverlay();
+    state.ytErrorCode = null;
+    const status = $('#round-status');
+    if (status) status.textContent = '⚠️ Manche lancée sans son YouTube.';
+    if (!state.clipStarted) onClipStarted();
+  }
+
   function playYouTubeClip(r) {
     clearTimeout(state.clipFallback);
-    clearTimeout(state.clipStopTimer);
+    if (!state.clipStarted) clearTimeout(state.clipStopTimer);
+    clearYtTimers();
+    state.playToken += 1;
+    const token = state.playToken;
+    state.ytErrorCode = null;
+    hideYtOverlay();
     const stage = $('#round-preview-stage');
     if (stage) stage.hidden = true;
     const ytWrap = $('#round-yt-wrap');
     if (ytWrap) ytWrap.style.display = '';
     const ytCover = $('#yt-cover');
     if (ytCover) ytCover.style.display = state.autoplay && r.youtubeId ? 'flex' : 'none';
-    if (state.ytReady && window.YT && window.YT.Player) {
+    const start = Math.max(0, Number(r.startSeconds) || 0);
+    waitForYouTubeApi(3500).then((ready) => {
+      if (token !== state.playToken || !state.round) return;
+      if (!ready || !window.YT || !window.YT.Player) {
+        handleYtErrorText('Lecteur YouTube indisponible (script bloqué ou connexion impossible).', token);
+        return;
+      }
       try {
         if (!state.yt) {
           state.yt = new YT.Player('yt-player', {
             videoId: r.youtubeId,
-            playerVars: { start: r.startSeconds, autoplay: 1, controls: 1, rel: 0, modestbranding: 1 },
+            playerVars: {
+              start,
+              autoplay: 1,
+              controls: 1,
+              rel: 0,
+              modestbranding: 1,
+              playsinline: 1,
+              mute: 0,
+            },
             events: {
-              onReady: (e) => { try { e.target.seekTo(state.round.startSeconds, true); e.target.playVideo(); } catch (_) {} },
-              onStateChange: (e) => { if (e.data === 1) onClipStarted(); }, // 1 = PLAYING
-              onError: () => onClipStarted(),
+              onReady: (e) => {
+                if (!state.round || isPreviewRound(state.round)) return;
+                const rr = state.round;
+                try {
+                  e.target.seekTo(Math.max(0, Number(rr.startSeconds) || 0), true);
+                  applyYouTubeSound(e.target);
+                  e.target.playVideo();
+                } catch (_) {}
+              },
+              onStateChange: (e) => {
+                if (!state.round || isPreviewRound(state.round)) return;
+                if (e.data === 1) onYtPlaying(state.playToken); // 1 = PLAYING
+              },
+              onError: (e) => {
+                if (!state.round || isPreviewRound(state.round)) return;
+                handleYtError(Number(e && e.data), state.playToken);
+              },
             },
           });
         } else {
-          state.yt.loadVideoById({ videoId: r.youtubeId, startSeconds: r.startSeconds });
+          applyYouTubeSound(state.yt);
+          state.yt.loadVideoById({ videoId: r.youtubeId, startSeconds: start });
           state.yt.playVideo();
         }
-      } catch (_) { onClipStarted(); }
-    } else {
-      // Pas de lecteur YouTube disponible : on ouvre la manche directement.
-      setTimeout(onClipStarted, 400);
-    }
-    // Sécurité : si la lecture ne démarre jamais (bloquée, autoplay refusé…), on
-    // ouvre la manche après 12 s pour ne pas rester coincé.
-    state.clipFallback = setTimeout(onClipStarted, 12000);
+      } catch (_) {
+        handleYtErrorText('Impossible de démarrer le lecteur YouTube.', token);
+        return;
+      }
+      state.ytAutoplayTimer = setTimeout(() => checkYtAutoplay(token), 2500);
+    });
   }
 
   // --- Écran public (fenêtre projetée/partagée) ---------------------------
@@ -299,6 +519,8 @@
   // --- API YouTube IFrame -------------------------------------------------
   window.onYouTubeIframeAPIReady = function () {
     state.ytReady = true;
+    const waiters = state.ytApiWaiters.splice(0);
+    waiters.forEach((fn) => { try { fn(); } catch (_) {} });
   };
 
   // Remet l'affichage du minuteur à zéro (avant le vrai départ de l'extrait).
@@ -326,6 +548,10 @@
     if (!r) return;
     clearInterval(state.timer);
     resetTimerDisplay();
+    state.playToken += 1;
+    clearYtTimers();
+    hideYtOverlay();
+    state.ytErrorCode = null;
     if (isPreviewRound(r)) {
       loadPreviewClip(r);
       return;
@@ -474,11 +700,14 @@
     clearInterval(state.timer);
     clearTimeout(state.clipFallback);
     clearTimeout(state.clipStopTimer);
+    clearYtTimers();
+    state.playToken += 1; // ignore les événements YouTube tardifs
     state.clipStarted = true; // empêche un démarrage tardif après clôture
     try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
     const audio = previewAudioEl();
     if (audio) { try { audio.pause(); } catch (_) {} }
     hidePreviewUnlock();
+    hideYtOverlay();
   }
 
   function updateTimer(remaining, total) {
@@ -835,8 +1064,10 @@
       `<label>Lien YouTube <span class="muted">(facultatif — laisse vide pour une question sans musique)</span></label>` +
       `<div class="r-yt-row">` +
       `<input class="r-yt" placeholder="Lien/ID YouTube, ou vide pour un quiz sans son" aria-label="Lien YouTube (facultatif)" value="${escapeHtml(d?.youtube ?? '')}" />` +
+      `<button type="button" class="btn btn--ghost btn--sm r-yt-check" title="Vérifier que la vidéo YouTube est lisible dans un lecteur intégré et contient une piste audio">🔍 Vérifier</button>` +
       `<button type="button" class="btn btn--ghost btn--sm r-preview" title="Écouter l'extrait pour te rappeler le morceau">▶️ Aperçu</button>` +
       `</div>` +
+      `<p class="r-yt-status" hidden role="status" aria-live="polite"></p>` +
       `<label>Extrait officiel 30 s <span class="muted">(recherche titre/artiste — iTunes/Deezer, prioritaire sur YouTube)</span></label>` +
       `<div class="preview-search-row">` +
       `<input class="r-search" placeholder="Ex. Queen Bohemian Rhapsody" aria-label="Rechercher un extrait officiel (titre ou artiste)" />` +
@@ -872,10 +1103,356 @@
       `<label>Réponse révélée — facultatif <span style="font-weight:400; color:var(--text-muted)">(vide = la bonne proposition)</span></label><input class="r-answer" aria-label="Réponse révélée (facultative)" placeholder="Laisse vide, ou détaille : Artiste — Titre (année)" value="${escapeHtml(d?.answerLabel ?? '')}" />` +
       `</div>`;
     $('#builder-rounds').appendChild(block);
+    ensureYtMeta(block);
     renderSelectedPreview(block);
     renderImagePreview(block);
     renumberRounds();
     refreshBuilderSummary();
+    if (d?.youtube) {
+      const rr = collectRound(block);
+      if (rr.youtube && !isPreviewRound(rr) && BT_quizForm.parseYtId(rr.youtube)) {
+        scheduleYtVerify(block, 700);
+      }
+    }
+  }
+
+  // --- Vérification YouTube dans le constructeur ---------------------------
+  // Chaque manche YouTube est vérifiée côté serveur (lecture intégrée + piste
+  // audio). État par bloc : idle | checking | ok | rejected | unverified.
+  const YT_VERIFY_CONCURRENCY = 2;
+  const ytVerifyQueue = [];
+  const ytVerifyQueued = new Set();
+  let ytVerifyActive = 0;
+
+  function ensureYtMeta(block) {
+    if (!block._yt) {
+      block._yt = {
+        state: 'idle',
+        code: '',
+        message: '',
+        verdict: null,
+        requestId: 0,
+        timer: null,
+        promise: null,
+      };
+    }
+    return block._yt;
+  }
+
+  function youtubeBlockSelected(block) {
+    const provider = $('.r-preview-provider', block)?.value.trim() || '';
+    const providerId = $('.r-preview-provider-id', block)?.value.trim() || '';
+    return !!(provider && providerId);
+  }
+
+  function setYtState(block, state, code, message, verdict) {
+    const yt = ensureYtMeta(block);
+    yt.state = state;
+    yt.code = code || '';
+    yt.message = message || '';
+    yt.verdict = verdict || null;
+    refreshBuilderSummary();
+  }
+
+  function scheduleYtVerify(block, delay) {
+    const yt = ensureYtMeta(block);
+    clearTimeout(yt.timer);
+    yt.timer = setTimeout(() => {
+      yt.timer = null;
+      enqueueYtVerify(block);
+    }, delay == null ? 650 : delay);
+  }
+
+  function enqueueYtVerify(block) {
+    if (!block || !block.isConnected || ytVerifyQueued.has(block)) return;
+    ytVerifyQueued.add(block);
+    ytVerifyQueue.push(block);
+    pumpYtVerifyQueue();
+  }
+
+  function pumpYtVerifyQueue() {
+    while (ytVerifyActive < YT_VERIFY_CONCURRENCY && ytVerifyQueue.length) {
+      const block = ytVerifyQueue.shift();
+      ytVerifyQueued.delete(block);
+      if (!block.isConnected) continue;
+      ytVerifyActive += 1;
+      verifyYoutubeBlock(block).catch(() => {}).finally(() => {
+        ytVerifyActive -= 1;
+        pumpYtVerifyQueue();
+      });
+    }
+  }
+
+  function youtubeBlockIntegrityProblem(block, r) {
+    if (!block || !r.youtube || isPreviewRound(r)) return '';
+    if (!BT_quizForm.parseYtId(r.youtube)) return ''; // déjà couvert par roundProblems
+    const yt = ensureYtMeta(block);
+    if (yt.state === 'rejected') return yt.message || 'vidéo YouTube refusée (illisible ou sans son).';
+    if (yt.state === 'checking') return 'vérification YouTube en cours…';
+    return '';
+  }
+
+  function youtubeBlockWarning(block, r) {
+    if (!block || !r.youtube || isPreviewRound(r)) return '';
+    const yt = ensureYtMeta(block);
+    if (yt.state === 'unverified') return yt.message || 'piste audio impossible à confirmer.';
+    return '';
+  }
+
+  async function verifyYoutubeBlock(block) {
+    const yt = ensureYtMeta(block);
+    const input = ($('.r-yt', block)?.value || '').trim();
+    clearTimeout(yt.timer);
+    yt.timer = null;
+    if (!input) {
+      yt.requestId += 1;
+      yt.promise = null;
+      setYtState(block, 'idle', '', '', null);
+      return null;
+    }
+    const id = BT_quizForm.parseYtId(input);
+    if (!id) {
+      yt.requestId += 1;
+      yt.promise = null;
+      setYtState(block, 'rejected', 'invalid_id', 'Lien ou identifiant YouTube invalide (11 caractères attendus).', null);
+      return null;
+    }
+    if (youtubeBlockSelected(block)) {
+      yt.requestId += 1;
+      yt.promise = null;
+      setYtState(block, 'idle', '', '', null);
+      return null;
+    }
+    const requestId = yt.requestId + 1;
+    yt.requestId = requestId;
+    yt.state = 'checking';
+    yt.code = '';
+    yt.message = '';
+    yt.verdict = null;
+    refreshBuilderSummary();
+    const promise = (async () => {
+      let verdict;
+      try {
+        const res = await fetch('/api/youtube/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: input }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (requestId !== yt.requestId) return null;
+        if (res.status === 400) {
+          verdict = {
+            videoId: id, ok: false, verified: true, code: 'invalid_id',
+            message: body.message || 'Lien ou identifiant YouTube invalide.',
+          };
+        } else if (res.status === 401) {
+          verdict = {
+            videoId: id, ok: false, verified: false, code: 'unverifiable',
+            message: 'Session expirée — reconnecte-toi pour vérifier la vidéo.',
+          };
+        } else if (!res.ok) {
+          verdict = {
+            videoId: id, ok: false, verified: false, code: 'unreachable',
+            message: body.message || 'Vérification YouTube momentanément indisponible.',
+          };
+        } else if (body && typeof body === 'object' && typeof body.ok === 'boolean') {
+          verdict = body;
+        } else {
+          verdict = {
+            videoId: id, ok: false, verified: false, code: 'unverifiable',
+            message: 'Réponse de vérification invalide.',
+          };
+        }
+      } catch (_) {
+        if (requestId !== yt.requestId) return null;
+        verdict = {
+          videoId: id, ok: false, verified: false, code: 'unreachable',
+          message: 'Impossible de vérifier cette vidéo YouTube pour le moment (réseau).',
+        };
+      }
+      if (requestId !== yt.requestId) return null;
+      const currentId = BT_quizForm.parseYtId($('.r-yt', block)?.value || '');
+      if (currentId !== id) return null;
+      if (youtubeBlockSelected(block)) {
+        yt.promise = null;
+        setYtState(block, 'idle', '', '', null);
+        return null;
+      }
+      yt.promise = null;
+      const state = verdict.ok ? 'ok' : (verdict.verified ? 'rejected' : 'unverified');
+      setYtState(block, state, verdict.code, verdict.message, verdict);
+      return verdict;
+    })();
+    yt.promise = promise;
+    return promise;
+  }
+
+  function onYoutubeInput(block) {
+    const yt = ensureYtMeta(block);
+    clearTimeout(yt.timer);
+    yt.timer = null;
+    yt.requestId += 1;
+    yt.promise = null;
+    const raw = ($('.r-yt', block)?.value || '').trim();
+    const rr = collectRound(block);
+    if (!raw || isPreviewRound(rr)) {
+      yt.state = 'idle';
+      yt.code = '';
+      yt.message = '';
+      yt.verdict = null;
+      refreshBuilderSummary();
+      return;
+    }
+    const id = BT_quizForm.parseYtId(raw);
+    if (!id) {
+      yt.state = 'rejected';
+      yt.code = 'invalid_id';
+      yt.message = 'Lien ou identifiant YouTube invalide (11 caractères attendus).';
+      yt.verdict = null;
+      refreshBuilderSummary();
+      return;
+    }
+    yt.state = 'idle';
+    yt.code = '';
+    yt.message = '';
+    yt.verdict = null;
+    refreshBuilderSummary();
+    scheduleYtVerify(block, 650);
+  }
+
+  function renderYoutubeStatus(block, r) {
+    const el = $('.r-yt-status', block);
+    const btn = $('.r-yt-check', block);
+    const yt = ensureYtMeta(block);
+    const raw = ($('.r-yt', block)?.value || '').trim();
+    if (!el) return;
+    el.className = 'r-yt-status';
+    if (btn) {
+      const busy = yt.state === 'checking';
+      btn.disabled = busy || !raw;
+      btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+      btn.textContent = busy ? '⏳ Vérification…' : '🔍 Vérifier';
+    }
+    if (!raw) {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    if (isPreviewRound(r)) {
+      el.hidden = false;
+      el.className = 'r-yt-status r-yt-status--idle';
+      el.textContent = 'ℹ️ Extrait officiel prioritaire — la vidéo YouTube n’est pas utilisée pour cette manche.';
+      el.title = '';
+      if (btn) btn.disabled = true;
+      return;
+    }
+    if (!BT_quizForm.parseYtId(raw)) {
+      el.hidden = false;
+      el.className = 'r-yt-status r-yt-status--rejected';
+      el.textContent = '✕ Lien YouTube invalide (colle une URL complète ou un ID de 11 caractères).';
+      el.title = '';
+      if (btn) btn.disabled = false;
+      return;
+    }
+    el.hidden = false;
+    if (yt.state === 'checking') {
+      el.className = 'r-yt-status r-yt-status--checking';
+      el.textContent = '⏳ Vérification de la lecture et de la piste audio…';
+      el.title = 'Vérification côté serveur en cours';
+    } else if (yt.state === 'ok') {
+      el.className = 'r-yt-status r-yt-status--ok';
+      el.textContent = `✓ ${yt.message || 'Lisible avec son — piste audio détectée.'}`;
+      el.title = 'Vidéo lisible en intégration et piste audio détectée (structure du flux). Cela ne garantit pas une écoute acoustique : utilise ▶️ Aperçu pour confirmer.';
+    } else if (yt.state === 'rejected') {
+      el.className = 'r-yt-status r-yt-status--rejected';
+      el.textContent = `✕ ${yt.message || 'Vidéo YouTube illisible ou sans piste audio.'}`;
+      el.title = yt.message || '';
+    } else if (yt.state === 'unverified') {
+      el.className = 'r-yt-status r-yt-status--unverified';
+      el.textContent = `⚠ Son non vérifié : ${yt.message || 'impossible de confirmer la piste audio.'}`;
+      el.title = 'Vérification incertaine (réseau, timeout ou mur anti-bot). Tu peux quand même enregistrer, mais teste avec ▶️ Aperçu.';
+    } else {
+      el.className = 'r-yt-status r-yt-status--idle';
+      el.textContent = 'Non vérifiée — clique sur 🔍 Vérifier ou attends la vérification automatique.';
+      el.title = '';
+    }
+  }
+
+  function markAllYouTubeVerified() {
+    $$('.builder-round').forEach((block) => {
+      const r = collectRound(block);
+      if (!r.youtube || isPreviewRound(r)) return;
+      const id = BT_quizForm.parseYtId(r.youtube);
+      if (!id) return;
+      const yt = ensureYtMeta(block);
+      clearTimeout(yt.timer);
+      yt.timer = null;
+      yt.requestId += 1;
+      yt.promise = null;
+      yt.state = 'ok';
+      yt.code = 'ok';
+      yt.message = 'Lisible avec son — piste audio détectée.';
+      yt.verdict = { videoId: id, ok: true, verified: true, code: 'ok', message: yt.message };
+    });
+  }
+
+  async function ensureYouTubeChecksForSave(blocks) {
+    const targets = blocks.filter((block) => {
+      const r = collectRound(block);
+      if (!r.youtube || isPreviewRound(r)) return false;
+      if (!BT_quizForm.parseYtId(r.youtube)) return false;
+      const yt = ensureYtMeta(block);
+      return yt.state === 'idle' || yt.state === 'checking';
+    });
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < targets.length) {
+        const block = targets[cursor];
+        cursor += 1;
+        const yt = ensureYtMeta(block);
+        if (yt.state === 'checking' && yt.promise) {
+          try { await yt.promise; } catch (_) {}
+        } else if (yt.state === 'idle') {
+          try { await verifyYoutubeBlock(block); } catch (_) {}
+        }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+  }
+
+  function clickYoutubeVerify(block) {
+    if (youtubeBlockSelected(block)) {
+      toast('Un extrait officiel est prioritaire sur cette manche — la vidéo YouTube n’est pas utilisée.', 'error');
+      return;
+    }
+    const raw = ($('.r-yt', block)?.value || '').trim();
+    if (!raw) {
+      toast('Colle un lien YouTube avant de vérifier.', 'error');
+      return;
+    }
+    verifyYoutubeBlock(block).then((verdict) => {
+      if (!verdict) return;
+      if (verdict.ok) toast('✅ Vidéo YouTube lisible avec son — piste audio détectée.', 'success');
+      else if (verdict.verified) toast(`✕ ${verdict.message || 'Vidéo YouTube refusée.'}`, 'error');
+      else toast(`⚠ ${verdict.message || 'Son YouTube non vérifié.'}`, 'error');
+    });
+  }
+
+  function youtubeVerifyCodeLabel(code) {
+    switch (code) {
+      case 'invalid_id': return 'lien invalide';
+      case 'not_found': return 'vidéo introuvable ou supprimée';
+      case 'private': return 'vidéo privée';
+      case 'embed_disabled': return 'lecture intégrée désactivée';
+      case 'no_audio': return 'aucune piste audio';
+      case 'live': return 'direct non lisible';
+      case 'unplayable': return 'lecture impossible';
+      case 'age_restricted': return 'âge restreint';
+      case 'timeout': return 'vérification expirée';
+      case 'unreachable': return 'vérification impossible';
+      case 'unverifiable': return 'son non vérifié';
+      default: return 'non vérifiée';
+    }
   }
 
   function providerLabel(provider) {
@@ -979,6 +1556,9 @@
   function updateRoundStatus(block) {
     const r = collectRound(block);
     const problems = roundProblems(r);
+    const ytProblem = youtubeBlockIntegrityProblem(block, r);
+    if (ytProblem) problems.push(`vidéo YouTube : ${ytProblem}`);
+    const ytWarning = youtubeBlockWarning(block, r);
     const status = $('.builder-round__status', block);
     const meta = $('.builder-round__meta', block);
     const problemEl = $('.builder-round__problem', block);
@@ -994,14 +1574,19 @@
         status.className = 'pill pill--warn builder-round__status';
         status.textContent = `⚠ À compléter${problems.length > 1 ? ` · ${problems.length}` : ''}`;
         status.title = problems.join(' · ');
+      } else if (ytWarning) {
+        status.className = 'pill pill--warn builder-round__status';
+        status.textContent = '⚠ Son non vérifié';
+        status.title = ytWarning;
       } else {
         status.className = 'pill pill--green builder-round__status';
         status.textContent = '✓ Prête';
         status.title = 'Manche prête à être enregistrée';
       }
     }
-    block.classList.toggle('builder-round--ready', problems.length === 0);
+    block.classList.toggle('builder-round--ready', problems.length === 0 && !ytWarning);
     block.classList.toggle('builder-round--todo', problems.length > 0);
+    block.classList.toggle('builder-round--warn', problems.length === 0 && !!ytWarning);
     if (problemEl) {
       if (problems.length) {
         problemEl.hidden = false;
@@ -1011,6 +1596,7 @@
         problemEl.textContent = '';
       }
     }
+    renderYoutubeStatus(block, r);
     return problems;
   }
 
@@ -1020,7 +1606,13 @@
   function refreshBuilderSummary() {
     const blocks = $$('.builder-round');
     let ready = 0;
-    blocks.forEach((b) => { if (updateRoundStatus(b).length === 0) ready += 1; });
+    let warnings = 0;
+    blocks.forEach((b) => {
+      const probs = updateRoundStatus(b);
+      const r = collectRound(b);
+      if (probs.length === 0 && !youtubeBlockWarning(b, r)) ready += 1;
+      if (probs.length === 0 && youtubeBlockWarning(b, r)) warnings += 1;
+    });
     const total = blocks.length;
     const todo = total - ready;
     const countEl = $('#builder-count');
@@ -1030,7 +1622,10 @@
     const todoEl = $('#builder-todo');
     if (todoEl) {
       todoEl.hidden = todo === 0;
-      todoEl.textContent = `${todo} à compléter`;
+      const parts = [];
+      if (todo - warnings > 0) parts.push(`${Math.max(0, todo - warnings)} à compléter`);
+      if (warnings > 0) parts.push(`${warnings} non vérifiée${warnings > 1 ? 's' : ''}`);
+      todoEl.textContent = parts.join(' · ') || `${todo} à compléter`;
     }
     const titleVal = $('#quiz-title') ? $('#quiz-title').value.trim() : '';
     const savebar = $('#editor-savebar');
@@ -1042,14 +1637,22 @@
       msgTitle = 'Titre du quiz manquant';
       msgHint = "Donne un titre au quiz pour l'enregistrer.";
     } else if (todo > 0) {
-      msgTitle = `${todo} manche${todo > 1 ? 's' : ''} à compléter`;
-      msgHint = "Complète les champs signalés avant d'enregistrer.";
+      const blocking = Math.max(0, todo - warnings);
+      msgTitle = blocking > 0
+        ? `${blocking} manche${blocking > 1 ? 's' : ''} à compléter`
+        : `${warnings} son${warnings > 1 ? 's' : ''} YouTube non vérifié${warnings > 1 ? 's' : ''}`;
+      msgHint = blocking > 0
+        ? "Complète ou corrige les champs signalés avant d'enregistrer."
+        : "La lecture n'a pas pu être confirmée pour toutes les vidéos YouTube — tu peux quand même enregistrer.";
+    } else if (warnings > 0) {
+      msgTitle = `${warnings} son${warnings > 1 ? 's' : ''} YouTube non vérifié${warnings > 1 ? 's' : ''}`;
+      msgHint = 'Vérification incertaine (réseau/timeout) — tu peux enregistrer, mais teste avec ▶️ Aperçu.';
     }
     if (sTitle) sTitle.textContent = msgTitle;
     if (sHint) sHint.textContent = msgHint;
     if (savebar) {
-      savebar.classList.toggle('editor-savebar--ready', !!titleVal && todo === 0);
-      savebar.classList.toggle('editor-savebar--warn', !titleVal || todo > 0);
+      savebar.classList.toggle('editor-savebar--ready', !!titleVal && todo === 0 && warnings === 0);
+      savebar.classList.toggle('editor-savebar--warn', !titleVal || todo > 0 || warnings > 0);
     }
   }
 
@@ -1207,6 +1810,16 @@
     delete block.dataset.previewArtist;
     stopEditorPreview();
     renderSelectedPreview(block);
+    const yt = ensureYtMeta(block);
+    clearTimeout(yt.timer);
+    yt.timer = null;
+    yt.requestId += 1;
+    yt.promise = null;
+    yt.state = 'idle';
+    yt.code = '';
+    yt.message = '';
+    yt.verdict = null;
+    scheduleYtVerify(block, 650);
     refreshBuilderSummary();
   }
 
@@ -1225,6 +1838,15 @@
     if (answer && !answer.value.trim()) answer.value = `${r.title} — ${r.artist}`;
     $('.r-search-results', block).innerHTML = '';
     renderSelectedPreview(block);
+    const yt = ensureYtMeta(block);
+    clearTimeout(yt.timer);
+    yt.timer = null;
+    yt.requestId += 1;
+    yt.promise = null;
+    yt.state = 'idle';
+    yt.code = '';
+    yt.message = '';
+    yt.verdict = null;
     refreshBuilderSummary();
     playEditorPreview(r.previewUrl);
   }
@@ -1307,6 +1929,7 @@
     else if (btn.classList.contains('r-del')) removeRound(block);
     else if (btn.classList.contains('r-search-btn')) searchPreview(block);
     else if (btn.classList.contains('r-pick')) pickPreviewResult(block, Number(btn.dataset.index));
+    else if (btn.classList.contains('r-yt-check')) clickYoutubeVerify(block);
     else if (btn.classList.contains('r-preview-play')) toggleEditorPreview(block);
     else if (btn.classList.contains('r-preview-remove')) clearPreviewSelection(block);
     else if (btn.classList.contains('r-preview')) previewRound(block);
@@ -1325,6 +1948,10 @@
     const block = e.target.closest ? e.target.closest('.builder-round') : null;
     if (!block) return;
     if (e.target.classList.contains('r-img')) renderImagePreview(block);
+    if (e.target.classList.contains('r-yt')) {
+      onYoutubeInput(block);
+      return;
+    }
     refreshBuilderSummary();
   }
 
@@ -1390,6 +2017,12 @@
     }
     const panel = $('#import-panel');
     if (panel) panel.style.display = open ? 'block' : 'none';
+    if (open) {
+      const skippedEl = $('#import-skipped');
+      if (skippedEl) { skippedEl.hidden = true; skippedEl.innerHTML = ''; }
+      const errEl = $('#import-error');
+      if (errEl) errEl.textContent = '';
+    }
     const btn = $('#toggle-import');
     if (btn) {
       btn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -1568,6 +2201,7 @@
     if (reason === 'invalid_llm_round') return 'proposition IA invalide';
     if (reason === 'duplicate') return 'doublon';
     if (reason === 'youtube_failed') return 'recherche YouTube en échec';
+    if (reason === 'youtube_unavailable') return 'vidéo YouTube indisponible ou non vérifiée';
     if (reason === 'no_audio_source') return 'aucun extrait vérifié';
     if (reason === 'image_unavailable') return 'image indisponible';
     if (reason === 'incoherent_round') return 'question et propositions incohérentes';
@@ -1942,7 +2576,40 @@
   //  - save=true  : mode « surprise » — le serveur crée le quiz directement, sans
   //    jamais renvoyer les morceaux (l'hôte ne connaît ni questions ni réponses).
   //  - save=false : mode relecture — charge un brouillon dans le constructeur.
+  function renderImportSkipped(skipped) {
+    const ul = $('#import-skipped');
+    if (!ul) return;
+    ul.innerHTML = '';
+    const list = Array.isArray(skipped) ? skipped : [];
+    if (list.length === 0) {
+      ul.hidden = true;
+      return;
+    }
+    list.forEach((item) => {
+      const li = document.createElement('li');
+      const title = item?.title || item?.videoId || 'Vidéo';
+      const reason = item?.message || youtubeVerifyCodeLabel(item?.reason);
+      li.textContent = `${title} — ${reason}`;
+      ul.appendChild(li);
+    });
+    ul.hidden = false;
+  }
+
+  function formatImportSkippedNote(skipped) {
+    const list = Array.isArray(skipped) ? skipped : [];
+    if (list.length === 0) return '';
+    const details = list.slice(0, 4).map((item) => {
+      const title = item?.title || item?.videoId || 'Vidéo';
+      const reason = youtubeVerifyCodeLabel(item?.reason);
+      return `${title} (${reason})`;
+    }).join(' · ');
+    const n = list.length;
+    return `⚠️ ${n} vidéo${n > 1 ? 's' : ''} écartée${n > 1 ? 's' : ''} (illisible ou sans son vérifié) : ${details}${n > 4 ? '…' : ''}`;
+  }
+
   async function doImport(save) {
+    const skippedEl = $('#import-skipped');
+    if (skippedEl) { skippedEl.hidden = true; skippedEl.innerHTML = ''; }
     const url = $('#import-url').value.trim();
     $('#import-error').textContent = '';
     if (!url) { $('#import-error').textContent = 'Colle le lien de la playlist YouTube.'; return; }
@@ -1966,16 +2633,29 @@
         body: JSON.stringify(payload),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok) { $('#import-error').textContent = body.message || "Échec de l'import."; return; }
+      if (!res.ok) {
+        $('#import-error').textContent = body.message || "Échec de l'import.";
+        if (Array.isArray(body.skipped) && body.skipped.length) renderImportSkipped(body.skipped);
+        return;
+      }
       setImportOpen(false);
       $('#import-url').value = '';
+      const skipped = Array.isArray(body.skipped) ? body.skipped : [];
       if (save) {
         // Surprise : on ne montre RIEN — juste la confirmation, et on rafraîchit la liste.
         await loadQuizzes();
-        toast(`🎲 « ${body.title} » créé (${body.count} morceaux) — tu le découvriras en jouant !`, 'success');
+        const skippedCount = Number(body.skippedCount) || 0;
+        const skippedNote = skippedCount > 0
+          ? ` — ${skippedCount} vidéo${skippedCount > 1 ? 's' : ''} écartée${skippedCount > 1 ? 's' : ''} (illisible ou sans son vérifié)`
+          : '';
+        toast(`🎲 « ${body.title} » créé (${body.count} morceau${body.count > 1 ? 'x' : ''})${skippedNote} — tu le découvriras en jouant !`, 'success');
       } else {
-        fillBuilderFromDraft(body.title, body.rounds);
-        toast(`✅ ${body.count} morceau(x) importé(s) — relis et enregistre.`, 'success');
+        const skippedNote = formatImportSkippedNote(skipped);
+        fillBuilderFromDraft(body.title, body.rounds, { note: skippedNote });
+        const extra = skipped.length
+          ? ` — ${skipped.length} vidéo${skipped.length > 1 ? 's' : ''} écartée${skipped.length > 1 ? 's' : ''} (illisible ou sans son vérifié)`
+          : '';
+        toast(`✅ ${body.count} morceau${body.count > 1 ? 'x' : ''} importé${body.count > 1 ? 's' : ''}${extra} — relis et enregistre.`, 'success');
       }
     } catch (_) {
       $('#import-error').textContent = 'Erreur réseau.';
@@ -2017,6 +2697,7 @@
       answerLabel: r.answerLabel,
     }));
     $('#save-quiz').textContent = '💾 Enregistrer le quiz';
+    markAllYouTubeVerified();
     refreshBuilderSummary();
     $('#builder').scrollIntoView({ behavior: 'smooth' });
   }
@@ -2068,7 +2749,8 @@
     if (!title) { toast('Donne un titre au quiz.', 'error'); return; }
     // Même mapping pur que l'ancien saveQuiz (testé dans src/quiz-form.test.ts) :
     // ne garde que les propositions non vides et recale l'index de la bonne réponse.
-    const rounds = $$('.builder-round').map(collectRound);
+    const blocks = $$('.builder-round');
+    const rounds = blocks.map(collectRound);
     if (rounds.length === 0) { toast('Ajoute au moins une manche.', 'error'); return; }
 
     // Validation claire, manche par manche (message précis plutôt que « quiz invalide »).
@@ -2083,15 +2765,64 @@
     const btn = $('#save-quiz');
     const idleLabel = editingId ? '💾 Mettre à jour' : '💾 Enregistrer le quiz';
     btn.disabled = true;
-    btn.textContent = '💾 Enregistrement…';
+    btn.textContent = '⏳ Vérification YouTube…';
     try {
+      // Attendre / lancer les vérifications YouTube encore inconnues avant d'enregistrer.
+      await ensureYouTubeChecksForSave(blocks);
+      for (let i = 0; i < blocks.length; i += 1) {
+        const prob = youtubeBlockIntegrityProblem(blocks[i], rounds[i]);
+        if (prob) {
+          toast(`Manche ${i + 1} : ${prob}`, 'error');
+          return;
+        }
+      }
+      const clientWarnings = [];
+      blocks.forEach((block, i) => {
+        const warning = youtubeBlockWarning(block, rounds[i]);
+        if (warning) clientWarnings.push({ roundIndex: i, message: warning });
+      });
+      btn.textContent = '💾 Enregistrement…';
       const res = await fetch(editingId ? `/api/quizzes/${editingId}` : '/api/quizzes', {
         method: editingId ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title, rounds }),
       });
-      if (!res.ok) { toast('Quiz invalide : vérifie les liens, propositions et réponses.', 'error'); return; }
-      toast(editingId ? 'Quiz mis à jour !' : 'Quiz enregistré !', 'success');
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const issues = Array.isArray(body.issues) ? body.issues : [];
+        if (issues.length) {
+          issues.forEach((issue) => {
+            const block = blocks[issue.roundIndex];
+            if (!block) return;
+            const yt = ensureYtMeta(block);
+            clearTimeout(yt.timer);
+            yt.timer = null;
+            yt.requestId += 1;
+            yt.promise = null;
+            yt.state = 'rejected';
+            yt.code = issue.code || '';
+            yt.message = issue.message || 'Vidéo YouTube refusée.';
+            yt.verdict = null;
+          });
+          refreshBuilderSummary();
+          const first = issues[0];
+          toast(body.message || `Manche ${Number(first.roundIndex) + 1} : ${first.message}`, 'error');
+        } else {
+          toast(body.message || 'Quiz invalide : vérifie les liens, propositions et réponses.', 'error');
+        }
+        return;
+      }
+      const serverWarnings = Array.isArray(body.warnings)
+        ? body.warnings.map((w) => ({
+            roundIndex: Number(w.roundIndex) || 0,
+            message: w.message || youtubeBlockWarning(blocks[Number(w.roundIndex) || 0], rounds[Number(w.roundIndex) || 0]) || 'piste audio non confirmée.',
+          }))
+        : [];
+      const warnings = clientWarnings.concat(serverWarnings);
+      const warningText = warnings.length
+        ? ` ⚠️ Son YouTube non vérifié — ${warnings.slice(0, 2).map((w) => `Manche ${w.roundIndex + 1} : ${w.message}`).join(' · ')}${warnings.length > 2 ? '…' : ''}`
+        : '';
+      toast(`${editingId ? 'Quiz mis à jour !' : 'Quiz enregistré !'}${warningText}`, 'success');
       setBuilderOpen(false);
       resetBuilder();
       await loadQuizzes();
@@ -2247,7 +2978,10 @@
     $('#pause-round').setAttribute('aria-pressed', 'false');
     state.previewUsingYoutube = false;
     state.previewFailedHandled = false;
+    state.ytErrorCode = null;
     clearTimeout(state.clipFallback);
+    clearYtTimers();
+    hideYtOverlay();
     $('#pause-round').disabled = false;
     $('#round-status').textContent = '';
     $('#round-pending').textContent = '';
@@ -2788,9 +3522,16 @@
   // --- Aperçu d'un extrait (pour se rappeler le morceau) -----------------
   function openPreview(id, startSeconds) {
     const start = Math.max(0, Math.round(Number(startSeconds) || 0));
+    const note = $('#preview-note');
+    if (note) {
+      note.className = 'preview-modal__note';
+      note.textContent = 'Aperçu lancé — si rien ne se joue ou si tu n’entends rien, ferme puis reclique sur ▶️ Aperçu (autoplay bloqué).';
+    }
+    const link = $('#preview-open-youtube');
+    if (link) link.href = `https://www.youtube.com/watch?v=${encodeURIComponent(id)}&t=${start}s`;
     $('#preview-player').innerHTML =
-      `<iframe src="https://www.youtube.com/embed/${id}?start=${start}&autoplay=1&rel=0" ` +
-      `allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+      `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(id)}?start=${start}&autoplay=1&rel=0&playsinline=1" ` +
+      `title="Aperçu YouTube" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`;
     openModal('preview-modal', '#preview-close');
   }
 
@@ -2800,7 +3541,7 @@
     closeModal('preview-modal');
   }
 
-  function previewRound(block) {
+  async function previewRound(block) {
     const provider = $('.r-preview-provider', block).value.trim();
     const providerId = $('.r-preview-provider-id', block).value.trim();
     if (provider && providerId) {
@@ -2809,6 +3550,19 @@
     }
     const id = BT_quizForm.parseYtId($('.r-yt', block).value);
     if (!id) { toast('Lien YouTube invalide — colle une URL ou un ID valide.', 'error'); return; }
+    const yt = ensureYtMeta(block);
+    if (yt.state !== 'ok') {
+      const verdict = await verifyYoutubeBlock(block);
+      const after = ensureYtMeta(block);
+      if (after.state === 'rejected') {
+        toast(`✕ ${after.message || 'Vidéo YouTube illisible avec son — aperçu refusé.'}`, 'error');
+        return;
+      }
+      if (after.state === 'unverified') {
+        toast('⚠ Son non vérifié — l’aperçu peut échouer ou être muet.', 'error');
+      }
+      if (!verdict && after.state !== 'ok' && after.state !== 'unverified') return;
+    }
     openPreview(id, $('.r-start', block).value);
   }
 
@@ -3036,7 +3790,11 @@
   $('#run-import-blind').onclick = () => doImport(true);
   $('#run-import-review').onclick = () => doImport(false);
   $('#import-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') doImport(true); });
-  $('#import-url').addEventListener('input', () => { $('#import-error').textContent = ''; });
+  $('#import-url').addEventListener('input', () => {
+    $('#import-error').textContent = '';
+    const skippedEl = $('#import-skipped');
+    if (skippedEl) { skippedEl.hidden = true; skippedEl.innerHTML = ''; }
+  });
   $('#add-round').onclick = () => addRoundBlock();
   const aiChatForm = $('#ai-chat-form');
   if (aiChatForm) aiChatForm.addEventListener('submit', doAiChat);
@@ -3066,7 +3824,7 @@
   setupPreviewAudio();
   // Le bouton mute global (common.js) bascule aussi les lecteurs natifs.
   const muteBtn = $('#mute-btn');
-  if (muteBtn) muteBtn.addEventListener('click', syncAudioMute);
+  if (muteBtn) muteBtn.addEventListener('click', () => { syncAudioMute(); syncYouTubeSound(); });
   $('#start-game').onclick = () => { unlockPreviewAudio(); socket.emit(BT_EVENTS.HOST_START_ROUND); };
   $('#reveal-answer').onclick = () => { $('#reveal-answer').disabled = true; stopClip(); socket.emit(BT_EVENTS.HOST_END_ROUND); };
   // « Rejouer » = refaire la manche en cours : nouvelle chance pour tout le monde
@@ -3080,6 +3838,12 @@
   $('#pause-round').onclick = togglePause;
   $('#skip-round').onclick = () => { if (window.confirm('Passer cette manche (aucun point) ?')) socket.emit(BT_EVENTS.HOST_SKIP_ROUND); };
   $('#next-round').onclick = () => { unlockPreviewAudio(); socket.emit(BT_EVENTS.HOST_START_ROUND); };
+  const ytUnlockBtn = $('#yt-unlock-btn');
+  if (ytUnlockBtn) ytUnlockBtn.onclick = unlockYoutubePlayback;
+  const ytRetryBtn = $('#yt-retry-btn');
+  if (ytRetryBtn) ytRetryBtn.onclick = retryYoutubePlayback;
+  const ytContinueBtn = $('#yt-continue-btn');
+  if (ytContinueBtn) ytContinueBtn.onclick = continueWithoutYoutubeSound;
   const previewUnlockBtn = $('#preview-unlock-btn');
   if (previewUnlockBtn) {
     previewUnlockBtn.onclick = () => {
