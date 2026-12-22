@@ -16,7 +16,7 @@ restent `src/**/*.test.ts` (Vitest) et `e2e/*.spec.ts` (Playwright).
 | Fichier | Capacité couverte |
 |---|---|
 | `host-auth.feature` | Comptes hôte, sessions signées, cookies, limitation de débit |
-| `quiz-authoring.feature` | Création, édition, duplication et validation des playlists |
+| `quiz-authoring.feature` | Création, édition, duplication et validation des quiz |
 | `youtube-import.feature` | Import de playlist YouTube (métadonnées uniquement) |
 | `rooms-lobby.feature` | Salles, lobby, codes, QR, exclusion, isolement |
 | `gameplay-rounds.feature` | Déroulé des manches et contrôles hôtes |
@@ -32,8 +32,8 @@ restent `src/**/*.test.ts` (Vitest) et `e2e/*.spec.ts` (Playwright).
 ## Journal de relecture
 
 Un passage de relecture a été effectué après la génération initiale (commit
-`a902e1b`), sans changer le nombre de scénarios (102). Problèmes trouvés et
-corrigés :
+`9d57190`, relecture `7d428a2`), sans changer le nombre de scénarios (102).
+Problèmes trouvés et corrigés :
 
 1. **Mots-clés français non standards** (`Fonctionnalité`, `Contexte`,
    `Scénario`, `Étant donné`, etc. et directive `# lang: fr`) : remplacés par
@@ -59,6 +59,14 @@ corrigés :
    l'extraction audio yt-dlp, R2 ou l'upload manuel existent — ces éléments
    sont hors v1.
 
+Un alignement complémentaire a été effectué après les évolutions UX et
+accessibilité de `main` (jusqu'à `c15a5b9`) : reprise des libellés et messages
+exacts des toasts typés, des états de chargement, des boutons bascule et de
+l'aide accessible au clavier ; correction de la limite désormais résolue sur
+`imageUrl` à l'édition (conservée via `BT_quizForm.fromApiRound`) ; ajout de la
+couverture du nettoyage visuel entre manches, du verrouillage désactivé et de
+la classe `timer--low`. Cet alignement ajoute 4 scénarios (180 → 184).
+
 ## Traçabilité
 
 | Feature | OpenSpec | Code source principal | Tests existants |
@@ -82,22 +90,22 @@ corrigés :
 Comptage au niveau des blocs `Scenario:` et `Scenario Outline:` (les lignes
 `Examples:` ne sont pas comptées comme des scénarios distincts).
 
-| Fichier | Génération initiale (`67498a7`) | Après relecture (`a902e1b`) | Après extension |
-|---|---:|---:|---:|
-| `auto-mode.feature` | 6 | 6 | 11 |
-| `concurrency-load.feature` | 7 | 7 | 11 |
-| `gameplay-rounds.feature` | 11 | 11 | 17 |
-| `host-auth.feature` | 8 | 8 | 14 |
-| `media-audio-hints.feature` | 7 | 7 | 12 |
-| `quiz-authoring.feature` | 8 | 8 | 14 |
-| `reconnect-resilience.feature` | 7 | 7 | 13 |
-| `rooms-lobby.feature` | 8 | 8 | 14 |
-| `scoring-leaderboard.feature` | 7 | 7 | 13 |
-| `storage-persistence.feature` | 7 | 7 | 13 |
-| `teams-mode.feature` | 8 | 8 | 15 |
-| `ux-onboarding.feature` | 9 | 9 | 18 |
-| `youtube-import.feature` | 9 | 9 | 15 |
-| **Total** | **102** | **102** | **180** |
+| Fichier | Génération initiale (`9d57190`) | Après relecture (`7d428a2`) | Après extension (`8e0bdeb`) | Après alignement UX |
+|---|---:|---:|---:|---:|
+| `auto-mode.feature` | 6 | 6 | 11 | 11 |
+| `concurrency-load.feature` | 7 | 7 | 11 | 11 |
+| `gameplay-rounds.feature` | 11 | 11 | 17 | 17 |
+| `host-auth.feature` | 8 | 8 | 14 | 14 |
+| `media-audio-hints.feature` | 7 | 7 | 12 | 13 |
+| `quiz-authoring.feature` | 8 | 8 | 14 | 14 |
+| `reconnect-resilience.feature` | 7 | 7 | 13 | 13 |
+| `rooms-lobby.feature` | 8 | 8 | 14 | 14 |
+| `scoring-leaderboard.feature` | 7 | 7 | 13 | 13 |
+| `storage-persistence.feature` | 7 | 7 | 13 | 13 |
+| `teams-mode.feature` | 8 | 8 | 15 | 15 |
+| `ux-onboarding.feature` | 9 | 9 | 18 | 21 |
+| `youtube-import.feature` | 9 | 9 | 15 | 15 |
+| **Total** | **102** | **102** | **180** | **184** |
 
 ## Ce qu'a ajouté l'extension de couverture
 
@@ -109,7 +117,7 @@ de concurrence, de résilience et d'invariants :
   cookie (dont `Secure` en production et `Max-Age=0`), limitation des
   inscriptions, identifiants inconnus/incomplets, normalisation et bornes,
   format scrypt et empreinte corrompue.
-- **Playlists** : bornes exactes du schéma Zod, formes d'URL YouTube, réponse
+- **Quiz** : bornes exactes du schéma Zod, formes d'URL YouTube, réponse
   révélée nettoyée avec repli, codes d'erreur distincts `not_found` /
   `not_found_or_forbidden`, mise à jour invalide sans effet de bord, forme de
   la liste, duplication privée indépendante.
@@ -147,11 +155,36 @@ de concurrence, de résilience et d'invariants :
   arrivées simultanées avec le même pseudo.
 - **UX** : validation client connexion/inscription, interface d'import et
   toasts, constructeur (ajout/réordonnancement/suppression/édition),
-  messages d'enregistrement, erreurs des actions playlists, écrans joueur,
+  messages d'enregistrement, erreurs des actions quiz, écrans joueur,
   accessibilité thème/son/toasts, échappement HTML, modale de configuration.
 - **Stockage** : règles SSL et pool PostgreSQL, `withTimeout`, copies profondes
   des démos, seuil exact du nettoyage et période de 15 minutes, défaillances
   dépôt/handlers, choix du dépôt et tolérance de l'index unique.
+
+## Alignement sur les évolutions UX et accessibilité
+
+L'alignement final (184 scénarios) documente les comportements introduits ou
+corrigés sur `main` après l'extension :
+
+- **Édition** : `fromApiRound` mappe `youtubeId` vers `youtube` et conserve
+  `imageUrl`, copie le tableau d'options et fournit des valeurs neutres pour
+  une manche incomplète.
+- **Toasts et chargements** : toasts typés `toast--success` / `toast--error`
+  avec `role="status"`, chargements désactivés avec libellés dédiés
+  (« Connexion… », « Création… », « 💾 Enregistrement… »), boutons bascule
+  avec `aria-expanded` et `aria-controls`, bouton « 🔄 Réessayer » sur erreur
+  de liste, messages exacts (« Quiz supprimé. », « Impossible de charger le
+  quiz. », etc.).
+- **Accessibilité** : modales `role="dialog"` avec focus piégé, Échap et
+  restitution du focus ; libellés et `aria-describedby` des formulaires ;
+  `aria-pressed` sur onglets, puces d'équipe, options joueur, boutons de mode
+  et bouton de son ; `aria-live` sur les statuts ; `prefers-reduced-motion`
+  pour les confettis et palmarès masqué lorsqu'il est vide.
+- **Manche côté client** : `resetQuestionVisuals` efface image, audio,
+  verrouillage et `timer--low` au chargement ou au décompte suivant ;
+  verrouillage d'équipe désactivé en pause, au temps écoulé et à la reprise
+  sans vote ; classe `timer--low` sur les cinq dernières secondes côté hôte,
+  joueur et écran public.
 
 ## Lacunes et limites restantes
 
@@ -172,9 +205,6 @@ de concurrence, de résilience et d'invariants :
 - **Garde de `lockTeam` incomplète** : le verrouillage d'équipe ne vérifie ni
   la pause, ni `answersClosed`, ni `clipStarted` (seuls mode, état de manche,
   équipe, verrouillage existant et présence de votes sont contrôlés).
-- **URL d'image perdue à l'édition côté constructeur** : `editQuiz` recharge
-  la manche sans transmettre `imageUrl`, donc le champ image réapparaît vide
-  et peut être écrasé à l'enregistrement.
 - **`manualReveal` non renvoyé dans `host:roomCreated`** : l'option est
   appliquée côté salle et utilisée par le serveur, mais pas répétée dans le
   payload de création.
@@ -184,6 +214,11 @@ de concurrence, de résilience et d'invariants :
 - **Tests e2e limités à deux fichiers** (`game.spec.ts`, `host-ux.spec.ts`) :
   le mode équipes complet, la reconnexion et le mode automatique ne sont pas
   couverts par Playwright ; leur vérification repose sur Vitest et les tests
-  d'intégration Socket.IO.
-- **Disponibilité des navigateurs e2e** : Playwright peut nécessiter
-  Chromium/Firefox/WebKit installés ou `LOCAL_CHROMIUM` selon l'environnement.
+  d'intégration Socket.IO. Plusieurs comportements client décrits ici
+  (`timer--low`, réinitialisation visuelle entre manches, modales clavier
+  autres que l'aide, ARIA des formulaires) reposent sur la lecture du code et
+  les tests unitaires de logique pure plutôt que sur un test navigateur dédié.
+- **Disponibilité des navigateurs e2e** : les projets `chromium`, `firefox` et
+  `webkit` sont configurés ; si tous les binaires ne sont pas installés, seuls
+  les projets disponibles peuvent être exécutés (par ex. `--project=chromium`),
+  et `LOCAL_CHROMIUM` permet de pointer Chromium vers un binaire existant.

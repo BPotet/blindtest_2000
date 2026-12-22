@@ -35,6 +35,13 @@ Feature: Médias, son sur les téléphones et indices visuels
     And elle est nette à la fin du temps
     And une image cassée est masquée au lieu d'afficher le texte alternatif
 
+  Scenario: Signal visuel des cinq dernières secondes du minuteur
+    Given un minuteur de manche affiché côté hôte, joueur et écran public
+    When le temps restant vaut 5, 4, 3, 2 ou 1 seconde
+    Then la classe timer--low est appliquée au compteur sur les trois écrans
+    And à 6 secondes ou à 0 seconde la classe est absente
+    And elle est retirée au chargement d'une nouvelle manche, au temps écoulé et dans resetQuestionVisuals côté joueur
+
   Scenario: Écran public sans spoiler
     Given une manche en préparation sur l'écran public
     When l'hôte prépare l'extrait avant son vrai démarrage
