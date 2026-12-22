@@ -54,6 +54,105 @@ export const generateQuizSchema = z.object({
 
 export type GenerateQuizInput = z.infer<typeof generateQuizSchema>;
 
+// Édition conversationnelle par IA : message courant + historique borné (20
+// messages max, 1000 caractères chacun) + brouillon local du constructeur
+// (0 à 30 manches). Le brouillon et l'historique sont des données non fiables
+// côté serveur (jamais exécutées comme instructions, voir src/game/ai-quiz-chat.ts).
+const chatOptionalHttpUrl = z
+  .string()
+  .max(500)
+  .optional()
+  .transform((value, ctx) => {
+    const v = (value ?? '').trim();
+    if (!v) return undefined;
+    if (!/^https?:\/\/.+/i.test(v)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'URL invalide (http(s) attendu).' });
+      return z.NEVER;
+    }
+    return v;
+  });
+
+const aiChatDraftRoundSchema = z.object({
+  youtube: z
+    .string()
+    .max(500)
+    .optional()
+    .transform((value, ctx) => {
+      const v = (value ?? '').trim();
+      if (!v) return '';
+      const id = parseYouTubeId(v);
+      if (!id) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Lien YouTube invalide.' });
+        return z.NEVER;
+      }
+      return id;
+    }),
+  image: chatOptionalHttpUrl,
+  audioSource: z.enum(['youtube', 'preview']).optional(),
+  previewProvider: z
+    .enum(['itunes', 'deezer'])
+    .optional()
+    .or(z.literal(''))
+    .transform((v) => (v === '' ? undefined : v)),
+  previewProviderId: z
+    .string()
+    .max(200)
+    .optional()
+    .transform((value) => (value ?? '').trim() || undefined),
+  previewUrl: chatOptionalHttpUrl,
+  artworkUrl: chatOptionalHttpUrl,
+  previewTitle: z
+    .string()
+    .max(200)
+    .optional()
+    .transform((value) => (value ?? '').trim() || undefined),
+  previewArtist: z
+    .string()
+    .max(200)
+    .optional()
+    .transform((value) => (value ?? '').trim() || undefined),
+  startSeconds: z.number().int().min(0).max(36000).optional().default(0),
+  durationSeconds: z.number().int().min(5).max(60).optional().default(20),
+  question: z.string().max(200).optional().default(''),
+  options: z.array(z.string().max(120)).max(6).optional().default([]),
+  correctIndex: z.number().int().min(0).max(5).optional().default(0),
+  answerLabel: z
+    .string()
+    .max(200)
+    .optional()
+    .transform((value) => (value ?? '').trim() || undefined),
+});
+
+export const aiChatSchema = z
+  .object({
+    message: z
+      .string()
+      .trim()
+      .min(1, "Le message ne peut pas être vide.")
+      .max(1000, 'Le message doit faire au plus 1000 caractères.'),
+    history: z
+      .array(
+        z
+          .object({
+            role: z.enum(['user', 'assistant']),
+            content: z.string().trim().min(1).max(1000),
+          })
+          .strict(),
+      )
+      .max(20)
+      .optional(),
+    draft: z
+      .object({
+        title: z.string().trim().max(120).optional().default(''),
+        theme: z.string().trim().max(300).optional(),
+        rounds: z.array(aiChatDraftRoundSchema).max(30).optional().default([]),
+      })
+      .strict(),
+  })
+  .strict();
+
+export type AiChatSchemaInput = z.infer<typeof aiChatSchema>;
+
 // Inscription / connexion d'un compte hôte. Nom sobre (lettres/chiffres/._-),
 // mot de passe d'au moins 6 caractères.
 export const credentialsSchema = z.object({

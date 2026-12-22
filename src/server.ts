@@ -24,6 +24,7 @@ import {
   previewSearchSchema,
   createQuizSchema,
   generateQuizSchema,
+  aiChatSchema,
   type CreateQuizInput,
 } from './validation';
 import {
@@ -48,6 +49,7 @@ import {
   NoRoundsGeneratedError,
   type YouTubeSearcher,
 } from './game/ai-quiz';
+import { AiQuizChat, EmptyPlaylistError } from './game/ai-quiz-chat';
 import {
   loadAuthConfig,
   hashPassword,
@@ -154,17 +156,18 @@ export function buildServer(
       : youtubeApiKey
         ? (query: string) => searchYouTubeVideo(query, youtubeApiKey)
         : null;
-  const quizGenerator =
-    aiConfig.enabled && aiConfig.apiKey
-      ? new QuizGenerator({
-          apiKey: aiConfig.apiKey,
-          model: aiConfig.model,
-          baseUrl: aiConfig.baseUrl,
-          fetchFn: opts.llmFetch,
-          previewService,
-          youtubeSearch,
-        })
-      : null;
+  const aiGeneratorOptions = aiConfig.enabled && aiConfig.apiKey
+    ? {
+        apiKey: aiConfig.apiKey,
+        model: aiConfig.model,
+        baseUrl: aiConfig.baseUrl,
+        fetchFn: opts.llmFetch,
+        previewService,
+        youtubeSearch,
+      }
+    : null;
+  const quizGenerator = aiGeneratorOptions ? new QuizGenerator(aiGeneratorOptions) : null;
+  const aiQuizChat = aiGeneratorOptions ? new AiQuizChat(aiGeneratorOptions) : null;
 
   const sessionUserId = (req: Request): string | null => {
     const cookies = parseCookies(req.headers.cookie);
@@ -186,6 +189,7 @@ export function buildServer(
   const registerLimiter = createRateLimiter(10, 60_000);
   const previewSearchLimiter = createRateLimiter(30, 60_000);
   const aiGenerateLimiter = createRateLimiter(10, 60_000);
+  const aiChatLimiter = createRateLimiter(15, 60_000);
   const tooMany = (res: import('express').Response): void => {
     res.status(429).json({ error: 'too_many_requests', message: 'Trop de tentatives, réessaie dans une minute.' });
   };
@@ -391,6 +395,51 @@ export function buildServer(
       res.status(502).json({
         error: 'ai_generation_failed',
         message: "Échec de la génération par IA.",
+      });
+    }
+  });
+
+
+  // Édition conversationnelle d'un quiz par IA : l'hôte discute avec un
+  // assistant qui renvoie des opérations structurées (ajout, retrait,
+  // remplacement, modification, réordonnancement). Chaque morceau ajouté est
+  // vérifié côté serveur (extraits officiels puis YouTube) et la playlist
+  // résultante n'est qu'un brouillon local — aucune sauvegarde automatique.
+  app.post('/api/quizzes/ai-chat', requireAuth, async (req, res) => {
+    if (!aiChatLimiter(req)) { tooMany(res); return; }
+    if (!aiQuizChat) {
+      res.status(503).json({
+        error: 'ai_generation_disabled',
+        message: "L'assistant IA n'est pas configuré sur ce serveur (variable OPENAI_API_KEY).",
+      });
+      return;
+    }
+    const parsed = aiChatSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'invalid_input',
+        message: parsed.error.issues[0]?.message ?? 'Requête invalide.',
+      });
+      return;
+    }
+    try {
+      const result = await aiQuizChat.chat(parsed.data);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof EmptyPlaylistError) {
+        res.status(422).json({
+          error: 'no_rounds_generated',
+          message: err.message,
+        });
+        return;
+      }
+      if (err instanceof LLMGenerationError) {
+        res.status(502).json({ error: 'ai_chat_failed', message: err.message });
+        return;
+      }
+      res.status(502).json({
+        error: 'ai_chat_failed',
+        message: "Échec de l'édition conversationnelle par IA.",
       });
     }
   });

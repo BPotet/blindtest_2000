@@ -131,7 +131,7 @@ export class NoRoundsGeneratedError extends Error {
 
 // ---- Validation stricte de la sortie LLM --------------------------------
 
-const llmRoundSchema = z
+export const llmRoundSchema = z
   .object({
     title: z.string().trim().min(1).max(120),
     artist: z.string().trim().min(1).max(120),
@@ -175,7 +175,7 @@ function tokenList(value: string): string[] {
 }
 
 /** Tous les tokens de `needle` sont présents dans `haystack` (titres tolérants aux mentions d'édition). */
-function coversTokens(needle: string, haystack: string): boolean {
+export function coversTokens(needle: string, haystack: string): boolean {
   const n = tokenList(needle);
   if (n.length === 0) return false;
   const h = new Set(tokenList(haystack));
@@ -200,7 +200,7 @@ export function previewMatchesCandidate(
   return artistMatches(candidate.artist, result.artist);
 }
 
-function extractJsonObject(content: string): unknown {
+export function extractJsonObject(content: string): unknown {
   let text = content.trim();
   if (text.startsWith('```')) {
     text = text
@@ -224,6 +224,38 @@ function extractJsonObject(content: string): unknown {
   }
 }
 
+export type CandidateRoundParseResult =
+  | { success: true; candidate: LlmCandidate }
+  | { success: false; title: string; artist: string; detail: string };
+
+/**
+ * Valide une manche candidate proposée par le LLM : schéma strict (4 options
+ * distinctes, bornes) puis cohérence titre / bonne réponse / answerLabel.
+ */
+export function parseCandidateRound(raw: unknown): CandidateRoundParseResult {
+  const result = llmRoundSchema.safeParse(raw);
+  if (!result.success) {
+    const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    return {
+      success: false,
+      title: typeof obj.title === 'string' ? obj.title.slice(0, 120) : '?',
+      artist: typeof obj.artist === 'string' ? obj.artist.slice(0, 120) : '?',
+      detail: result.error.issues[0]?.message ?? 'Manche invalide.',
+    };
+  }
+  const candidate = result.data;
+  const correctOption = candidate.options[candidate.correctIndex];
+  if (!coversTokens(candidate.title, correctOption) || !coversTokens(candidate.title, candidate.answerLabel)) {
+    return {
+      success: false,
+      title: candidate.title,
+      artist: candidate.artist,
+      detail: 'Option correcte ou réponse révélée incohérente avec le titre.',
+    };
+  }
+  return { success: true, candidate };
+}
+
 /**
  * Parse et valide la réponse texte du LLM : extraction du JSON, schéma zod
  * strict sur l'enveloppe et sur chaque manche (les manches invalides sont
@@ -237,29 +269,17 @@ export function parseLlmResponse(content: string): ParsedLlmResponse {
   }
   const entries: ParsedLlmEntry[] = [];
   for (const raw of envelope.data.rounds) {
-    const result = llmRoundSchema.safeParse(raw);
+    const result = parseCandidateRound(raw);
     if (!result.success) {
-      const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
       entries.push({
         kind: 'invalid',
-        title: typeof obj.title === 'string' ? obj.title.slice(0, 120) : '?',
-        artist: typeof obj.artist === 'string' ? obj.artist.slice(0, 120) : '?',
-        detail: result.error.issues[0]?.message ?? 'Manche invalide.',
+        title: result.title,
+        artist: result.artist,
+        detail: result.detail,
       });
       continue;
     }
-    const candidate = result.data;
-    const correctOption = candidate.options[candidate.correctIndex];
-    if (!coversTokens(candidate.title, correctOption) || !coversTokens(candidate.title, candidate.answerLabel)) {
-      entries.push({
-        kind: 'invalid',
-        title: candidate.title,
-        artist: candidate.artist,
-        detail: 'Option correcte ou réponse révélée incohérente avec le titre.',
-      });
-      continue;
-    }
-    entries.push({ kind: 'candidate', candidate });
+    entries.push({ kind: 'candidate', candidate: result.candidate });
   }
   return { title: envelope.data.title, entries };
 }
@@ -347,48 +367,36 @@ function httpErrorMessage(status: number): string {
   return `Le service d'IA a renvoyé une erreur (HTTP ${status}).`;
 }
 
-// ---- Générateur -----------------------------------------------------------
+// ---- Client LLM OpenAI-compatible (sans SDK) ------------------------------
 
-export class QuizGenerator {
+export interface OpenAiCompatibleClientOptions {
+  apiKey: string;
+  model?: string;
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
+}
+
+/** Client minimal OpenAI-compatible, partagé par la génération et le chat. */
+export class OpenAiCompatibleClient {
   private readonly apiKey: string;
   private readonly model: string;
   private readonly baseUrl: string;
   private readonly fetchFn: typeof fetch;
-  private readonly previewService: PreviewService;
-  private readonly youtubeSearch: YouTubeSearcher | null;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
   private readonly retryDelayMs: number;
-  private readonly configuredMaxLlmCalls: number | undefined;
 
-  constructor(opts: QuizGeneratorOptions) {
+  constructor(opts: OpenAiCompatibleClientOptions) {
     this.apiKey = opts.apiKey;
     this.model = opts.model?.trim() || DEFAULT_OPENAI_MODEL;
     this.baseUrl = (opts.baseUrl?.trim() || DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, '');
     this.fetchFn = opts.fetchFn ?? fetch;
-    this.previewService = opts.previewService;
-    this.youtubeSearch = opts.youtubeSearch ?? null;
     this.timeoutMs = opts.timeoutMs ?? AI_DEFAULT_TIMEOUT_MS;
     this.maxRetries = Math.max(0, opts.maxRetries ?? 1);
     this.retryDelayMs = Math.max(0, opts.retryDelayMs ?? 400);
-    this.configuredMaxLlmCalls =
-      opts.maxLlmCalls === undefined
-        ? undefined
-        : Math.max(1, Math.min(AI_MAX_LLM_CALLS, Math.floor(opts.maxLlmCalls)));
-  }
-
-  /**
-   * Plafond d'appels LLM pour une demande : 2 appels par défaut jusqu'à 15
-   * manches, puis un appel de réserve par lot de 15 candidats (3 max pour 30),
-   * plafonné à AI_MAX_LLM_CALLS. Un réglage explicite reste prioritaire.
-   */
-  private resolveMaxLlmCalls(requestedCount: number): number {
-    if (this.configuredMaxLlmCalls !== undefined) return this.configuredMaxLlmCalls;
-    const proportional = Math.ceil(requestedCount / AI_MAX_CANDIDATES) + 1;
-    return Math.min(
-      AI_MAX_LLM_CALLS,
-      Math.max(AI_DEFAULT_MAX_LLM_CALLS, proportional),
-    );
   }
 
   private async sleep(ms: number): Promise<void> {
@@ -399,7 +407,10 @@ export class QuizGenerator {
     });
   }
 
-  private async callCompletion(messages: Array<{ role: string; content: string }>): Promise<string> {
+  async complete(
+    messages: Array<{ role: string; content: string }>,
+    temperature = 0.7,
+  ): Promise<string> {
     const url = `${this.baseUrl}/chat/completions`;
     const maxAttempts = 1 + this.maxRetries;
     let lastError: LLMGenerationError | null = null;
@@ -421,7 +432,7 @@ export class QuizGenerator {
             body: JSON.stringify({
               model: this.model,
               messages,
-              temperature: 0.7,
+              temperature,
               ...(responseFormat ? { response_format: { type: 'json_object' } } : {}),
             }),
             signal: controller.signal,
@@ -476,137 +487,78 @@ export class QuizGenerator {
     }
     throw lastError ?? new LLMGenerationError("Le service d'IA est indisponible.");
   }
+}
 
-  private async callLlm(params: {
-    mode: GenerationMode;
-    theme: string;
-    count: number;
-    candidateCount: number;
-    avoid: string[];
-  }): Promise<ParsedLlmResponse> {
-    const content = await this.callCompletion([
-      { role: 'system', content: SYSTEM_PROMPT },
-      { role: 'user', content: buildUserPrompt(params) },
-    ]);
-    return parseLlmResponse(content);
+// ---- Résolution audio partagée --------------------------------------------
+
+export interface UsedTrackRegistry {
+  selectedPreviewIds: Set<string>;
+  selectedTrackKeys: Set<string>;
+  selectedYoutubeIds: Set<string>;
+}
+
+/**
+ * Résout un candidat LLM contre les extraits officiels (iTunes/Deezer via
+ * PreviewService) puis, en dernier recours seulement, YouTube Data API.
+ * Partagé par la génération et l'édition conversationnelle.
+ */
+export async function resolveGeneratedCandidate(params: {
+  candidate: LlmCandidate;
+  durationSeconds: number;
+  previewService: PreviewService;
+  youtubeSearch: YouTubeSearcher | null;
+  used: UsedTrackRegistry;
+}): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate }> {
+  const { candidate, durationSeconds, previewService, youtubeSearch, used } = params;
+  const base = { title: candidate.title, artist: candidate.artist };
+
+  // 1) Extraits officiels d'abord (iTunes primaire, Deezer repli via PreviewService).
+  let results: PreviewSearchResult[] = [];
+  let previewError = false;
+  try {
+    results = await previewService.search(
+      `${candidate.title} ${candidate.artist}`.slice(0, 120),
+      8,
+    );
+  } catch {
+    previewError = true;
   }
-
-  private async resolveCandidate(
-    candidate: LlmCandidate,
-    durationSeconds: number,
-    used: {
-      selectedPreviewIds: Set<string>;
-      selectedTrackKeys: Set<string>;
-      selectedYoutubeIds: Set<string>;
-    },
-  ): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate }> {
-    const base = { title: candidate.title, artist: candidate.artist };
-
-    // 1) Extraits officiels d'abord (iTunes primaire, Deezer repli via PreviewService).
-    let results: PreviewSearchResult[] = [];
-    let previewError = false;
-    try {
-      results = await this.previewService.search(
-        `${candidate.title} ${candidate.artist}`.slice(0, 120),
-        8,
-      );
-    } catch {
-      previewError = true;
-    }
-    const matching = results.filter((r) => previewMatchesCandidate(candidate, r));
-    if (matching.length > 0) {
-      const chosen = matching.find((r) => {
-        const idKey = `${r.provider}:${r.providerId}`;
-        const trackKey = normalizePreviewText(`${r.title} ${r.artist}`);
-        return !used.selectedPreviewIds.has(idKey) && !used.selectedTrackKeys.has(trackKey);
-      });
-      if (!chosen) {
-        return {
-          skip: { ...base, reason: 'duplicate', detail: 'Ce morceau est déjà dans le quiz.' },
-        };
-      }
-      const answerLabel = `${chosen.artist} — ${chosen.title}`.slice(0, 120);
-      const options = buildOptionsWithCanonicalAnswer(candidate, answerLabel);
-      if (!options) {
-        return {
-          skip: {
-            ...base,
-            reason: 'invalid_llm_round',
-            detail: 'Propositions QCM incohérentes ou dupliquées après résolution.',
-          },
-        };
-      }
-      const trackKey = normalizePreviewText(`${chosen.title} ${chosen.artist}`);
-      used.selectedPreviewIds.add(`${chosen.provider}:${chosen.providerId}`);
-      used.selectedTrackKeys.add(trackKey);
+  const matching = results.filter((r) => previewMatchesCandidate(candidate, r));
+  if (matching.length > 0) {
+    const chosen = matching.find((r) => {
+      const idKey = `${r.provider}:${r.providerId}`;
+      const trackKey = normalizePreviewText(`${r.title} ${r.artist}`);
+      return !used.selectedPreviewIds.has(idKey) && !used.selectedTrackKeys.has(trackKey);
+    });
+    if (!chosen) {
       return {
-        round: {
-          youtube: '',
-          audioSource: 'preview',
-          previewProvider: chosen.provider,
-          previewProviderId: chosen.providerId,
-          previewUrl: chosen.previewUrl,
-          ...(chosen.artworkUrl ? { artworkUrl: chosen.artworkUrl } : {}),
-          previewTitle: chosen.title,
-          previewArtist: chosen.artist,
-          startSeconds: 0,
-          durationSeconds,
-          question: candidate.question,
-          options,
-          correctIndex: candidate.correctIndex,
-          answerLabel,
-        },
+        skip: { ...base, reason: 'duplicate', detail: 'Ce morceau est déjà dans le quiz.' },
       };
     }
-
-    // 2) YouTube uniquement si aucun extrait officiel n'a été trouvé.
-    if (!this.youtubeSearch) {
-      return {
-        skip: {
-          ...base,
-          reason: 'no_audio_source',
-          detail: previewError
-            ? 'Extraits officiels indisponibles et recherche YouTube non configurée.'
-            : 'Aucun extrait officiel trouvé et recherche YouTube non configurée.',
-        },
-      };
-    }
-    let ytResults: YouTubeSearchResult[] = [];
-    try {
-      ytResults = await this.youtubeSearch(`${candidate.artist} ${candidate.title}`.slice(0, 120));
-    } catch {
-      return {
-        skip: { ...base, reason: 'youtube_failed', detail: 'Recherche YouTube en échec.' },
-      };
-    }
-    const ytMatch = pickYouTubeResult(candidate, ytResults, used.selectedYoutubeIds);
-    if (!ytMatch) {
-      return {
-        skip: {
-          ...base,
-          reason: 'no_audio_source',
-          detail: 'Aucun extrait officiel ni vidéo YouTube fiable trouvé.',
-        },
-      };
-    }
-    const answerLabel = `${candidate.artist} — ${candidate.title}`.slice(0, 120);
+    const answerLabel = `${chosen.artist} — ${chosen.title}`.slice(0, 120);
     const options = buildOptionsWithCanonicalAnswer(candidate, answerLabel);
     if (!options) {
       return {
         skip: {
           ...base,
           reason: 'invalid_llm_round',
-          detail: 'Propositions QCM incohérentes ou dupliquées.',
+          detail: 'Propositions QCM incohérentes ou dupliquées après résolution.',
         },
       };
     }
-    const trackKey = normalizePreviewText(`${candidate.title} ${candidate.artist}`);
+    const trackKey = normalizePreviewText(`${chosen.title} ${chosen.artist}`);
+    used.selectedPreviewIds.add(`${chosen.provider}:${chosen.providerId}`);
     used.selectedTrackKeys.add(trackKey);
-    used.selectedYoutubeIds.add(ytMatch.videoId);
     return {
       round: {
-        youtube: ytMatch.videoId,
-        audioSource: 'youtube',
+        youtube: '',
+        audioSource: 'preview',
+        previewProvider: chosen.provider,
+        previewProviderId: chosen.providerId,
+        previewUrl: chosen.previewUrl,
+        ...(chosen.artworkUrl ? { artworkUrl: chosen.artworkUrl } : {}),
+        previewTitle: chosen.title,
+        previewArtist: chosen.artist,
         startSeconds: 0,
         durationSeconds,
         question: candidate.question,
@@ -615,6 +567,118 @@ export class QuizGenerator {
         answerLabel,
       },
     };
+  }
+
+  // 2) YouTube uniquement si aucun extrait officiel n'a été trouvé.
+  if (!youtubeSearch) {
+    return {
+      skip: {
+        ...base,
+        reason: 'no_audio_source',
+        detail: previewError
+          ? 'Extraits officiels indisponibles et recherche YouTube non configurée.'
+          : 'Aucun extrait officiel trouvé et recherche YouTube non configurée.',
+      },
+    };
+  }
+  let ytResults: YouTubeSearchResult[] = [];
+  try {
+    ytResults = await youtubeSearch(`${candidate.artist} ${candidate.title}`.slice(0, 120));
+  } catch {
+    return {
+      skip: { ...base, reason: 'youtube_failed', detail: 'Recherche YouTube en échec.' },
+    };
+  }
+  const ytMatch = pickYouTubeResult(candidate, ytResults, used.selectedYoutubeIds);
+  if (!ytMatch) {
+    return {
+      skip: {
+        ...base,
+        reason: 'no_audio_source',
+        detail: 'Aucun extrait officiel ni vidéo YouTube fiable trouvé.',
+      },
+    };
+  }
+  const answerLabel = `${candidate.artist} — ${candidate.title}`.slice(0, 120);
+  const options = buildOptionsWithCanonicalAnswer(candidate, answerLabel);
+  if (!options) {
+    return {
+      skip: {
+        ...base,
+        reason: 'invalid_llm_round',
+        detail: 'Propositions QCM incohérentes ou dupliquées.',
+      },
+    };
+  }
+  const trackKey = normalizePreviewText(`${candidate.title} ${candidate.artist}`);
+  used.selectedTrackKeys.add(trackKey);
+  used.selectedYoutubeIds.add(ytMatch.videoId);
+  return {
+    round: {
+      youtube: ytMatch.videoId,
+      audioSource: 'youtube',
+      startSeconds: 0,
+      durationSeconds,
+      question: candidate.question,
+      options,
+      correctIndex: candidate.correctIndex,
+      answerLabel,
+    },
+  };
+}
+
+// ---- Générateur -----------------------------------------------------------
+
+export class QuizGenerator {
+  private readonly previewService: PreviewService;
+  private readonly youtubeSearch: YouTubeSearcher | null;
+  private readonly client: OpenAiCompatibleClient;
+  private readonly configuredMaxLlmCalls: number | undefined;
+
+  constructor(opts: QuizGeneratorOptions) {
+    this.previewService = opts.previewService;
+    this.youtubeSearch = opts.youtubeSearch ?? null;
+    this.client = new OpenAiCompatibleClient({
+      apiKey: opts.apiKey,
+      model: opts.model,
+      baseUrl: opts.baseUrl,
+      fetchFn: opts.fetchFn,
+      timeoutMs: opts.timeoutMs,
+      maxRetries: opts.maxRetries,
+      retryDelayMs: opts.retryDelayMs,
+    });
+    this.configuredMaxLlmCalls =
+      opts.maxLlmCalls === undefined
+        ? undefined
+        : Math.max(1, Math.min(AI_MAX_LLM_CALLS, Math.floor(opts.maxLlmCalls)));
+  }
+
+  /**
+   * Plafond d'appels LLM pour une demande : 2 appels par défaut jusqu'à 15
+   * manches, puis un appel de réserve par lot de 15 candidats (3 max pour 30),
+   * plafonné à AI_MAX_LLM_CALLS. Un réglage explicite reste prioritaire.
+   */
+  private resolveMaxLlmCalls(requestedCount: number): number {
+    if (this.configuredMaxLlmCalls !== undefined) return this.configuredMaxLlmCalls;
+    const proportional = Math.ceil(requestedCount / AI_MAX_CANDIDATES) + 1;
+    return Math.min(
+      AI_MAX_LLM_CALLS,
+      Math.max(AI_DEFAULT_MAX_LLM_CALLS, proportional),
+    );
+  }
+
+  private async callLlm(params: {
+    mode: GenerationMode;
+    theme: string;
+    count: number;
+    candidateCount: number;
+    avoid: string[];
+  }): Promise<ParsedLlmResponse> {
+    const content = await this.client.complete([
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: buildUserPrompt(params) },
+    ]);
+    return parseLlmResponse(content);
   }
 
   /** Génère un brouillon de quiz (manches résolues, jamais sans source audio). */
@@ -699,7 +763,13 @@ export class QuizGenerator {
         triedCandidateKeys.add(candidateKey);
         avoid.push(`${candidate.artist} — ${candidate.title}`.slice(0, 100));
 
-        const resolved = await this.resolveCandidate(candidate, durationSeconds, used);
+        const resolved = await resolveGeneratedCandidate({
+          candidate,
+          durationSeconds,
+          previewService: this.previewService,
+          youtubeSearch: this.youtubeSearch,
+          used,
+        });
         if (resolved.skip) {
           skipped.push(resolved.skip);
           continue;
