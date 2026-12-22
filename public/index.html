@@ -270,6 +270,38 @@
             <p class="hint builder-draft-note" id="builder-draft-note" hidden></p>
             <label for="quiz-title">Titre du quiz</label>
             <input id="quiz-title" placeholder="Ex. Spécial variété française" />
+            <section id="ai-chat" class="ai-chat" aria-labelledby="ai-chat-title">
+              <div class="ai-chat__head">
+                <div class="ai-chat__heading">
+                  <h3 id="ai-chat-title">💬 Assistant IA</h3>
+                  <span class="pill ai-chat__badge" id="ai-chat-badge" hidden>Indisponible</span>
+                </div>
+                <button id="ai-chat-clear" type="button" class="btn btn--ghost btn--sm" hidden>Effacer la conversation</button>
+              </div>
+              <p class="hint ai-chat__hint" id="ai-chat-hint">Demande une modification en français : ajouter, retirer,
+                remplacer ou réordonner des morceaux, changer le titre ou ajuster une question. Chaque morceau ajouté
+                est vérifié côté serveur. Rien n'est enregistré avant ton clic sur « Enregistrer le quiz ».</p>
+              <p id="ai-chat-unavailable" class="ai-chat__notice" role="status" hidden>
+                L'assistant IA n'est pas configuré sur ce serveur (variable OPENAI_API_KEY manquante).
+                Tu peux toujours modifier le quiz manuellement ci-dessous.</p>
+              <div id="ai-chat-log" class="ai-chat__log" role="log" aria-live="polite" aria-relevant="additions text"
+                aria-label="Conversation avec l'assistant IA" aria-busy="false">
+                <p id="ai-chat-empty" class="hint ai-chat__empty">Ex. « Ajoute Bohemian Rhapsody de Queen »,
+                  « Rends la question 1 plus facile », « Supprime la dernière manche ».</p>
+              </div>
+              <p id="ai-chat-status" class="hint ai-chat__status" role="status" aria-live="polite"></p>
+              <div id="ai-chat-error" class="field-error" role="alert"></div>
+              <form id="ai-chat-form" class="ai-chat__form" novalidate>
+                <label for="ai-chat-input">Demande à l'assistant</label>
+                <div class="ai-chat__composer">
+                  <textarea id="ai-chat-input" rows="2" maxlength="1000"
+                    placeholder="Ex. Ajoute un morceau des années 80 et renomme le quiz…"
+                    aria-describedby="ai-chat-hint ai-chat-error ai-chat-counter"></textarea>
+                  <button id="ai-chat-send" type="submit" class="btn btn--success">Envoyer</button>
+                </div>
+                <p class="hint ai-chat__counter" id="ai-chat-counter">0 / 1000</p>
+              </form>
+            </section>
             <div id="builder-rounds"></div>
             <div class="btn-row builder-toolbar" style="margin-top:12px;">
               <button id="add-round" class="btn btn--ghost">➕ Ajouter une manche</button>

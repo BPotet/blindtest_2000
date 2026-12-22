@@ -36,6 +36,9 @@
     manualReveal: false, // révélation manuelle : la manche attend l'hôte en fin de minuteur
     youtubeImport: false, // import de playlist YouTube disponible (clé API côté serveur)
     aiGeneration: false, // génération de quiz par IA disponible (OPENAI_API_KEY côté serveur)
+    aiChatHistory: [], // historique de la conversation d'édition IA en cours (max 20 envoyé)
+    aiChatSending: false, // requête d'édition conversationnelle en cours
+    aiChatTheme: '', // thème de génération transmis comme contexte au chat
     roomCombo: true, // combo de la salle en cours (récapitulatif lobby)
     roomPlayerAudio: false, // son sur les téléphones de la salle en cours
     totalRounds: null, // nombre de manches du quiz en cours (méta fin de partie)
@@ -1407,6 +1410,7 @@
     $('#builder-heading').textContent = 'Nouveau quiz';
     setDraftNote('');
     stopEditorPreview();
+    resetAiChat();
     refreshBuilderSummary();
   }
 
@@ -1422,6 +1426,7 @@
       setDraftNote('');
       $('#builder-rounds').innerHTML = '';
       roundCount = 0;
+      resetAiChat();
       quiz.rounds.forEach((r) => addRoundBlock(BT_quizForm.fromApiRound(r)));
       $('#save-quiz').textContent = '💾 Mettre à jour';
       refreshBuilderSummary();
@@ -1489,6 +1494,24 @@
       const result = $('#ai-result');
       if (result) { result.hidden = true; result.textContent = ''; }
     }
+    // Assistant conversationnel du constructeur : même disponibilité que la
+    // génération (OPENAI_API_KEY). Sans clé, panneau signalé mais aucun fetch.
+    const chat = $('#ai-chat');
+    if (chat) chat.classList.toggle('ai-chat--unavailable', !available);
+    const chatBadge = $('#ai-chat-badge');
+    if (chatBadge) {
+      chatBadge.hidden = available;
+      chatBadge.textContent = available ? '' : 'Indisponible';
+    }
+    const chatUnavailable = $('#ai-chat-unavailable');
+    if (chatUnavailable) chatUnavailable.hidden = available;
+    if (!available) {
+      const chatErr = $('#ai-chat-error');
+      if (chatErr) chatErr.textContent = '';
+      const chatStatus = $('#ai-chat-status');
+      if (chatStatus) chatStatus.textContent = '';
+    }
+    syncAiChatControls();
   }
 
   function setAiOpen(open) {
@@ -1608,6 +1631,7 @@
       fillBuilderFromDraft(body.title, rounds, {
         heading: 'Nouveau quiz généré par IA — à relire',
         note: `🤖 ${summary}`,
+        theme,
       });
       if (resultEl) {
         resultEl.textContent = `✅ ${summary}`;
@@ -1625,6 +1649,251 @@
         btn.disabled = !state.aiGeneration;
         btn.textContent = prevLabel;
       }
+    }
+  }
+
+  // --- Assistant IA conversationnel du constructeur ----------------------
+  // L'assistant renvoie un message + un brouillon complet déjà résolu côté
+  // serveur. On ne mute le constructeur qu'après validation de la réponse et
+  // uniquement si le serveur signale un changement : une erreur ou un no-op ne
+  // corrompt jamais la playlist ni l'état d'édition en cours.
+  function updateAiChatCounter() {
+    const input = $('#ai-chat-input');
+    const counter = $('#ai-chat-counter');
+    if (input && counter) counter.textContent = `${input.value.length} / 1000`;
+  }
+
+  function syncAiChatClear() {
+    const clear = $('#ai-chat-clear');
+    if (!clear) return;
+    clear.hidden = state.aiChatHistory.length === 0;
+    clear.disabled = !state.aiGeneration || state.aiChatSending;
+  }
+
+  function syncAiChatControls() {
+    const available = !!state.aiGeneration;
+    const sending = !!state.aiChatSending;
+    const input = $('#ai-chat-input');
+    const send = $('#ai-chat-send');
+    if (input) input.disabled = !available || sending;
+    if (send) {
+      send.disabled = !available || sending;
+      send.textContent = sending ? '⏳ Envoi…' : 'Envoyer';
+      send.setAttribute('aria-busy', sending ? 'true' : 'false');
+    }
+    const form = $('#ai-chat-form');
+    if (form) form.setAttribute('aria-busy', sending ? 'true' : 'false');
+    const log = $('#ai-chat-log');
+    if (log) log.setAttribute('aria-busy', sending ? 'true' : 'false');
+    syncAiChatClear();
+  }
+
+  function setAiChatBusy(busy) {
+    state.aiChatSending = !!busy;
+    syncAiChatControls();
+  }
+
+  function syncAiChatEmpty() {
+    const log = $('#ai-chat-log');
+    const empty = $('#ai-chat-empty');
+    if (!log || !empty) return;
+    empty.hidden = !!$('.ai-chat__msg', log);
+  }
+
+  function resetAiChat() {
+    state.aiChatHistory = [];
+    state.aiChatSending = false;
+    state.aiChatTheme = '';
+    const log = $('#ai-chat-log');
+    if (log) $$('.ai-chat__msg', log).forEach((el) => el.remove());
+    syncAiChatEmpty();
+    const err = $('#ai-chat-error');
+    if (err) err.textContent = '';
+    const status = $('#ai-chat-status');
+    if (status) status.textContent = '';
+    const input = $('#ai-chat-input');
+    if (input) input.value = '';
+    updateAiChatCounter();
+    syncAiChatControls();
+  }
+
+  function clearAiChatConversation() {
+    state.aiChatHistory = [];
+    const log = $('#ai-chat-log');
+    if (log) $$('.ai-chat__msg', log).forEach((el) => el.remove());
+    syncAiChatEmpty();
+    const err = $('#ai-chat-error');
+    if (err) err.textContent = '';
+    const status = $('#ai-chat-status');
+    if (status) status.textContent = '';
+    syncAiChatClear();
+    const input = $('#ai-chat-input');
+    if (input && !input.disabled) input.focus();
+  }
+
+  function appendAiChatBubble(role, text) {
+    const log = $('#ai-chat-log');
+    if (!log) return null;
+    const msg = document.createElement('div');
+    msg.className = `ai-chat__msg ai-chat__msg--${role}`;
+    const bubble = document.createElement('div');
+    bubble.className = `ai-chat__bubble ai-chat__bubble--${role}`;
+    const head = document.createElement('div');
+    head.className = 'ai-chat__bubble-head';
+    const who = document.createElement('span');
+    who.className = 'ai-chat__who';
+    who.textContent = role === 'user' ? 'Vous' : 'Assistant IA';
+    const now = new Date();
+    const time = document.createElement('time');
+    time.className = 'ai-chat__time';
+    time.dateTime = now.toISOString();
+    time.textContent = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    head.appendChild(who);
+    head.appendChild(time);
+    const body = document.createElement('p');
+    body.className = 'ai-chat__text';
+    body.textContent = text;
+    bubble.appendChild(head);
+    bubble.appendChild(body);
+    msg.appendChild(bubble);
+    log.appendChild(msg);
+    syncAiChatEmpty();
+    log.scrollTop = log.scrollHeight;
+    return msg;
+  }
+
+  function collectChatDraftRound(block) {
+    const round = collectRound(block);
+    if (block.dataset.previewTitle) round.previewTitle = block.dataset.previewTitle;
+    if (block.dataset.previewArtist) round.previewArtist = block.dataset.previewArtist;
+    return round;
+  }
+
+  function collectChatDraft() {
+    const draft = {
+      title: ($('#quiz-title')?.value || '').trim(),
+      rounds: $$('.builder-round').map(collectChatDraftRound),
+    };
+    if (state.aiChatTheme) draft.theme = state.aiChatTheme;
+    return draft;
+  }
+
+  function isValidChatResult(body) {
+    return !!body && typeof body === 'object' &&
+      typeof body.title === 'string' &&
+      typeof body.reply === 'string' &&
+      Array.isArray(body.rounds) &&
+      body.rounds.every((r) => r && typeof r === 'object');
+  }
+
+  // Applique le brouillon renvoyé par l'assistant sans toucher à l'état
+  // d'édition (state.editingQuizId), au titre du constructeur, à la note de
+  // brouillon ni au libellé du bouton d'enregistrement (sauvegarde manuelle).
+  function applyChatDraftToBuilder(body) {
+    if (body.changed === false) return;
+    const titleInput = $('#quiz-title');
+    if (titleInput) titleInput.value = body.title;
+    if (typeof body.theme === 'string' && body.theme) state.aiChatTheme = body.theme;
+    stopEditorPreview();
+    $('#builder-rounds').innerHTML = '';
+    roundCount = 0;
+    (body.rounds || []).forEach((r) => addRoundBlock({
+      youtube: r.youtube ?? r.youtubeId ?? '',
+      imageUrl: r.imageUrl ?? r.image ?? '',
+      audioSource: r.audioSource ?? '',
+      previewProvider: r.previewProvider ?? '',
+      previewProviderId: r.previewProviderId ?? '',
+      previewUrl: r.previewUrl ?? '',
+      artworkUrl: r.artworkUrl ?? '',
+      previewTitle: r.previewTitle ?? '',
+      previewArtist: r.previewArtist ?? '',
+      startSeconds: r.startSeconds,
+      durationSeconds: r.durationSeconds,
+      question: r.question,
+      options: r.options,
+      correctIndex: r.correctIndex,
+      answerLabel: r.answerLabel,
+    }));
+    refreshBuilderSummary();
+  }
+
+  async function doAiChat(event) {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    const errEl = $('#ai-chat-error');
+    const statusEl = $('#ai-chat-status');
+    const input = $('#ai-chat-input');
+    if (errEl) errEl.textContent = '';
+    if (!state.aiGeneration) {
+      if (errEl) errEl.textContent = "L'assistant IA n'est pas configuré sur ce serveur.";
+      return;
+    }
+    if (state.aiChatSending) return;
+    const message = (input?.value || '').trim();
+    if (!message) {
+      if (errEl) errEl.textContent = 'Saisis une demande pour l’assistant.';
+      if (input) input.focus();
+      return;
+    }
+    if (message.length > 1000) {
+      if (errEl) errEl.textContent = 'La demande doit faire au plus 1000 caractères.';
+      if (input) input.focus();
+      return;
+    }
+    const history = state.aiChatHistory.slice(-20).map((m) => ({ role: m.role, content: m.content }));
+    const draft = collectChatDraft();
+    const userBubble = appendAiChatBubble('user', message);
+    if (input) input.value = '';
+    updateAiChatCounter();
+    setAiChatBusy(true);
+    if (statusEl) statusEl.textContent = "L'assistant réfléchit et vérifie les morceaux…";
+
+    const rollbackInput = () => {
+      if (userBubble) userBubble.remove();
+      if (input) {
+        input.value = message;
+        updateAiChatCounter();
+      }
+      syncAiChatEmpty();
+    };
+
+    try {
+      const res = await fetch('/api/quizzes/ai-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, history, draft }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        rollbackInput();
+        if (statusEl) statusEl.textContent = '';
+        if (errEl) errEl.textContent = body.message || "L'assistant IA n'a pas pu répondre.";
+        return;
+      }
+      if (!isValidChatResult(body)) {
+        rollbackInput();
+        if (statusEl) statusEl.textContent = '';
+        if (errEl) errEl.textContent = "Réponse inattendue de l'assistant IA : le quiz n'a pas été modifié.";
+        return;
+      }
+      state.aiChatHistory.push(
+        { role: 'user', content: message },
+        { role: 'assistant', content: body.reply },
+      );
+      appendAiChatBubble('assistant', body.reply);
+      if (body.changed) {
+        applyChatDraftToBuilder(body);
+        if (statusEl) statusEl.textContent = '✅ Brouillon mis à jour — pense à enregistrer le quiz.';
+      } else {
+        if (statusEl) statusEl.textContent = 'Aucune modification appliquée au brouillon.';
+      }
+    } catch (_) {
+      rollbackInput();
+      if (statusEl) statusEl.textContent = '';
+      if (errEl) errEl.textContent = 'Erreur réseau : le quiz n’a pas été modifié.';
+    } finally {
+      setAiChatBusy(false);
+      syncAiChatClear();
+      if (input && !input.disabled) input.focus();
     }
   }
 
@@ -1687,6 +1956,8 @@
     setDraftNote(options.note || '');
     $('#builder-rounds').innerHTML = '';
     roundCount = 0;
+    resetAiChat();
+    state.aiChatTheme = typeof options.theme === 'string' ? options.theme : '';
     (rounds || []).forEach((r) => addRoundBlock({
       youtube: r.youtube ?? r.youtubeId ?? '',
       imageUrl: r.imageUrl ?? r.image ?? '',
@@ -2724,6 +2995,24 @@
   $('#import-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') doImport(true); });
   $('#import-url').addEventListener('input', () => { $('#import-error').textContent = ''; });
   $('#add-round').onclick = () => addRoundBlock();
+  const aiChatForm = $('#ai-chat-form');
+  if (aiChatForm) aiChatForm.addEventListener('submit', doAiChat);
+  const aiChatClearBtn = $('#ai-chat-clear');
+  if (aiChatClearBtn) aiChatClearBtn.addEventListener('click', clearAiChatConversation);
+  const aiChatInput = $('#ai-chat-input');
+  if (aiChatInput) {
+    aiChatInput.addEventListener('input', () => {
+      const err = $('#ai-chat-error');
+      if (err) err.textContent = '';
+      updateAiChatCounter();
+    });
+    aiChatInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        if (aiChatForm) aiChatForm.requestSubmit ? aiChatForm.requestSubmit() : doAiChat(e);
+      }
+    });
+  }
   $('#builder-rounds').addEventListener('click', onBuilderRoundsClick);
   $('#builder-rounds').addEventListener('keydown', onBuilderRoundsKeydown);
   $('#builder-rounds').addEventListener('input', onBuilderRoundsInput);

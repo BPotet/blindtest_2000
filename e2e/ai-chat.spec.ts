@@ -1,0 +1,417 @@
+import { test, expect, request as playwrightRequest, type BrowserContext, type Page } from '@playwright/test';
+
+// Parcours « assistant IA conversationnel » dans le constructeur : envoi d'une
+// demande (état de chargement), réponse structurée qui met à jour le brouillon,
+// second tour avec historique conservé, sauvegarde manuelle, état indisponible
+// sans clé et erreurs serveur/réseau/no-op sans corruption de la playlist.
+
+let hostCookies: Awaited<ReturnType<BrowserContext['cookies']>> = [];
+test.beforeAll(async () => {
+  const port = process.env.E2E_PORT || '3210';
+  const ctx = await playwrightRequest.newContext({ baseURL: `http://localhost:${port}` });
+  const res = await ctx.post('/api/login', { data: { username: 'admin', password: 'admin' } });
+  expect(res.ok()).toBeTruthy();
+  hostCookies = (await ctx.storageState()).cookies;
+  await ctx.dispose();
+});
+
+async function routeMe(page: Page, aiGeneration: boolean): Promise<void> {
+  await page.route('**/api/me', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', youtubeImport: false, aiGeneration }),
+    }),
+  );
+}
+
+async function loginHost(page: Page, aiGeneration: boolean): Promise<void> {
+  await page.route(/youtube\.com|googlevideo\.com|ytimg\.com/, (r) => r.abort());
+  await routeMe(page, aiGeneration);
+  await page.context().addCookies(hostCookies);
+  await page.goto('/');
+  await expect(page.locator('#screen-home')).toHaveClass(/screen--active/);
+}
+
+async function openBuilderWithRound(page: Page, title: string): Promise<void> {
+  await page.click('#toggle-builder');
+  await expect(page.locator('#builder')).toBeVisible();
+  await expect(page.locator('#ai-chat')).toBeVisible();
+  await expect(page.locator('#ai-chat-input')).toBeEnabled();
+  await page.fill('#quiz-title', title);
+  const block = page.locator('.builder-round').first();
+  const values = ['Alpha', 'Beta', 'Gamma', 'Delta'];
+  for (let i = 0; i < values.length; i += 1) {
+    await block.locator('.r-opt').nth(i).fill(values[i]);
+  }
+}
+
+const baseRound = {
+  youtube: '',
+  image: '',
+  startSeconds: 0,
+  durationSeconds: 20,
+  question: 'Quel est ce morceau ?',
+  options: ['Alpha', 'Beta', 'Gamma', 'Delta'],
+  correctIndex: 0,
+  answerLabel: '',
+};
+
+const addedRound = {
+  youtube: '',
+  audioSource: 'preview',
+  previewProvider: 'itunes',
+  previewProviderId: '111',
+  previewUrl: 'https://preview.test/tone.wav',
+  previewTitle: 'Bohemian Rhapsody',
+  previewArtist: 'Queen',
+  startSeconds: 0,
+  durationSeconds: 20,
+  question: 'Quel est ce morceau ?',
+  options: ['Queen — Bohemian Rhapsody', 'ABBA', 'Toto', 'Europe'],
+  correctIndex: 0,
+  answerLabel: 'Queen — Bohemian Rhapsody',
+};
+
+test('dialogue avec l assistant, met à jour le brouillon, garde le second tour et enregistre manuellement', async ({ page }) => {
+  let releaseFirst: (() => void) | null = null;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const chatCalls: any[] = [];
+  const firstMessage = 'Ajoute Bohemian Rhapsody et renomme le quiz';
+  const firstReply = 'J’ai ajouté Bohemian Rhapsody et renommé le quiz.';
+  const secondMessage = 'Rends la première question plus simple';
+  const secondReply = 'J’ai simplifié la première question.';
+  let savePosts = 0;
+  page.on('request', (req) => {
+    const url = new URL(req.url());
+    if (url.pathname === '/api/quizzes' && req.method() === 'POST') savePosts += 1;
+  });
+
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    chatCalls.push(route.request().postDataJSON());
+    const callNumber = chatCalls.length;
+    if (callNumber === 1) await firstGate;
+    const isSecond = callNumber >= 2;
+    const rounds = isSecond
+      ? [{ ...baseRound, question: 'Quelle proposition est correcte ?' }, addedRound]
+      : [baseRound, addedRound];
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        reply: isSecond ? secondReply : firstReply,
+        title: 'Quiz après chat',
+        theme: '',
+        rounds,
+        count: rounds.length,
+        changed: true,
+        sources: { preview: 1, youtube: 0 },
+        applied: {
+          added: isSecond ? 0 : 1,
+          removed: 0,
+          replaced: 0,
+          updated: isSecond ? 1 : 0,
+          moved: 0,
+          titleChanged: !isSecond,
+          operations: isSecond ? 1 : 2,
+        },
+        skipped: [],
+      }),
+    });
+  });
+
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Quiz avant chat');
+
+  // Accessibilité de base du panneau conversationnel.
+  await expect(page.locator('#ai-chat-title')).toHaveText(/Assistant IA/);
+  await expect(page.locator('label[for="ai-chat-input"]')).toBeVisible();
+  await expect(page.locator('#ai-chat-log')).toHaveAttribute('role', 'log');
+  await expect(page.locator('#ai-chat-error')).toHaveAttribute('role', 'alert');
+  await expect(page.locator('#ai-chat-empty')).toBeVisible();
+  await expect(page.locator('#ai-chat-clear')).toBeHidden();
+
+  // Validation cliente : message vide => alerte, aucun appel réseau.
+  await page.click('#ai-chat-send');
+  await expect(page.locator('#ai-chat-error')).toContainText('Saisis une demande');
+  expect(chatCalls).toHaveLength(0);
+  await expect(page.locator('.builder-round')).toHaveCount(1);
+  await expect(page.locator('#quiz-title')).toHaveValue('Quiz avant chat');
+
+  // Premier tour : état de chargement puis réponse.
+  await page.fill('#ai-chat-input', firstMessage);
+  await expect(page.locator('#ai-chat-counter')).toHaveText(`${firstMessage.length} / 1000`);
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--user')).toHaveCount(1);
+  await expect(page.locator('.ai-chat__bubble--user')).toContainText(firstMessage);
+  await expect(page.locator('#ai-chat-send')).toBeDisabled();
+  await expect(page.locator('#ai-chat-send')).toContainText('Envoi…');
+  await expect(page.locator('#ai-chat-input')).toBeDisabled();
+  await expect(page.locator('#ai-chat-status')).toContainText('réfléchit');
+  await expect(page.locator('#ai-chat-log')).toHaveAttribute('aria-busy', 'true');
+  await expect.poll(() => chatCalls.length).toBe(1);
+  expect(chatCalls[0]).toMatchObject({
+    message: firstMessage,
+    history: [],
+    draft: { title: 'Quiz avant chat', rounds: [{ options: ['Alpha', 'Beta', 'Gamma', 'Delta'] }] },
+  });
+  expect(chatCalls[0].draft.rounds).toHaveLength(1);
+
+  releaseFirst!();
+  await expect(page.locator('.ai-chat__bubble--assistant')).toHaveCount(1);
+  await expect(page.locator('.ai-chat__bubble--assistant')).toContainText(firstReply);
+  await expect(page.locator('#ai-chat-send')).toBeEnabled();
+  await expect(page.locator('#ai-chat-send')).toHaveText('Envoyer');
+  await expect(page.locator('#ai-chat-input')).toBeEnabled();
+  await expect(page.locator('#ai-chat-input')).toHaveValue('');
+  await expect(page.locator('#ai-chat-log')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.locator('#ai-chat-status')).toContainText('Brouillon mis à jour');
+  await expect(page.locator('#ai-chat-error')).toHaveText('');
+  await expect(page.locator('#ai-chat-clear')).toBeVisible();
+
+  // Le brouillon est mis à jour sans changer l'état d'édition ni la sauvegarde manuelle.
+  await expect(page.locator('#quiz-title')).toHaveValue('Quiz après chat');
+  await expect(page.locator('.builder-round')).toHaveCount(2);
+  const firstBlock = page.locator('.builder-round').nth(0);
+  const firstOptions = await firstBlock.locator('.r-opt').evaluateAll((els) =>
+    els.map((el) => (el as HTMLInputElement).value),
+  );
+  expect(firstOptions).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta']);
+  await expect(firstBlock.locator('.r-q')).toHaveValue('Quel est ce morceau ?');
+  await expect(firstBlock.locator('.r-answer')).toHaveValue('');
+  const addedBlock = page.locator('.builder-round').nth(1);
+  await expect(addedBlock.locator('.builder-round__meta')).toContainText('Extrait iTunes');
+  await expect(addedBlock.locator('.r-preview-provider')).toHaveValue('itunes');
+  await expect(addedBlock.locator('.r-preview-provider-id')).toHaveValue('111');
+  await expect(addedBlock.locator('.r-preview-url')).toHaveValue('https://preview.test/tone.wav');
+  await expect(addedBlock.locator('.r-preview-selected')).toBeVisible();
+  await expect(addedBlock.locator('.r-preview-selected')).toContainText('Bohemian Rhapsody');
+  await expect(addedBlock.locator('.r-preview-selected')).toContainText('Queen · iTunes');
+  await expect(addedBlock.locator('.r-answer')).toHaveValue('Queen — Bohemian Rhapsody');
+  await expect(page.locator('#builder-heading')).toHaveText('Nouveau quiz');
+  await expect(page.locator('#save-quiz')).toHaveText('💾 Enregistrer le quiz');
+  expect(savePosts).toBe(0);
+
+  // Second tour : l'historique et le brouillon courant sont renvoyés, les
+  // métadonnées preview du morceau ajouté sont conservées dans le draft.
+  await page.fill('#ai-chat-input', secondMessage);
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toHaveCount(2);
+  await expect(page.locator('.ai-chat__bubble--assistant').last()).toContainText(secondReply);
+  await expect(page.locator('.ai-chat__bubble--user')).toHaveCount(2);
+  await expect.poll(() => chatCalls.length).toBe(2);
+  expect(chatCalls[1].message).toBe(secondMessage);
+  expect(chatCalls[1].history).toEqual([
+    { role: 'user', content: firstMessage },
+    { role: 'assistant', content: firstReply },
+  ]);
+  expect(chatCalls[1].draft.title).toBe('Quiz après chat');
+  expect(chatCalls[1].draft.rounds).toHaveLength(2);
+  expect(chatCalls[1].draft.rounds[1]).toMatchObject({
+    previewProvider: 'itunes',
+    previewProviderId: '111',
+    previewUrl: 'https://preview.test/tone.wav',
+    previewTitle: 'Bohemian Rhapsody',
+    previewArtist: 'Queen',
+  });
+  await expect(page.locator('.builder-round').nth(0).locator('.r-q'))
+    .toHaveValue('Quelle proposition est correcte ?');
+  await expect(page.locator('.builder-round').nth(1).locator('.r-preview-provider'))
+    .toHaveValue('itunes');
+
+  // Sauvegarde manuelle : une seule requête POST au clic, avec les deux tours appliqués.
+  const savedPromise = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === '/api/quizzes' && r.request().method() === 'POST',
+  );
+  await page.click('#save-quiz');
+  const savedRes = await savedPromise;
+  expect(savedRes.status()).toBe(201);
+  const savedPayload = savedRes.request().postDataJSON();
+  expect(savedPayload.title).toBe('Quiz après chat');
+  expect(savedPayload.rounds).toHaveLength(2);
+  expect(savedPayload.rounds[0]).toMatchObject({
+    question: 'Quelle proposition est correcte ?',
+    options: ['Alpha', 'Beta', 'Gamma', 'Delta'],
+  });
+  expect(savedPayload.rounds[1]).toMatchObject({
+    audioSource: 'preview',
+    previewProvider: 'itunes',
+    previewProviderId: '111',
+    answerLabel: 'Queen — Bohemian Rhapsody',
+  });
+  expect(savePosts).toBe(1);
+  await expect(page.locator('#toast')).toHaveClass(/toast--success/);
+  await expect(page.locator('#builder')).toBeHidden();
+});
+
+test('affiche un état indisponible propre sans clé, sans aucun appel au serveur', async ({ page }) => {
+  let chatRequests = 0;
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    chatRequests += 1;
+    await route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+  });
+  await loginHost(page, false);
+  await page.click('#toggle-builder');
+  await expect(page.locator('#ai-chat')).toBeVisible();
+  await expect(page.locator('#ai-chat')).toHaveClass(/ai-chat--unavailable/);
+  await expect(page.locator('#ai-chat-badge')).toBeVisible();
+  await expect(page.locator('#ai-chat-badge')).toHaveText('Indisponible');
+  await expect(page.locator('#ai-chat-unavailable')).toBeVisible();
+  await expect(page.locator('#ai-chat-unavailable')).toContainText('OPENAI_API_KEY');
+  await expect(page.locator('#ai-chat-input')).toBeDisabled();
+  await expect(page.locator('#ai-chat-send')).toBeDisabled();
+  await page.locator('#ai-chat-input').evaluate((el) => {
+    const form = document.querySelector('#ai-chat-form');
+    form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  await page.waitForTimeout(100);
+  expect(chatRequests).toBe(0);
+  await expect(page.locator('.ai-chat__bubble')).toHaveCount(0);
+});
+
+test('une erreur serveur, réseau ou un no-op ne corrompt jamais le brouillon et restaure la demande', async ({ page }) => {
+  const chatCalls: any[] = [];
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    chatCalls.push(route.request().postDataJSON());
+    const callNumber = chatCalls.length;
+    if (callNumber === 1) {
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'ai_chat_failed', message: "Le service d'IA est indisponible pour le moment." }),
+      });
+      return;
+    }
+    if (callNumber === 2) {
+      await route.abort('failed');
+      return;
+    }
+    if (callNumber === 3) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          reply: 'Rien à modifier.',
+          title: 'Quiz stable',
+          theme: '',
+          rounds: [baseRound],
+          count: 1,
+          changed: false,
+          sources: { preview: 0, youtube: 0 },
+          applied: { added: 0, removed: 0, replaced: 0, updated: 0, moved: 0, titleChanged: false, operations: 0 },
+          skipped: [],
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ reply: 'ok' }),
+    });
+  });
+
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Quiz stable');
+  const block = page.locator('.builder-round').first();
+
+  // Erreur serveur : alerte, bulle optimiste retirée, demande restaurée, brouillon intact.
+  await page.fill('#ai-chat-input', 'Ajoute un morceau');
+  await page.click('#ai-chat-send');
+  await expect(page.locator('#ai-chat-error')).toBeVisible();
+  await expect(page.locator('#ai-chat-error')).toContainText("Le service d'IA est indisponible");
+  await expect(page.locator('#ai-chat-input')).toHaveValue('Ajoute un morceau');
+  await expect(page.locator('#ai-chat-send')).toBeEnabled();
+  await expect(page.locator('#ai-chat-status')).toHaveText('');
+  await expect(page.locator('#ai-chat-log')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.locator('.ai-chat__bubble')).toHaveCount(0);
+  await expect(page.locator('#ai-chat-empty')).toBeVisible();
+  await expect(page.locator('#quiz-title')).toHaveValue('Quiz stable');
+  await expect(page.locator('.builder-round')).toHaveCount(1);
+  await expect(block.locator('.r-q')).toHaveValue('Quel est ce morceau ?');
+  await expect(page.locator('#ai-chat-clear')).toBeHidden();
+
+  // Erreur réseau : même garantie.
+  await page.fill('#ai-chat-input', 'Encore une demande');
+  await page.click('#ai-chat-send');
+  await expect(page.locator('#ai-chat-error')).toContainText('Erreur réseau');
+  await expect(page.locator('#ai-chat-input')).toHaveValue('Encore une demande');
+  await expect(page.locator('.ai-chat__bubble')).toHaveCount(0);
+  await expect(page.locator('.builder-round')).toHaveCount(1);
+
+  // No-op : la réponse est affichée et ajoutée à la conversation, sans toucher au brouillon.
+  await page.fill('#ai-chat-input', 'Ne change rien');
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--user')).toContainText('Ne change rien');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toContainText('Rien à modifier.');
+  await expect(page.locator('#ai-chat-status')).toContainText('Aucune modification');
+  await expect(page.locator('#ai-chat-input')).toHaveValue('');
+  await expect(page.locator('#ai-chat-clear')).toBeVisible();
+  await expect(page.locator('#quiz-title')).toHaveValue('Quiz stable');
+  await expect(page.locator('.builder-round')).toHaveCount(1);
+  const options = await page.locator('.builder-round .r-opt').evaluateAll((els) =>
+    els.map((el) => (el as HTMLInputElement).value),
+  );
+  expect(options).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta']);
+
+  // Réponse 200 mal formée : erreur explicite, brouillon toujours intact.
+  await page.fill('#ai-chat-input', 'Réponse cassée');
+  await page.click('#ai-chat-send');
+  await expect(page.locator('#ai-chat-error')).toContainText('Réponse inattendue');
+  await expect(page.locator('#ai-chat-input')).toHaveValue('Réponse cassée');
+  await expect(page.locator('.ai-chat__bubble--user')).toHaveCount(1);
+  await expect(page.locator('.ai-chat__bubble--assistant')).toHaveCount(1);
+  await expect(page.locator('.builder-round')).toHaveCount(1);
+});
+
+test('le chat reste lisible sans débordement horizontal à 1280×720 et 375×812, mouvement réduit respecté', async ({ page }) => {
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        reply: 'Réponse assez longue pour vérifier le retour à la ligne automatique dans la bulle de conversation sans provoquer de débordement horizontal.',
+        title: 'Quiz responsive',
+        theme: '',
+        rounds: [baseRound],
+        count: 1,
+        changed: false,
+        sources: { preview: 0, youtube: 0 },
+        applied: { added: 0, removed: 0, replaced: 0, updated: 0, moved: 0, titleChanged: false, operations: 0 },
+        skipped: [],
+      }),
+    });
+  });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Quiz responsive');
+  await expect(page.locator('#host-sidebar')).toBeVisible();
+  await page.fill('#ai-chat-input', 'Donne une réponse !');
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toBeVisible();
+  expect(await page.locator('.ai-chat__bubble--assistant').evaluate((el) => getComputedStyle(el).animationName))
+    .toBe('none');
+
+  for (const viewport of [{ width: 1280, height: 720 }, { width: 375, height: 812 }]) {
+    await page.setViewportSize(viewport);
+    await expect(page.locator('#ai-chat-log')).toBeVisible();
+    const metrics = await page.evaluate(() => {
+      const chat = document.querySelector('#ai-chat') as HTMLElement;
+      const bubble = document.querySelector('.ai-chat__bubble--assistant') as HTMLElement;
+      const chatRect = chat.getBoundingClientRect();
+      const bubbleRect = bubble.getBoundingClientRect();
+      return {
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        chatLeft: chatRect.left,
+        chatRight: chatRect.right,
+        bubbleRight: bubbleRect.right,
+        innerWidth: window.innerWidth,
+      };
+    });
+    expect(metrics.overflow).toBeLessThanOrEqual(0);
+    expect(metrics.chatLeft).toBeGreaterThanOrEqual(0);
+    expect(metrics.chatRight).toBeLessThanOrEqual(metrics.innerWidth);
+    expect(metrics.bubbleRight).toBeLessThanOrEqual(metrics.chatRight + 1);
+  }
+});
