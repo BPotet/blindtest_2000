@@ -5,6 +5,11 @@ import { test, expect, request as playwrightRequest, type BrowserContext, type P
 // second tour avec historique conservé, sauvegarde manuelle, état indisponible
 // sans clé et erreurs serveur/réseau/no-op sans corruption de la playlist.
 
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+);
+
 let hostCookies: Awaited<ReturnType<BrowserContext['cookies']>> = [];
 test.beforeAll(async () => {
   const port = process.env.E2E_PORT || '3210';
@@ -530,4 +535,134 @@ test('le chat reste lisible sans débordement horizontal à 1280×720 et 375×81
     expect(metrics.chatRight).toBeLessThanOrEqual(metrics.innerWidth);
     expect(metrics.bubbleRight).toBeLessThanOrEqual(metrics.chatRight + 1);
   }
+});
+
+test('applique une manche image du chat au brouillon sans sauvegarde automatique et préserve le no-op/erreur', async ({ page }) => {
+  await page.route('https://preview.test/**', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
+  });
+
+  const imageRound = {
+    youtube: '',
+    image: 'https://preview.test/eiffel.png',
+    startSeconds: 0,
+    durationSeconds: 20,
+    question: 'Quel monument est représenté ?',
+    options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+    correctIndex: 0,
+    answerLabel: 'Paris — Tour Eiffel',
+  };
+  const chatCalls: any[] = [];
+  let savePosts = 0;
+  page.on('request', (req) => {
+    const url = new URL(req.url());
+    if (url.pathname === '/api/quizzes' && req.method() === 'POST') savePosts += 1;
+  });
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    chatCalls.push(route.request().postDataJSON());
+    const callNumber = chatCalls.length;
+    if (callNumber === 1) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          reply: "J'ai ajouté la Tour Eiffel en indice visuel.",
+          title: 'Monuments de Paris',
+          theme: '',
+          rounds: [imageRound],
+          count: 1,
+          changed: true,
+          sources: { preview: 0, youtube: 0, image: 1 },
+          applied: {
+            added: 1, removed: 0, replaced: 0, updated: 0, moved: 0, titleChanged: true, operations: 1,
+          },
+          skipped: [],
+        }),
+      });
+      return;
+    }
+    if (callNumber === 2) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          reply: 'Image non appliquée.',
+          title: 'Monuments de Paris',
+          theme: '',
+          rounds: [imageRound],
+          count: 1,
+          changed: false,
+          sources: { preview: 0, youtube: 0, image: 1 },
+          applied: {
+            added: 0, removed: 0, replaced: 0, updated: 0, moved: 0, titleChanged: false, operations: 1,
+          },
+          skipped: [
+            { title: 'Louvre', reason: 'image_unavailable', detail: 'Image refusée.' },
+          ],
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 502,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'ai_chat_failed', message: "Le service d'IA est indisponible pour le moment." }),
+    });
+  });
+
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Quiz avant image');
+  const block = page.locator('.builder-round').first();
+  await expect(block.locator('.r-img')).toHaveValue('');
+  await expect(block.locator('.r-img-preview')).toBeHidden();
+
+  await page.fill('#ai-chat-input', 'Ajoute la Tour Eiffel en indice visuel');
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toContainText("J'ai ajouté la Tour Eiffel");
+  await expect(page.locator('#quiz-title')).toHaveValue('Monuments de Paris');
+  await expect(page.locator('.builder-round')).toHaveCount(1);
+  await expect(block.locator('.r-img')).toHaveValue('https://preview.test/eiffel.png');
+  await expect(block.locator('.r-img-preview')).toBeVisible();
+  await expect(block.locator('.r-img-preview img')).toHaveAttribute('src', 'https://preview.test/eiffel.png');
+  await expect.poll(async () => block.locator('.r-img-preview img').evaluate((img: HTMLImageElement) => (
+    img.complete && img.naturalWidth > 0
+  ))).toBeTruthy();
+  await expect(block.locator('.r-yt')).toHaveValue('');
+  await expect(block.locator('.r-audio-source')).toHaveValue('');
+  await expect(block.locator('.r-preview-selected')).toBeHidden();
+  const options = await block.locator('.r-opt').evaluateAll((els) =>
+    els.map((el) => (el as HTMLInputElement).value),
+  );
+  expect(options).toEqual(['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur']);
+  await expect(block.locator('.r-q')).toHaveValue('Quel monument est représenté ?');
+  await expect(block.locator('.r-answer')).toHaveValue('Paris — Tour Eiffel');
+  await expect(page.locator('#ai-chat-status')).toContainText('Brouillon mis à jour');
+  expect(savePosts).toBe(0);
+  expect(chatCalls[0].draft.rounds[0].image).toBe('');
+
+  // No-op : la réponse honnête est affichée et l'image reste dans le brouillon.
+  await page.fill('#ai-chat-input', "Change l'image par le Louvre");
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant').last()).toContainText('Image non appliquée.');
+  await expect(page.locator('.ai-chat__bubble--assistant').last())
+    .toContainText("Aucune modification effective n'a été appliquée au brouillon.");
+  await expect(page.locator('#ai-chat-status')).toHaveText('Aucune modification appliquée au brouillon.');
+  expect(chatCalls[1].draft.rounds[0].image).toBe('https://preview.test/eiffel.png');
+  await expect(block.locator('.r-img')).toHaveValue('https://preview.test/eiffel.png');
+  await expect(block.locator('.r-img-preview')).toBeVisible();
+  await expect(page.locator('#quiz-title')).toHaveValue('Monuments de Paris');
+  expect(savePosts).toBe(0);
+
+  // Erreur serveur : demande restaurée, brouillon image intact.
+  await page.fill('#ai-chat-input', 'Remplace par une autre image');
+  await page.click('#ai-chat-send');
+  await expect(page.locator('#ai-chat-error')).toContainText("Le service d'IA est indisponible");
+  await expect(page.locator('#ai-chat-input')).toHaveValue('Remplace par une autre image');
+  await expect(block.locator('.r-img')).toHaveValue('https://preview.test/eiffel.png');
+  await expect(block.locator('.r-img-preview')).toBeVisible();
+  const optionsAfter = await block.locator('.r-opt').evaluateAll((els) =>
+    els.map((el) => (el as HTMLInputElement).value),
+  );
+  expect(optionsAfter).toEqual(['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur']);
+  expect(savePosts).toBe(0);
 });

@@ -191,6 +191,7 @@ test('génère un brouillon IA éditable (preview + YouTube), l écoute et l enr
     theme: 'Take On Me — a-ha',
     mode: 'song',
     count: 5,
+    mediaMode: 'audio',
     durationSeconds: 15,
   });
 
@@ -414,6 +415,8 @@ test('le sélecteur 100 manches tient sans débordement horizontal à 1280×720 
       const select = document.querySelector('#ai-count') as HTMLElement;
       const panelRect = panel.getBoundingClientRect();
       const selectRect = select.getBoundingClientRect();
+      const mediaSelect = document.querySelector('#ai-media-mode') as HTMLElement;
+      const mediaRect = mediaSelect.getBoundingClientRect();
       return {
         scrollWidth: document.documentElement.scrollWidth,
         innerWidth: window.innerWidth,
@@ -421,6 +424,8 @@ test('le sélecteur 100 manches tient sans débordement horizontal à 1280×720 
         panelRight: panelRect.right,
         selectLeft: selectRect.left,
         selectRight: selectRect.right,
+        mediaLeft: mediaRect.left,
+        mediaRight: mediaRect.right,
       };
     });
     expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.innerWidth);
@@ -428,5 +433,132 @@ test('le sélecteur 100 manches tient sans débordement horizontal à 1280×720 
     expect(metrics.panelRight).toBeLessThanOrEqual(metrics.innerWidth + 1);
     expect(metrics.selectLeft).toBeGreaterThanOrEqual(0);
     expect(metrics.selectRight).toBeLessThanOrEqual(metrics.innerWidth + 1);
+    expect(metrics.mediaLeft).toBeGreaterThanOrEqual(0);
+    expect(metrics.mediaRight).toBeLessThanOrEqual(metrics.innerWidth + 1);
   }
+});
+
+test('génère un brouillon de manches image sans audio et l affiche dans le constructeur', async ({ page }) => {
+  await mockPreviewAssets(page);
+
+  let capturedPayload: Record<string, unknown> | null = null;
+  const imageDraft = {
+    title: 'Quiz visuel monuments',
+    theme: 'Monuments de Paris',
+    mode: 'theme',
+    mediaMode: 'image',
+    requestedCount: 5,
+    count: 1,
+    sources: { preview: 0, youtube: 0, image: 1 },
+    skipped: [
+      {
+        title: 'Louvre',
+        reason: 'image_unavailable',
+        detail: 'Image introuvable ou refusée.',
+      },
+    ],
+    rounds: [
+      {
+        youtube: '',
+        image: 'https://preview.test/eiffel.png',
+        startSeconds: 0,
+        durationSeconds: 15,
+        question: 'Quel monument est représenté ?',
+        options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+        correctIndex: 0,
+        answerLabel: 'Paris — Tour Eiffel',
+      },
+    ],
+  };
+  await page.route('**/api/quizzes/generate', async (route) => {
+    capturedPayload = route.request().postDataJSON() as Record<string, unknown>;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(imageDraft),
+    });
+  });
+
+  await loginHost(page, true);
+  await page.click('#toggle-ai');
+  await expect(page.locator('#ai-panel')).toBeVisible();
+  await expect(page.locator('#ai-media-mode')).toHaveValue('audio');
+  await expect(page.locator('#ai-media-mode')).toHaveAttribute('aria-describedby', 'ai-media-mode-hint');
+  const mediaOptions = await page
+    .locator('#ai-media-mode option')
+    .evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).textContent));
+  expect(mediaOptions).toEqual(['Extraits audio (défaut)', 'Images sans audio']);
+
+  await page.selectOption('#ai-media-mode', 'image');
+  await expect(page.locator('#ai-theme-label')).toHaveText('Thème du quiz visuel');
+  await expect(page.locator('#ai-theme')).toHaveAttribute('placeholder', /Monuments de Paris/);
+  await expect(page.locator('#ai-duration-label')).toHaveText('Durée des manches (s)');
+  await expect(page.locator('#ai-theme-hint')).toContainText('sans image vérifiée');
+  await expect(page.locator('#ai-media-mode-hint')).toContainText('sans son');
+
+  await page.selectOption('#ai-count', '5');
+  await page.fill('#ai-duration', '15');
+  await page.fill('#ai-theme', 'Monuments de Paris');
+  await page.click('#run-ai-generate');
+  await expect.poll(() => capturedPayload).not.toBeNull();
+  expect(capturedPayload).toEqual({
+    theme: 'Monuments de Paris',
+    mode: 'theme',
+    count: 5,
+    mediaMode: 'image',
+    durationSeconds: 15,
+  });
+
+  await expect(page.locator('#ai-result')).toBeVisible();
+  await expect(page.locator('#ai-result')).toContainText('1 manche générée');
+  await expect(page.locator('#ai-result')).toContainText('1 image vérifiée');
+  await expect(page.locator('#ai-result')).toContainText('5 demandées');
+  await expect(page.locator('#ai-result')).toContainText('1 image écartée : Louvre (image indisponible)');
+  await expect(page.locator('#builder')).toBeVisible();
+  await expect(page.locator('#quiz-title')).toHaveValue('Quiz visuel monuments');
+  await expect(page.locator('#builder-draft-note')).toContainText('1 image vérifiée');
+
+  const block = page.locator('.builder-round').first();
+  await expect(page.locator('.builder-round')).toHaveCount(1);
+  await expect(block.locator('.r-img')).toHaveValue('https://preview.test/eiffel.png');
+  await expect(block.locator('.r-img-preview')).toBeVisible();
+  await expect(block.locator('.r-img-preview img')).toHaveAttribute('src', 'https://preview.test/eiffel.png');
+  await expect.poll(async () => block.locator('.r-img-preview img').evaluate((img: HTMLImageElement) => (
+    img.complete && img.naturalWidth > 0
+  ))).toBeTruthy();
+  await expect(block.locator('.r-yt')).toHaveValue('');
+  await expect(block.locator('.r-audio-source')).toHaveValue('');
+  await expect(block.locator('.r-preview-provider')).toHaveValue('');
+  await expect(block.locator('.r-preview-selected')).toBeHidden();
+  await expect(block.locator('.r-dur')).toHaveValue('15');
+  await expect(block.locator('.r-q')).toHaveValue('Quel monument est représenté ?');
+  const options = await block.locator('.r-opt').evaluateAll((els) =>
+    els.map((el) => (el as HTMLInputElement).value),
+  );
+  expect(options).toEqual(['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur']);
+  await expect(block.locator('.r-answer')).toHaveValue('Paris — Tour Eiffel');
+
+  // Enregistrement manuel via le flux existant : l'image est persistée, sans audio.
+  const posted = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === '/api/quizzes' && r.request().method() === 'POST',
+  );
+  await page.click('#save-quiz');
+  const res = await posted;
+  expect(res.status()).toBe(201);
+  const { id } = (await res.json()) as { id: string };
+  const saved = (await (await page.request.get(`/api/quizzes/${id}`)).json()) as {
+    rounds: Array<Record<string, unknown>>;
+  };
+  expect(saved.rounds).toHaveLength(1);
+  expect(saved.rounds[0]).toMatchObject({
+    youtubeId: '',
+    imageUrl: 'https://preview.test/eiffel.png',
+    durationSeconds: 15,
+    question: 'Quel monument est représenté ?',
+    options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+    correctIndex: 0,
+    answerLabel: 'Paris — Tour Eiffel',
+  });
+  expect(saved.rounds[0].audioSource).toBeUndefined();
+  expect(saved.rounds[0].previewProvider).toBeUndefined();
 });
