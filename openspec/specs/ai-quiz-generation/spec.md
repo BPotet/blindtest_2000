@@ -50,9 +50,14 @@ défaut jusqu'à 15 manches, 3 appels par défaut jusqu'à 30 manches, plafonné
 10 même si un réglage explicite est fourni. La sortie SHALL être validée par un
 schéma zod strict ; les manches invalides (options vides ou dupliquées,
 `correctIndex` hors bornes, option correcte incohérente avec le titre) SHALL
-être écartées. Les options QCM finales SHALL être distinctes et `answerLabel`
-cohérent avec le titre/artiste résolu. Aucune URL fournie par le LLM n'est
-utilisée.
+être écartées. Les options QCM finales SHALL être 4 propositions distinctes,
+en **titres seuls et dans un format homogène** (sans nom d'artiste : l'artiste
+n'apparaît que dans `artist` et `answerLabel` au format « Artiste — Titre »),
+et `answerLabel` SHALL rester cohérent avec le titre/artiste résolu. Le prompt
+système SHALL imposer ce format homogène avec un exemple cohérent. Le serveur
+SHALL ne jamais réécrire la proposition correcte avec `answerLabel` et SHALL
+retirer un éventuel préfixe « Artiste — » laissé par le LLM dans une
+proposition. Aucune URL fournie par le LLM n'est utilisée.
 
 #### Scenario: Réponse JSON valide
 - **WHEN** le LLM renvoie un JSON conforme (même entouré de balises de code)
@@ -62,6 +67,14 @@ utilisée.
 - **WHEN** le LLM renvoie du JSON invalide, un schéma non conforme, un timeout
   ou une erreur HTTP
 - **THEN** l'endpoint répond 502 avec un message contrôlé, sans exposer la clé
+
+#### Scenario: Propositions homogènes en titres seuls
+- **WHEN** le LLM renvoie une proposition correcte préfixée par l'artiste (par
+  exemple « Édith Piaf — La vie en rose » ou « Édith Piaf - La vie en rose »)
+  alors que les leurres sont des titres
+- **THEN** les 4 propositions de la manche sont normalisées en titres seuls
+  homogènes (la bonne reste au même `correctIndex`, `answerLabel` reste
+  « Artiste — Titre ») et les métadonnées de l'extrait résolu sont conservées
 
 #### Scenario: Demande de 20 à 30 manches
 - **WHEN** l'hôte demande 20, 25 ou 30 manches
@@ -104,8 +117,9 @@ d'autres lots tant que le plafond d'appels proportionné à la demande n'est pas
 atteint (2 appels par défaut jusqu'à 15 manches, 3 par défaut jusqu'à 30,
 plafond explicite 10). Chaque lot SHALL recevoir en `avoid` tous les morceaux
 déjà proposés ou écartés (sans troncature à 25) afin de couvrir 30 manches. Une
-manche résolue SHALL porter titre/artiste, question, 4 options distinctes,
-`correctIndex` valide, `answerLabel` cohérent et une durée ≤ 30 s.
+manche résolue SHALL porter titre/artiste, question, 4 options distinctes en
+titres seuls homogènes, `correctIndex` valide, `answerLabel` cohérent et une
+durée ≤ 30 s.
 
 #### Scenario: Doublon dans la playlist
 - **WHEN** deux candidats correspondent au même morceau ou au même identifiant

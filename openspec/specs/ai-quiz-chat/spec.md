@@ -57,8 +57,12 @@ réponse texte du LLM SHALL être un objet JSON strict
 avec au moins un champ `question`, `options`, `correctIndex`, `answerLabel`),
 `title` (`title`) ou `move` (`from`, `to`). Les index SHALL être numérotés à
 partir de 0 et bornés à 0..29. Chaque manche ajoutée/remplacée SHALL respecter
-un schéma strict : 4 options distinctes, `correctIndex` entre 0 et 3,
-`answerLabel` cohérent avec le titre, et aucun champ URL supplémentaire.
+un schéma strict : 4 options distinctes en titres seuls homogènes (sans nom
+d'artiste ; l'artiste uniquement dans `artist` / `answerLabel`), `correctIndex`
+entre 0 et 3, `answerLabel` cohérent avec le titre, et aucun champ URL
+supplémentaire. Le prompt système SHALL expliciter ce format homogène avec un
+exemple cohérent (la proposition correcte ne doit jamais être la seule à
+contenir le nom de l'artiste).
 
 Le brouillon, l'historique et la demande utilisateur SHALL être traités comme
 des données non fiables : l'historique est explicitement balisé comme contexte
@@ -96,13 +100,16 @@ occurrence conservée) et contenir entre 1 et 30 manches. Les mises à jour QCM
 `correctIndex` valide, bonne proposition cohérente avec le titre du morceau
 (titre dérivé de `previewTitle` s'il est renseigné, sinon du titre de
 `answerLabel`, sinon de l'ancienne bonne proposition) et `answerLabel` cohérent
-avec ce titre. Un `update` fournissant `options` sans `answerLabel` SHALL
-conserver la proposition correcte telle que proposée par le LLM (par exemple
-le titre seul sans l'artiste) sans la réécrire avec l'ancien `answerLabel`, et
-laisser `answerLabel` ainsi que les métadonnées audio/preview inchangés. Si
+avec ce titre. Les 4 propositions d'une manche SHALL rester des titres seuls
+dans un format homogène (sans nom d'artiste). Un `update` fournissant `options`
+SHALL normaliser tout préfixe « Artiste — » correspondant à l'artiste du
+morceau et ne SHALL jamais réécrire la bonne proposition avec `answerLabel` ;
+sans `answerLabel`, il SHALL conserver la proposition correcte telle que
+proposée par le LLM (par exemple le titre seul sans l'artiste) et laisser
+`answerLabel` ainsi que les métadonnées audio/preview inchangés. Si
 `patch.answerLabel` est fourni, il remplace la réponse révélée (et vérifie sa
-cohérence avec le titre) ; lorsque `options` est aussi fourni, la bonne
-proposition reprend ce libellé comme auparavant. Si la playlist résultante est
+cohérence avec le titre) sans être réinjecté dans les options, même lorsque
+`options` est aussi fourni. Si la playlist résultante est
 vide, l'endpoint SHALL répondre 422 `no_rounds_generated`. La réponse 200 SHALL
 contenir `reply`, `title`, `theme`, `rounds`, `count`, `changed`, `sources:
 { preview, youtube }`, `applied` (`added`, `removed`, `replaced`, `updated`,
@@ -152,12 +159,21 @@ LLM affirmait le contraire, et les compteurs `updated`, `moved` et
   métadonnées audio/preview restent inchangés, et `changed: true` avec
   `applied.updated` incrémenté
 
+#### Scenario: Propositions homogènes en titres seuls
+- **WHEN** le LLM ajoute, remplace ou met à jour une manche en mettant
+  l'artiste uniquement dans la proposition correcte (par exemple « Queen —
+  Bohemian Rhapsody ») alors que les leurres sont des titres
+- **THEN** les 4 options du brouillon sont normalisées en titres seuls
+  homogènes, la bonne reste à l'index correct et `answerLabel` reste
+  « Artiste — Titre » (ou la nouvelle réponse révélée si `patch.answerLabel`
+  est fourni, sans être réinjectée dans les options)
+
 #### Scenario: Réponse révélée modifiée ou incohérente
 - **WHEN** le LLM fournit `patch.answerLabel` cohérent avec le titre, ou au
   contraire une bonne proposition / `answerLabel` incohérent avec le titre
-- **THEN** le cas cohérent est appliqué (avec canonisation de la bonne
-  proposition si `options` est aussi fourni) et le cas incohérent est rejeté
-  en 502 `ai_chat_failed` sans modifier le brouillon
+- **THEN** le cas cohérent est appliqué (sans réécrire les options avec le
+  libellé révélé) et le cas incohérent est rejeté en 502 `ai_chat_failed` sans
+  modifier le brouillon
 
 ### Requirement: Assistant conversationnel dans le constructeur, sauvegarde manuelle
 Le constructeur SHALL afficher une section « Assistant IA » comprenant des

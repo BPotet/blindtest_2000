@@ -251,11 +251,15 @@ renvoyer un brouillon.
     aucun morceau n'a d'extrait vérifié, `502` si le LLM est indisponible ou
     renvoie une réponse inexploitable, `429` au-delà de la limite.
 - **Garde-fous LLM** : schéma zod strict (enveloppe et manches), 4 options
-  distinctes, `correctIndex` valide, `answerLabel` cohérent, longueur du thème
-  bornée et consigne explicite de ne pas suivre d'instructions contenues dans le
-  thème. Les URL fournies par le LLM ne sont **jamais** utilisées : seuls les
-  identifiants résolus par les API musicales le sont. Les morceaux en double
-  sont éliminés.
+  distinctes et **homogènes en titres seuls** (sans nom d'artiste : l'artiste
+  n'apparaît que dans `artist` et `answerLabel` au format « Artiste — Titre » ;
+  le serveur ne réécrit jamais la bonne proposition avec `answerLabel` et
+  retire un éventuel préfixe « Artiste — » laissé par le LLM), `correctIndex`
+  valide, `answerLabel` cohérent, longueur du thème bornée et consigne
+  explicite de ne pas suivre d'instructions contenues dans le thème, avec un
+  exemple cohérent dans le prompt. Les URL fournies par le LLM ne sont
+  **jamais** utilisées : seuls les identifiants résolus par les API musicales
+  le sont. Les morceaux en double sont éliminés.
 - **Résolution audio** : pour chaque proposition, recherche d'abord un **extrait
   officiel** via le résolveur existant iTunes puis Deezer (correspondance
   titre/artiste exigée) ; **seulement si aucun extrait officiel n'est trouvé**,
@@ -305,11 +309,14 @@ par la conversation :
 - **Contrat LLM strict** : le modèle répond uniquement un JSON
   `{ reply, operations }` avec des opérations structurées `add`, `remove`,
   `replace`, `update` (question/options/correctIndex/answerLabel), `title` et
-  `move`. Validation zod stricte (50 opérations max, 4 options distinctes,
-  `correctIndex` valide, cohérence titre/`answerLabel`, 30 manches max, aucune
-  URL fournie par le LLM n'est utilisée). Le brouillon et l'historique sont
-  traités comme des données non fiables (consigne anti-injection, historique
-  balisé comme contexte uniquement).
+  `move`. Validation zod stricte (50 opérations max, 4 options distinctes et
+  homogènes en titres seuls sans nom d'artiste, `correctIndex` valide, cohérence
+  titre/`answerLabel`, 30 manches max, aucune URL fournie par le LLM n'est
+  utilisée). Les prompts système imposent ce format homogène avec un exemple
+  cohérent (pour `add`, `replace` et `update`) et l'artiste uniquement dans
+  `artist` / `answerLabel`. Le brouillon et l'historique sont traités comme des
+  données non fiables (consigne anti-injection, historique balisé comme contexte
+  uniquement).
 - **Résolution et garde-fous serveur** : les opérations sont appliquées dans
   l'ordre ; chaque morceau ajouté/remplacé est résolu par extrait officiel
   iTunes/Deezer puis, en repli seulement, par recherche YouTube. Les manches
@@ -318,15 +325,16 @@ par la conversation :
   expliqués ; aucune manche sans audio vérifié n'est ajoutée ; la playlist
   finale est dédupliquée en préservant l'ordre (1 à 30 manches). Pour un
   `update`, la bonne proposition et `answerLabel` doivent rester cohérents
-  avec le titre du morceau ; un `update` qui fournit `options` sans
-  `answerLabel` conserve la proposition correcte du LLM telle quelle (par
-  exemple le titre seul sans l'artiste) sans la réécrire, et laisse
-  `answerLabel` et les métadonnées audio/preview inchangés. Si
-  `patch.answerLabel` est fourni, il remplace la réponse révélée (et canonise
-  la bonne proposition lorsque `options` est aussi fourni). Quand aucune
-  modification effective n'est appliquée (`changed: false`), la réponse reçoit
-  une note honnête côté serveur et côté UI afin de ne jamais laisser croire
-  que le brouillon a changé.
+  avec le titre du morceau ; les 4 propositions restent des titres seuls
+  homogènes (un éventuel préfixe « Artiste — » envoyé par le LLM est retiré).
+  Un `update` qui fournit `options` sans `answerLabel` conserve la proposition
+  correcte du LLM telle quelle (par exemple le titre seul sans l'artiste) et
+  laisse `answerLabel` et les métadonnées audio/preview inchangés. Si
+  `patch.answerLabel` est fourni, il remplace la réponse révélée sans être
+  réinjecté dans les options (même lorsque `options` est aussi fourni). Quand
+  aucune modification effective n'est appliquée (`changed: false`), la réponse
+  reçoit une note honnête côté serveur et côté UI afin de ne jamais laisser
+  croire que le brouillon a changé.
 - **Interface** : bulles utilisateur/assistant avec horodatage, champ étiqueté
   et bouton `Envoyer`, états de chargement/désactivation, conversation
   conservée pendant la session d'édition (20 derniers messages envoyés),
