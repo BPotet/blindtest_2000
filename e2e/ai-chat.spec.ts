@@ -566,6 +566,93 @@ test('applique immédiatement une reformulation de questions sur plusieurs manch
   expect(savePosts).toBe(0);
 });
 
+test('applique immédiatement une question « jeu vidéo » avec options noms de jeux et réponse révélée cohérente dans le DOM', async ({ page }) => {
+  const chatCalls: any[] = [];
+  const reply =
+    "J'ai reformulé les questions en demandant le jeu vidéo et adapté les propositions.";
+  const newQuestion = 'De quel jeu vidéo provient ce thème ?';
+  const gameOptions = ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'];
+  const captureAnswerLabel = "Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)";
+  const updatedRound = {
+    youtube: '',
+    audioSource: 'preview',
+    previewProvider: 'itunes',
+    previewProviderId: '3010',
+    previewUrl: 'https://preview.test/halo.wav',
+    artworkUrl: 'https://preview.test/halo.jpg',
+    previewTitle: 'Halo Theme Mjolnir Mix',
+    previewArtist: "Martin O'Donnell & Michael Salvatori",
+    startSeconds: 0,
+    durationSeconds: 20,
+    question: newQuestion,
+    options: gameOptions,
+    correctIndex: 0,
+    answerLabel: captureAnswerLabel,
+  };
+  let savePosts = 0;
+  page.on('request', (req) => {
+    const url = new URL(req.url());
+    if (url.pathname === '/api/quizzes' && req.method() === 'POST') savePosts += 1;
+  });
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    chatCalls.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        reply,
+        title: 'Thèmes de jeux vidéo',
+        theme: 'jeux vidéo',
+        rounds: [updatedRound],
+        count: 1,
+        changed: true,
+        sources: { preview: 1, youtube: 0 },
+        applied: { added: 0, removed: 0, replaced: 0, updated: 1, moved: 0, titleChanged: false, operations: 1 },
+        skipped: [],
+      }),
+    });
+  });
+
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Thèmes de jeux vidéo');
+  const block = page.locator('.builder-round').first();
+  const oldOptions = ['Halo Theme', 'Mass Effect Theme', 'Elder Scrolls Theme', 'Uncharted Theme'];
+  for (let i = 0; i < oldOptions.length; i += 1) {
+    await block.locator('.r-opt').nth(i).fill(oldOptions[i]);
+  }
+  await block.locator('.r-answer').fill("Martin O'Donnell & Michael Salvatori — Halo Theme Mjolnir Mix");
+
+  const message = 'reformule les questions en : de quel jeu vidéo provient ce thème ?';
+  await page.fill('#ai-chat-input', message);
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toContainText(reply);
+  await expect(page.locator('#ai-chat-status')).toContainText('Brouillon mis à jour');
+  await expect(page.locator('#ai-chat-error')).toHaveText('');
+  expect(chatCalls).toHaveLength(1);
+  expect(chatCalls[0].message).toBe(message);
+  expect(chatCalls[0].draft.rounds[0].question).toBe('Quel est ce morceau ?');
+  expect(chatCalls[0].draft.rounds[0].options).toEqual(oldOptions);
+
+  await expect(page.locator('.builder-round')).toHaveCount(1);
+  const updated = page.locator('.builder-round').first();
+  await expect(updated.locator('.r-q')).toHaveValue(newQuestion);
+  expect(
+    await updated.locator('.r-opt').evaluateAll((els) =>
+      els.map((el) => (el as HTMLInputElement).value),
+    ),
+  ).toEqual(gameOptions);
+  await expect(updated.locator('.option-input-row').nth(0).locator('input[type="radio"]')).toBeChecked();
+  await expect(updated.locator('.option-input-row').nth(1).locator('input[type="radio"]')).not.toBeChecked();
+  await expect(updated.locator('.r-answer')).toHaveValue(captureAnswerLabel);
+  await expect(updated.locator('.r-preview-provider')).toHaveValue('itunes');
+  await expect(updated.locator('.r-preview-provider-id')).toHaveValue('3010');
+  await expect(updated.locator('.r-preview-url')).toHaveValue('https://preview.test/halo.wav');
+  await expect(updated.locator('.r-preview-selected')).toContainText('Halo Theme Mjolnir Mix');
+  await expect(updated.locator('.r-preview-selected')).toContainText("Martin O'Donnell & Michael Salvatori · iTunes");
+  await expect(page.locator('#quiz-title')).toHaveValue('Thèmes de jeux vidéo');
+  expect(savePosts).toBe(0);
+});
+
 test('le chat reste lisible sans débordement horizontal à 1280×720 et 375×812, mouvement réduit respecté', async ({ page }) => {
   await page.route('**/api/quizzes/ai-chat', async (route) => {
     await route.fulfill({
