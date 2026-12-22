@@ -49,7 +49,7 @@
     <!-- Accueil : choix / création de quiz -->
     <section id="screen-home" class="screen">
       <div class="card">
-        <h1>Lance un blindtest</h1>
+        <h1>Lance un quiz</h1>
         <p class="muted">Choisis un quiz : tu pourras configurer la partie (mode, équipes, combo,
           partie automatique…) avant d'ouvrir la salle.</p>
         <div id="quiz-list" class="quiz-list"><p class="muted">Chargement des quiz…</p></div>
@@ -67,7 +67,7 @@
             automatiquement un QCM par morceau (les mauvaises réponses sont d'autres titres de la playlist).</p>
           <label for="import-url">Lien de la playlist YouTube</label>
           <input id="import-url" name="playlist_url" placeholder="https://www.youtube.com/playlist?list=..." aria-describedby="import-error" />
-          <label for="import-title">Titre du blindtest</label>
+          <label for="import-title">Titre du quiz</label>
           <input id="import-title" placeholder="Ex. Spécial années 80" />
           <div class="field-row">
             <div style="flex:1"><label for="import-max">Morceaux (max)</label><input id="import-max" type="number" min="1" max="100" value="15" /></div>
@@ -79,55 +79,83 @@
             <button id="run-import-blind" class="btn btn--success">🎲 Générer en surprise</button>
             <button id="run-import-review" class="btn btn--ghost">👁️ Générer et relire</button>
           </div>
-          <p class="hint"><strong>Surprise</strong> : le blindtest est créé sans que tu voies les morceaux — tu
+          <p class="hint"><strong>Surprise</strong> : le quiz est créé sans que tu voies les morceaux — tu
             les découvres en jouant, comme les joueurs. <strong>Relire</strong> : ouvre le constructeur pour
             tout vérifier/ajuster avant d'enregistrer (tu verras alors les réponses).</p>
         </div>
 
         <div id="builder" style="display:none; margin-top:18px;">
-          <h2 id="builder-heading">Nouveau quiz</h2>
+          <div class="editor-head">
+            <div class="editor-head__title">
+              <h2 id="builder-heading">Nouveau quiz</h2>
+              <p class="hint">Les modifications restent locales jusqu'à l'enregistrement.</p>
+            </div>
+            <div class="editor-summary" id="builder-summary" aria-live="polite">
+              <span class="pill" id="builder-count">0 manche</span>
+              <span class="pill pill--green" id="builder-ready">0 prête</span>
+              <span class="pill pill--warn" id="builder-todo" hidden>0 à compléter</span>
+            </div>
+          </div>
           <label for="quiz-title">Titre du quiz</label>
           <input id="quiz-title" placeholder="Ex. Spécial variété française" />
           <div id="builder-rounds"></div>
-          <div class="btn-row" style="margin-top:12px;">
+          <div class="btn-row builder-toolbar" style="margin-top:12px;">
             <button id="add-round" class="btn btn--ghost">➕ Ajouter une manche</button>
-            <button id="save-quiz" class="btn btn--success">💾 Enregistrer le quiz</button>
           </div>
           <p class="hint">Astuce : colle une URL YouTube (ou juste l'ID), ou recherche un extrait officiel
             de 30 s (iTunes/Deezer) par titre/artiste. L'extrait est joué sur cet écran ; les joueurs
             répondent au QCM sur leur téléphone.</p>
+          <div class="editor-savebar" id="editor-savebar">
+            <div class="editor-savebar__meta">
+              <strong id="savebar-title">Prêt à enregistrer</strong>
+              <span class="hint" id="savebar-hint">Les manches incomplètes sont signalées avant l'enregistrement.</span>
+            </div>
+            <button id="save-quiz" class="btn btn--success">💾 Enregistrer le quiz</button>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Lobby -->
+    <!-- Lobby : code + QR en héros, mur des joueurs, CTA unique -->
     <section id="screen-lobby" class="screen">
-      <div class="card">
-        <p class="muted center" id="lobby-quiz-title"></p>
-        <div class="lobby-code" id="lobby-code">-----</div>
-        <div class="lobby-grid">
-          <div class="qr"><img id="lobby-qr" alt="QR code pour rejoindre" /></div>
-          <div>
-            <p>Pour rejoindre, scanne le QR code ou va sur :</p>
-            <p class="join-url"><strong id="lobby-url"></strong></p>
-            <p class="muted">…puis saisis le code <strong id="lobby-code-inline"></strong>.</p>
-            <div class="btn-row" style="margin-top:6px;">
-              <button id="copy-link" class="btn btn--ghost btn--sm">📋 Copier le lien</button>
-              <button id="copy-code" class="btn btn--ghost btn--sm">📋 Copier le code</button>
+      <div class="lobby-layout">
+        <div class="card lobby-hero">
+          <span class="rail-kicker">Rejoindre la partie</span>
+          <p class="muted center lobby-quiz-title" id="lobby-quiz-title"></p>
+          <div class="lobby-code" id="lobby-code">-----</div>
+          <div class="lobby-grid">
+            <div class="qr"><img id="lobby-qr" alt="QR code pour rejoindre" /></div>
+            <div class="lobby-join">
+              <p class="lobby-join__lead">Scanne le QR code ou ouvre :</p>
+              <p class="join-url"><strong id="lobby-url"></strong></p>
+              <p class="muted">…puis saisis le code <strong id="lobby-code-inline"></strong>.</p>
+              <div class="btn-row lobby-copy-row">
+                <button id="copy-link" class="btn btn--ghost btn--sm">📋 Copier le lien</button>
+                <button id="copy-code" class="btn btn--ghost btn--sm">📋 Copier le code</button>
+              </div>
+              <p class="hint">Le code suffit aussi : saisis-le sur ton téléphone.</p>
             </div>
-            <p style="margin-top:16px;">Joueurs connectés : <span class="count-pill" id="player-count">0</span></p>
-            <div class="players" id="lobby-players"></div>
           </div>
         </div>
-        <div class="btn-row" style="margin-top:20px;">
-          <button id="start-game" class="btn btn--lg btn--success" disabled>▶️ Démarrer la partie</button>
+
+        <div class="card lobby-side">
+          <div class="lobby-players-head">
+            <span class="rail-kicker">Joueurs connectés</span>
+            <span class="count-pill" id="player-count">0</span>
+          </div>
+          <div class="players" id="lobby-players"></div>
+          <p class="lobby-teams-summary" id="lobby-teams-summary" hidden></p>
+          <div class="lobby-cta">
+            <button id="start-game" class="btn btn--lg btn--success" disabled>▶️ Démarrer la partie</button>
+            <p class="hint center" id="start-hint">En attente d'au moins un joueur…</p>
+            <p class="lobby-recap" id="lobby-recap"></p>
+          </div>
+          <p class="hint center" id="lobby-auto-hint" style="display:none;">🎮 <strong>Partie automatique</strong> :
+            rejoins <strong>toi aussi sur ton téléphone</strong> (scanne le QR) — la vidéo est masquée sur cet
+            écran et la partie s'enchaîne toute seule.</p>
+          <p class="hint center">🖥️ Ouvre l'<strong>Écran public</strong> (bouton en haut) et projette / partage
+            <strong>cette fenêtre-là</strong> : la vidéo YouTube reste privée sur cet écran de contrôle.</p>
         </div>
-        <p class="hint center" id="start-hint">En attente d'au moins un joueur…</p>
-        <p class="hint center" id="lobby-auto-hint" style="display:none;">🎮 <strong>Partie automatique</strong> :
-          rejoins <strong>toi aussi sur ton téléphone</strong> (scanne le QR) — la vidéo est masquée sur cet
-          écran et la partie s'enchaîne toute seule.</p>
-        <p class="hint center">🖥️ Ouvre l'<strong>Écran public</strong> (bouton en haut) et projette / partage
-          <strong>cette fenêtre-là</strong> : la vidéo YouTube reste privée sur cet écran de contrôle.</p>
       </div>
     </section>
 
@@ -201,43 +229,67 @@
       </div>
     </section>
 
-    <!-- Résultat de manche -->
+    <!-- Résultat de manche : révélation + répartition + classement + actions -->
     <section id="screen-result" class="screen">
-      <div class="card center">
-        <p class="muted">La réponse était</p>
+      <div class="card center result-hero">
+        <div class="round-topline">
+          <span class="pill" id="result-progress">Manche</span>
+          <span class="pill pill--warn">Révélation</span>
+        </div>
+        <p class="rail-kicker">La réponse était</p>
         <h1 id="result-answer"></h1>
         <img id="result-artwork" class="reveal-thumb reveal-thumb--sm" alt="" hidden decoding="async" />
+        <div id="result-badges" class="result-badges" hidden></div>
       </div>
-      <div class="card">
-        <div class="round-head">
-          <h2>Réponses des joueurs</h2>
-          <span class="count-pill" id="result-correct-count">0 / 0 ont trouvé</span>
+      <div class="result-grid">
+        <div class="card">
+          <div class="round-head">
+            <h2>Réponses des joueurs</h2>
+            <span class="count-pill" id="result-correct-count">0 / 0 ont trouvé</span>
+          </div>
+          <div class="dist" id="result-distribution"></div>
         </div>
-        <div class="dist" id="result-distribution"></div>
+        <div class="card">
+          <h2>Classement</h2>
+          <div class="leaderboard" id="result-leaderboard"></div>
+        </div>
       </div>
-      <div class="card">
-        <h2>Classement</h2>
-        <div class="leaderboard" id="result-leaderboard"></div>
-        <p class="hint center" id="auto-next-hint" style="display:none; font-size:16px; margin-top:16px;"></p>
-        <div class="btn-row" style="margin-top:20px;">
+      <div class="card result-actions">
+        <p class="hint center" id="auto-next-hint" style="display:none; font-size:16px; margin-top:0;"></p>
+        <div class="btn-row result-primary-actions">
           <button id="next-round" class="btn btn--lg btn--success">▶️ Manche suivante</button>
           <button id="end-game" class="btn btn--lg btn--ghost">🏁 Terminer la partie</button>
         </div>
-        <div class="btn-row" style="margin-top:10px;">
+        <div class="btn-row result-cancel-row">
           <button id="cancel-game-2" class="btn btn--ghost btn--sm">✖️ Annuler la partie (retour au lobby)</button>
         </div>
       </div>
     </section>
 
-    <!-- Fin de partie -->
+    <!-- Fin de partie : podium en scène + palmarès dédié + classement complet + actions -->
     <section id="screen-ended" class="screen">
-      <div class="card center">
-        <h1>🏆 Partie terminée !</h1>
+      <div class="card ended-hero">
+        <div class="round-topline">
+          <span class="pill pill--accent">★ Partie terminée</span>
+          <span class="pill pill--green" id="final-meta">Bravo à tous !</span>
+        </div>
+        <h1 class="center">🏆 Bravo à tous !</h1>
         <div id="final-podium"></div>
-        <div class="leaderboard" id="final-leaderboard" style="margin-top:16px;"></div>
-        <div class="awards" id="final-awards" style="margin-top:8px;"></div>
-        <div class="btn-row" style="margin-top:24px;">
-          <button onclick="location.href='/'" class="btn btn--lg">🔁 Nouvelle partie</button>
+      </div>
+      <div class="ended-grid">
+        <div class="card awards" id="final-awards"></div>
+        <div class="card">
+          <div class="round-head">
+            <h2>Classement complet</h2>
+            <span class="muted" id="final-player-count"></span>
+          </div>
+          <div class="leaderboard" id="final-leaderboard"></div>
+        </div>
+      </div>
+      <div class="card ended-actions">
+        <div class="btn-row">
+          <button id="replay-game" class="btn btn--lg">🔁 Rejouer ce quiz</button>
+          <button id="home-game" class="btn btn--lg btn--ghost">🏠 Accueil</button>
         </div>
       </div>
     </section>

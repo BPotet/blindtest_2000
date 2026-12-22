@@ -46,25 +46,28 @@
       </div>
     </section>
 
-    <!-- Salle d'attente -->
+    <!-- Salle d'attente : un seul message, l'identité du joueur et son équipe -->
     <section id="screen-wait" class="screen">
-      <div class="card center">
+      <div class="card center player-wait-card">
+        <span class="pill">Salle d'attente</span>
+        <div class="player-avatar" id="wait-avatar" aria-hidden="true">?</div>
         <h1>Bienvenue, <span id="wait-pseudo"></span> !</h1>
         <p class="muted" id="wait-quiz"></p>
-        <div class="spinner" aria-hidden="true" style="margin:24px auto; width:36px; height:36px;"></div>
-        <p id="wait-status">En attente du démarrage par l'hôte…</p>
+        <div class="player-rings" aria-hidden="true"><span class="spinner"></span></div>
+        <p id="wait-status" class="player-wait-status">En attente du démarrage par l'hôte…</p>
+        <p class="hint" id="wait-tip">Garde ton téléphone à portée de pouce ♪</p>
       </div>
     </section>
 
-    <!-- Question en cours -->
+    <!-- Question en cours : un état lisible, options XXL, verrou explicite -->
     <section id="screen-question" class="screen">
-      <div class="card">
+      <div class="card player-question-card">
         <div class="round-head">
           <div>
             <span class="badge" id="q-progress"></span>
-            <span class="badge" id="q-streak" style="display:none; color:#f59e0b; font-weight:800;"></span>
+            <span class="badge badge--streak" id="q-streak" style="display:none;"></span>
           </div>
-          <div class="timer" id="q-timer">--</div>
+          <div class="timer" id="q-timer" role="timer">--</div>
         </div>
         <div class="progress"><div class="progress__bar" id="q-bar"></div></div>
         <h2 id="q-text" class="center">Écoute bien…</h2>
@@ -76,24 +79,42 @@
           </div>
           <button id="player-audio-btn" class="btn btn--lg btn--success" style="display:none; margin-top:10px;">🔊 Appuie pour lancer le son</button>
         </div>
-        <div class="options" id="q-options"></div>
-        <button id="team-lock-btn" class="btn btn--lg btn--success" style="display:none; margin-top:12px;" disabled>🔒 Verrouiller la réponse</button>
-        <p class="center muted" id="q-status" aria-live="polite" style="margin-top:16px;"></p>
+        <div class="options player-options" id="q-options"></div>
+        <button id="team-lock-btn" class="btn btn--lg btn--success player-lock-btn" style="display:none; margin-top:12px;" disabled>🔒 Verrouiller la réponse</button>
+        <p class="center muted player-status" id="q-status" aria-live="polite"></p>
       </div>
     </section>
 
-    <!-- Résultat de la manche -->
+    <!-- Résultat de la manche : récompense lisible + rang + score + répartition -->
     <section id="screen-feedback" class="screen">
       <div id="feedback-banner" class="result-banner">
         <div id="feedback-flame" class="combo-flame" hidden></div>
         <h2 id="feedback-title"></h2>
         <div class="big-points" id="feedback-points"></div>
         <div id="feedback-streak" class="streak"></div>
-        <p id="feedback-answer" class="muted"></p>
+      </div>
+      <div class="card center feedback-answer-card">
+        <p class="rail-kicker">La réponse était</p>
+        <p id="feedback-answer" class="feedback-answer"></p>
         <img id="feedback-thumb" class="reveal-thumb reveal-thumb--sm" alt="" hidden decoding="async" fetchpriority="high" />
       </div>
+      <div class="card feedback-rank-card">
+        <div class="feedback-rank">
+          <div>
+            <span class="rail-kicker">Ton classement</span>
+            <strong id="feedback-rank">—</strong>
+          </div>
+          <div class="feedback-rank__score">
+            <span class="rail-kicker">Ton score</span>
+            <strong id="feedback-score">—</strong>
+          </div>
+        </div>
+      </div>
       <div class="card">
-        <h2>Réponses</h2>
+        <div class="round-head">
+          <h2>Réponses</h2>
+          <span class="pill pill--green" id="feedback-correct-count"></span>
+        </div>
         <div class="dist" id="feedback-distribution"></div>
       </div>
       <div class="card">
@@ -103,19 +124,31 @@
       </div>
     </section>
 
-    <!-- Fin de partie -->
+    <!-- Fin de partie : podium + rang/score en grand + palmarès + classement -->
     <section id="screen-final" class="screen">
-      <div class="card center">
+      <div class="card center player-final-card">
+        <p class="rail-kicker">Classement final</p>
         <h1>🏆 Terminé !</h1>
+        <div class="player-avatar player-avatar--lg" id="final-avatar" aria-hidden="true">?</div>
         <div id="player-podium"></div>
-        <p class="muted">Ton classement final</p>
-        <div class="big-points" id="final-rank"></div>
-        <p id="final-score" class="muted"></p>
+        <div class="final-rank-row">
+          <div>
+            <span class="rail-kicker">Ton classement</span>
+            <div class="big-points" id="final-rank">—</div>
+          </div>
+          <div>
+            <span class="rail-kicker">Ton score</span>
+            <p id="final-score" class="final-score">—</p>
+          </div>
+        </div>
       </div>
       <div class="card awards" id="player-awards"></div>
       <div class="card">
+        <h2>Classement complet</h2>
         <div class="leaderboard" id="final-board"></div>
-        <button onclick="location.href='/join'" class="btn btn--lg" style="margin-top:16px;">Rejouer</button>
+        <div class="btn-row final-actions">
+          <button onclick="location.href='/join'" class="btn btn--lg">🔁 Rejouer</button>
+        </div>
       </div>
     </section>
   </div>

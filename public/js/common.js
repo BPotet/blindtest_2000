@@ -196,8 +196,10 @@
       const medal = e.rank === 1 ? '🥇' : e.rank === 2 ? '🥈' : '🥉';
       const col = document.createElement('div');
       col.className = `podium-col rank-${e.rank}` + (e.playerId === myId ? ' me' : '');
+      const initial = String(e.pseudo || '').trim().charAt(0).toUpperCase() || '?';
       col.innerHTML =
         `<div class="podium-medal">${medal}</div>` +
+        `<div class="podium-avatar" aria-hidden="true">${escapeHtml(initial)}</div>` +
         `<div class="podium-name">${escapeHtml(e.pseudo)}</div>` +
         `<div class="podium-bar"><span class="podium-rank">${e.rank}</span></div>` +
         `<div class="podium-score">${e.score}</div>`;

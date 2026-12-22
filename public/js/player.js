@@ -152,19 +152,46 @@
     $('#q-status').textContent = '⏱️ Temps écoulé !';
   }
 
-  // Masque les éléments de la manche précédente (image, audio, verrouillage)
-  // pendant l'écran d'attente « Prépare-toi… » ou le décompte.
+  // Nettoie tout l'état visuel de la manche précédente (image, audio, options,
+  // verrouillage, statut, minuteur, série) entre deux questions : aucun média ni
+  // message fantôme ne doit rester visible pendant l'attente/le décompte.
   function resetQuestionVisuals() {
+    clearInterval(state.timer);
+    state.timer = null;
     const timerEl = $('#q-timer');
-    if (timerEl) timerEl.classList.remove('timer--low');
-    const barWrap = $('#q-bar') && $('#q-bar').closest('.progress');
-    if (barWrap) barWrap.classList.remove('progress--warn');
+    if (timerEl) {
+      timerEl.textContent = '--';
+      timerEl.classList.remove('timer--low');
+    }
+    const bar = $('#q-bar');
+    if (bar) {
+      bar.style.width = '0%';
+      const barWrap = bar.closest('.progress');
+      if (barWrap) barWrap.classList.remove('progress--warn');
+    }
     const qImg = $('#q-image');
-    if (qImg) { qImg.onerror = null; qImg.hidden = true; qImg.removeAttribute('src'); }
+    if (qImg) {
+      qImg.onerror = null;
+      qImg.hidden = true;
+      qImg.removeAttribute('src');
+      qImg.style.filter = '';
+    }
+    stopAudio();
     const audioSection = $('#player-audio-section');
     if (audioSection) audioSection.style.display = 'none';
+    hideAudioFallback();
+    const options = $('#q-options');
+    if (options) options.innerHTML = '';
+    const status = $('#q-status');
+    if (status) status.textContent = '';
+    const streakBadge = $('#q-streak');
+    if (streakBadge) streakBadge.style.display = 'none';
     const lockBtn = $('#team-lock-btn');
-    if (lockBtn) { lockBtn.style.display = 'none'; lockBtn.disabled = true; }
+    if (lockBtn) {
+      lockBtn.style.display = 'none';
+      lockBtn.disabled = true;
+      lockBtn.textContent = '🔒 Verrouiller la réponse';
+    }
   }
 
   // Pré-remplissage du code depuis l'URL (QR code -> /join?code=XXXXX).
@@ -180,6 +207,8 @@
   }
 
   // --- Rendu des propositions (cliquables) --------------------------------
+  const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+
   function renderOptions(options) {
     const box = $('#q-options');
     box.innerHTML = '';
@@ -190,10 +219,12 @@
       btn.dataset.i = String(i);
       btn.setAttribute('aria-pressed', 'false');
       btn.innerHTML =
-        `<span class="option__shape">${OPTION_SHAPES[i % 6]}</span>` +
+        `<span class="option__key" aria-hidden="true">${OPTION_LETTERS[i % 6]}</span>` +
+        `<span class="option__shape" aria-hidden="true">${OPTION_SHAPES[i % 6]}</span>` +
         `<span class="option__label"><span class="option__text">${escapeHtml(opt)}</span>` +
         `<span class="option-voters" data-voters="${i}" hidden></span></span>` +
-        `<span class="vote-count" data-count="${i}" style="display:none"></span>`;
+        `<span class="vote-count" data-count="${i}" style="display:none"></span>` +
+        `<span class="option-check" aria-hidden="true">✓</span>`;
       btn.onclick = () => submitAnswer(i, btn);
       box.appendChild(btn);
     });
@@ -267,8 +298,14 @@
     state.answered = true;
   }
 
+  function avatarInitial(name) {
+    const s = String(name || '').trim();
+    return s ? s[0].toUpperCase() : '?';
+  }
+
   function enterQuestion(pr) {
     clearAutoNext();
+    state.paused = false;
     state.answered = false;
     state.lastChoice = null;
     state.awaiting = false; // la manche est ouverte : ne plus clobberer les propositions
@@ -277,6 +314,7 @@
     state.teamLocked = false;
     state.teamAnswerIndex = null;
     state.teamVoted = 0;
+    resetQuestionVisuals();
     show('screen-question');
     $('#q-progress').textContent = `Manche ${pr.roundIndex + 1} / ${pr.totalRounds}`;
     const streakBadge = $('#q-streak');
@@ -322,6 +360,7 @@
     localStorage.setItem('bt_player', JSON.stringify({ code: p.code, playerId: p.playerId }));
     show('screen-wait');
     $('#wait-pseudo').textContent = state.pseudo;
+    $('#wait-avatar').textContent = avatarInitial(state.pseudo);
     $('#wait-status').textContent = 'En attente du démarrage par l\'hôte…';
     $('#wait-quiz').textContent =
       (p.quizTitle ? `Quiz : ${p.quizTitle}` : '') + (state.teamName ? ` · 👥 ${state.teamName}` : '')
@@ -353,12 +392,16 @@
     } else if (p.state === 'roundResult') {
       stopTimer();
       stopAudio();
+      resetQuestionVisuals();
       show('screen-wait');
-      $('#wait-pseudo').textContent = '';
+      $('#wait-pseudo').textContent = state.pseudo || '';
+      $('#wait-avatar').textContent = avatarInitial(state.pseudo);
       $('#wait-quiz').textContent = 'Manche terminée';
       $('#wait-status').textContent = 'En attente de la manche suivante…';
     } else {
       show('screen-wait');
+      $('#wait-pseudo').textContent = state.pseudo || '';
+      $('#wait-avatar').textContent = avatarInitial(state.pseudo);
       $('#wait-status').textContent = 'En attente du démarrage par l\'hôte…';
       $('#wait-quiz').textContent = p.quizTitle ? `Quiz : ${p.quizTitle}` : '';
     }
@@ -439,6 +482,9 @@
     $('#feedback-points').textContent = '';
     $('#feedback-streak').textContent = '';
     $('#feedback-answer').textContent = '';
+    $('#feedback-rank').textContent = '—';
+    $('#feedback-score').textContent = '—';
+    $('#feedback-correct-count').textContent = '';
     const thumb = $('#feedback-thumb');
     thumb.hidden = true;
     thumb.removeAttribute('src');
@@ -454,8 +500,10 @@
     state.answered = false;
     state.paused = false;
     state.teamLocked = false;
+    resetQuestionVisuals();
     show('screen-wait');
     $('#wait-pseudo').textContent = state.pseudo || '';
+    $('#wait-avatar').textContent = avatarInitial(state.pseudo);
     $('#wait-status').textContent = 'En attente du démarrage par l\'hôte…';
     $('#wait-quiz').textContent = 'Partie annulée par l\'hôte' + (state.teamName ? ` · 👥 ${state.teamName}` : '');
   });
@@ -543,9 +591,14 @@
     }
     // Halo de couleur selon la place au classement (1er/2e/3e).
     banner.classList.remove('rank-halo-1', 'rank-halo-2', 'rank-halo-3');
-    const myRank = (p.leaderboard || []).find((e) => e.playerId === lbId())?.rank;
+    const myEntry = (p.leaderboard || []).find((e) => e.playerId === lbId());
+    const myRank = myEntry ? myEntry.rank : null;
     if (myRank >= 1 && myRank <= 3) banner.classList.add(`rank-halo-${myRank}`);
-    $('#feedback-answer').textContent = `La réponse : ${p.answerLabel}`;
+    $('#feedback-rank').textContent = formatRank(myRank);
+    $('#feedback-score').textContent = myEntry ? `${myEntry.score} pts` : '—';
+    const countUnit = state.mode === 'teams' ? 'équipes ont trouvé' : 'ont trouvé';
+    $('#feedback-correct-count').textContent = `${p.correctCount} / ${p.totalPlayers} ${countUnit}`;
+    $('#feedback-answer').textContent = p.answerLabel;
     // Payoff : pochette de l'extrait officiel ou miniature YouTube (dévoilée seulement maintenant).
     const thumb = $('#feedback-thumb');
     if (typeof p.artworkUrl === 'string' && /^https?:\/\//i.test(p.artworkUrl)) {
@@ -596,15 +649,21 @@
     if (section && section.style.display === 'block') renderTeamPicker(p.teams || []);
   });
 
+  function formatRank(rank) {
+    return rank ? `#${rank}` : '—';
+  }
+
   function showFinal(leaderboard, awards) {
     clearAutoNext();
     stopAudio();
+    resetQuestionVisuals();
     show('screen-final');
     const me = leaderboard.find((e) => e.playerId === lbId());
+    $('#final-avatar').textContent = avatarInitial(state.mode === 'teams' ? (state.teamName || state.pseudo) : state.pseudo);
     $('#final-rank').textContent = me ? `#${me.rank}` : '—';
     $('#final-score').textContent = me
       ? `${me.score} points${state.mode === 'teams' ? ` · 👥 ${me.pseudo}` : ''}`
-      : '';
+      : '—';
     window.App.renderPodium($('#player-podium'), leaderboard, lbId());
     const rest = leaderboard.slice(3);
     if (rest.length) renderLeaderboard($('#final-board'), rest, lbId());

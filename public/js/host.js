@@ -35,6 +35,13 @@
     playerAudio: false, // son joué sur le téléphone des joueurs
     manualReveal: false, // révélation manuelle : la manche attend l'hôte en fin de minuteur
     youtubeImport: false, // import de playlist YouTube disponible (clé API côté serveur)
+    roomCombo: true, // combo de la salle en cours (récapitulatif lobby)
+    roomPlayerAudio: false, // son sur les téléphones de la salle en cours
+    totalRounds: null, // nombre de manches du quiz en cours (méta fin de partie)
+    quizTitle: '', // titre du quiz en cours
+    pendingQuizTitle: '',
+    lastQuizId: null, // dernier quiz joué (bouton « Rejouer ce quiz »)
+    lastQuizTitle: '',
   };
 
   const clampAutoDelay = (v) => Math.max(2, Math.min(30, Math.round(Number(v)) || 6));
@@ -564,7 +571,7 @@
     $('#tab-register').setAttribute('aria-pressed', register ? 'true' : 'false');
     $('#login-heading').textContent = register ? 'Créer un compte hôte' : 'Connexion hôte';
     $('#login-sub').textContent = register
-      ? 'Choisis un identifiant et un mot de passe pour héberger tes blindtests.'
+      ? 'Choisis un identifiant et un mot de passe pour héberger tes quiz.'
       : 'Connecte-toi pour retrouver tes quiz.';
     $('#confirm-row').style.display = register ? '' : 'none';
     $('#register-hint').style.display = register ? '' : 'none';
@@ -654,15 +661,22 @@
     block.dataset.round = String(n);
     block.innerHTML =
       `<div class="builder-round__head">` +
+      `<div class="builder-round__heading">` +
       `<h3 class="builder-round__title">Manche ${n}</h3>` +
+      `<span class="pill builder-round__meta"></span>` +
+      `<span class="pill builder-round__status" aria-live="polite"></span>` +
+      `</div>` +
       `<div class="builder-round__ctrls">` +
       `<button type="button" class="btn btn--ghost btn--sm r-up" aria-label="Monter la manche" title="Monter">↑</button>` +
       `<button type="button" class="btn btn--ghost btn--sm r-down" aria-label="Descendre la manche" title="Descendre">↓</button>` +
       `<button type="button" class="btn btn--ghost btn--sm r-del" aria-label="Supprimer la manche" title="Supprimer">🗑️</button>` +
       `</div></div>` +
+      `<p class="builder-round__problem" hidden></p>` +
+      `<div class="round-section">` +
+      `<div class="round-section__title">Source audio</div>` +
       `<label>Lien YouTube <span class="muted">(facultatif — laisse vide pour une question sans musique)</span></label>` +
-      `<div style="display:flex; gap:8px; align-items:center;">` +
-      `<input class="r-yt" style="flex:1" placeholder="Lien/ID YouTube, ou vide pour un quiz sans son" aria-label="Lien YouTube (facultatif)" value="${escapeHtml(d?.youtube ?? '')}" />` +
+      `<div class="r-yt-row">` +
+      `<input class="r-yt" placeholder="Lien/ID YouTube, ou vide pour un quiz sans son" aria-label="Lien YouTube (facultatif)" value="${escapeHtml(d?.youtube ?? '')}" />` +
       `<button type="button" class="btn btn--ghost btn--sm r-preview" title="Écouter l'extrait pour te rappeler le morceau">▶️ Aperçu</button>` +
       `</div>` +
       `<label>Extrait officiel 30 s <span class="muted">(recherche titre/artiste — iTunes/Deezer, prioritaire sur YouTube)</span></label>` +
@@ -677,24 +691,208 @@
       `<input type="hidden" class="r-preview-provider-id" value="${escapeHtml(d?.previewProviderId ?? '')}" />` +
       `<input type="hidden" class="r-preview-url" value="${escapeHtml(d?.previewUrl ?? '')}" />` +
       `<input type="hidden" class="r-artwork-url" value="${escapeHtml(d?.artworkUrl ?? '')}" />` +
+      `</div>` +
+      `<div class="round-section">` +
+      `<div class="round-section__title">Indice visuel</div>` +
       `<label>Image <span class="muted">(URL, facultatif — indice visuel à la place de la vidéo)</span></label>` +
+      `<div class="r-img-row">` +
       `<input class="r-img" placeholder="https://.../image.jpg" aria-label="Image (URL facultative, indice visuel)" value="${escapeHtml(d?.imageUrl ?? '')}" />` +
-      `<div class="field-row">` +
-      `<div style="flex:1"><label>Départ (s)</label><input class="r-start" type="number" min="0" aria-label="Départ en secondes" value="${d?.startSeconds ?? 0}" /></div>` +
-      `<div style="flex:1"><label>Durée (s)</label><input class="r-dur" type="number" min="5" max="60" aria-label="Durée en secondes" value="${d?.durationSeconds ?? 20}" /></div></div>` +
-      `<label>Question posée aux joueurs</label><input class="r-q" aria-label="Question posée aux joueurs" value="${escapeHtml(d?.question ?? 'Quel est ce morceau ?')}" />` +
+      `<span class="r-img-preview" hidden><img alt="Aperçu de l'indice visuel" /></span>` +
+      `</div>` +
+      `</div>` +
+      `<div class="round-section">` +
+      `<div class="round-section__title">Question et propositions</div>` +
+      `<div class="field-row field-row--round">` +
+      `<div><label>Départ (s)</label><input class="r-start" type="number" min="0" aria-label="Départ en secondes" value="${d?.startSeconds ?? 0}" /></div>` +
+      `<div><label>Durée (s)</label><input class="r-dur" type="number" min="5" max="60" aria-label="Durée en secondes" value="${d?.durationSeconds ?? 20}" /></div>` +
+      `<div class="field-row__wide"><label>Question posée aux joueurs</label><input class="r-q" aria-label="Question posée aux joueurs" value="${escapeHtml(d?.question ?? 'Quel est ce morceau ?')}" /></div>` +
+      `</div>` +
       `<label>Propositions (coche la bonne réponse)</label>` +
       `<div class="r-options" role="radiogroup" aria-label="Propositions — coche la bonne réponse">` +
       opts.map((val, i) => optionInput(n, i, val, i === correct)).join('') +
       `</div>` +
-      `<label>Réponse révélée — facultatif <span style="font-weight:400; color:var(--text-muted)">(vide = la bonne proposition)</span></label><input class="r-answer" aria-label="Réponse révélée (facultative)" placeholder="Laisse vide, ou détaille : Artiste — Titre (année)" value="${escapeHtml(d?.answerLabel ?? '')}" />`;
+      `<label>Réponse révélée — facultatif <span style="font-weight:400; color:var(--text-muted)">(vide = la bonne proposition)</span></label><input class="r-answer" aria-label="Réponse révélée (facultative)" placeholder="Laisse vide, ou détaille : Artiste — Titre (année)" value="${escapeHtml(d?.answerLabel ?? '')}" />` +
+      `</div>`;
     $('#builder-rounds').appendChild(block);
     renderSelectedPreview(block);
+    renderImagePreview(block);
     renumberRounds();
+    refreshBuilderSummary();
   }
 
   function providerLabel(provider) {
     return provider === 'itunes' ? 'iTunes' : provider === 'deezer' ? 'Deezer' : 'Extrait officiel';
+  }
+
+  // Lit une carte de manche et produit la charge utile envoyée à l'API
+  // (même forme que l'ancien saveQuiz, pour ne rien changer côté serveur).
+  function collectRound(block) {
+    const rows = $$('.option-input-row', block).map((row) => {
+      const radio = $('input[type="radio"]', row);
+      return { value: $('.r-opt', row).value, checked: !!(radio && radio.checked) };
+    });
+    const { options, correctIndex } = BT_quizForm.mapOptions(rows);
+    const previewProvider = $('.r-preview-provider', block).value.trim();
+    const previewProviderId = $('.r-preview-provider-id', block).value.trim();
+    const previewUrl = $('.r-preview-url', block).value.trim();
+    const artworkUrl = $('.r-artwork-url', block).value.trim();
+    const hasPreview = !!(previewProvider && previewProviderId);
+    return {
+      youtube: $('.r-yt', block).value.trim(),
+      image: $('.r-img', block).value.trim(),
+      ...(hasPreview ? {
+        audioSource: 'preview',
+        previewProvider,
+        previewProviderId,
+        ...(previewUrl ? { previewUrl } : {}),
+        ...(artworkUrl ? { artworkUrl } : {}),
+      } : {}),
+      startSeconds: Number($('.r-start', block).value) || 0,
+      durationSeconds: Number($('.r-dur', block).value) || 20,
+      question: $('.r-q', block).value.trim(),
+      options,
+      correctIndex,
+      answerLabel: $('.r-answer', block).value.trim(),
+    };
+  }
+
+  // Défauts d'une manche, dans l'ordre des messages de validation historiques.
+  function roundProblems(r) {
+    const problems = [];
+    // Lien YouTube FACULTATIF : vide = question de quiz sans musique. S'il est
+    // rempli, il doit être valide.
+    if (r.youtube && !BT_quizForm.parseYtId(r.youtube)) {
+      problems.push('lien YouTube invalide (laisse vide pour une question sans musique).');
+    }
+    if (r.image && !/^https?:\/\/.+/i.test(r.image)) {
+      problems.push("URL d'image invalide (doit commencer par http:// ou https://).");
+    }
+    if (r.audioSource === 'preview') {
+      if (!r.previewProvider || !r.previewProviderId) {
+        problems.push('extrait officiel incomplet — relance la recherche et choisis un résultat.');
+      }
+      if (r.previewUrl && !/^https?:\/\/.+/i.test(r.previewUrl)) {
+        problems.push("URL d'extrait invalide.");
+      }
+      if (r.artworkUrl && !/^https?:\/\/.+/i.test(r.artworkUrl)) {
+        problems.push('URL de pochette invalide.');
+      }
+      if (r.durationSeconds > 30) {
+        problems.push('un extrait officiel est limité à 30 secondes.');
+      }
+    }
+    if (r.options.length < 2) problems.push('ajoute au moins 2 propositions.');
+    if (!r.question) problems.push('écris la question posée.');
+    return problems;
+  }
+
+  function formatRoundDuration(seconds) {
+    const s = Math.max(0, Math.round(Number(seconds) || 0));
+    const m = Math.floor(s / 60);
+    return `${m}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  function renderImagePreview(block) {
+    const input = $('.r-img', block);
+    const wrap = $('.r-img-preview', block);
+    if (!input || !wrap) return;
+    let img = $('img', wrap);
+    if (!img) {
+      img = document.createElement('img');
+      img.alt = "Aperçu de l'indice visuel";
+      wrap.appendChild(img);
+    }
+    const url = input.value.trim();
+    if (/^https?:\/\/.+/i.test(url)) {
+      img.onerror = () => { wrap.hidden = true; };
+      img.onload = () => { wrap.hidden = false; };
+      img.src = url;
+      wrap.hidden = false;
+    } else {
+      img.onerror = null;
+      img.onload = null;
+      img.removeAttribute('src');
+      wrap.hidden = true;
+    }
+  }
+
+  // Met à jour la pastille d'état, la méta source/durée et la ligne de problème
+  // d'une carte de manche. Retourne la liste des problèmes restants.
+  function updateRoundStatus(block) {
+    const r = collectRound(block);
+    const problems = roundProblems(r);
+    const status = $('.builder-round__status', block);
+    const meta = $('.builder-round__meta', block);
+    const problemEl = $('.builder-round__problem', block);
+    if (meta) {
+      let source = 'Sans audio';
+      if (r.audioSource === 'preview') source = `Extrait ${providerLabel(r.previewProvider)}`;
+      else if (r.youtube) source = 'YouTube';
+      else if (r.image) source = 'Image';
+      meta.textContent = `${source} · ${formatRoundDuration(r.durationSeconds)}`;
+    }
+    if (status) {
+      if (problems.length) {
+        status.className = 'pill pill--warn builder-round__status';
+        status.textContent = `⚠ À compléter${problems.length > 1 ? ` · ${problems.length}` : ''}`;
+        status.title = problems.join(' · ');
+      } else {
+        status.className = 'pill pill--green builder-round__status';
+        status.textContent = '✓ Prête';
+        status.title = 'Manche prête à être enregistrée';
+      }
+    }
+    block.classList.toggle('builder-round--ready', problems.length === 0);
+    block.classList.toggle('builder-round--todo', problems.length > 0);
+    if (problemEl) {
+      if (problems.length) {
+        problemEl.hidden = false;
+        problemEl.textContent = `À compléter : ${problems[0]}${problems.length > 1 ? ` (+${problems.length - 1})` : ''}`;
+      } else {
+        problemEl.hidden = true;
+        problemEl.textContent = '';
+      }
+    }
+    return problems;
+  }
+
+  // Reflète l'état de complétude dans l'en-tête du constructeur et la barre
+  // d'enregistrement collante (le bouton Enregistrer reste cliquable : la
+  // validation au clic garde ses toasts précis).
+  function refreshBuilderSummary() {
+    const blocks = $$('.builder-round');
+    let ready = 0;
+    blocks.forEach((b) => { if (updateRoundStatus(b).length === 0) ready += 1; });
+    const total = blocks.length;
+    const todo = total - ready;
+    const countEl = $('#builder-count');
+    if (countEl) countEl.textContent = `${total} manche${total > 1 ? 's' : ''}`;
+    const readyEl = $('#builder-ready');
+    if (readyEl) readyEl.textContent = `${ready} prête${ready > 1 ? 's' : ''}`;
+    const todoEl = $('#builder-todo');
+    if (todoEl) {
+      todoEl.hidden = todo === 0;
+      todoEl.textContent = `${todo} à compléter`;
+    }
+    const titleVal = $('#quiz-title') ? $('#quiz-title').value.trim() : '';
+    const savebar = $('#editor-savebar');
+    const sTitle = $('#savebar-title');
+    const sHint = $('#savebar-hint');
+    let msgTitle = 'Tout est prêt';
+    let msgHint = `${total} manche${total > 1 ? 's' : ''} prête${total > 1 ? 's' : ''} — tu peux enregistrer le quiz.`;
+    if (!titleVal) {
+      msgTitle = 'Titre du quiz manquant';
+      msgHint = "Donne un titre au quiz pour l'enregistrer.";
+    } else if (todo > 0) {
+      msgTitle = `${todo} manche${todo > 1 ? 's' : ''} à compléter`;
+      msgHint = "Complète les champs signalés avant d'enregistrer.";
+    }
+    if (sTitle) sTitle.textContent = msgTitle;
+    if (sHint) sHint.textContent = msgHint;
+    if (savebar) {
+      savebar.classList.toggle('editor-savebar--ready', !!titleVal && todo === 0);
+      savebar.classList.toggle('editor-savebar--warn', !titleVal || todo > 0);
+    }
   }
 
   // Affiche la sélection d'extrait courant d'une manche (pochette, titre, écoute).
@@ -757,6 +955,7 @@
     return (
       `<div class="option-input-row">` +
       `<input type="radio" name="correct-${n}" value="${i}" aria-label="Bonne réponse : proposition ${i + 1}" ${checked ? 'checked' : ''} />` +
+      `<span class="option-swatch" data-c="${i % 6}" aria-hidden="true">${OPTION_SHAPES[i % 6]}</span>` +
       `<input class="r-opt" aria-label="Proposition ${i + 1}" placeholder="Proposition ${i + 1}" value="${escapeHtml(value || '')}" />` +
       `</div>`
     );
@@ -788,12 +987,14 @@
       block.parentNode.insertBefore(block.nextElementSibling, block);
     }
     renumberRounds();
+    refreshBuilderSummary();
   }
 
   function removeRound(block) {
     if ($$('.builder-round').length <= 1) { toast('Il faut au moins une manche.', 'error'); return; }
     block.remove();
     renumberRounds();
+    refreshBuilderSummary();
   }
 
   // --- Recherche et aperçu d'extraits officiels dans le constructeur ------
@@ -848,6 +1049,7 @@
     delete block.dataset.previewArtist;
     stopEditorPreview();
     renderSelectedPreview(block);
+    refreshBuilderSummary();
   }
 
   function pickPreviewResult(block, index) {
@@ -865,6 +1067,7 @@
     if (answer && !answer.value.trim()) answer.value = `${r.title} — ${r.artist}`;
     $('.r-search-results', block).innerHTML = '';
     renderSelectedPreview(block);
+    refreshBuilderSummary();
     playEditorPreview(r.previewUrl);
   }
 
@@ -959,6 +1162,14 @@
     searchPreview(block);
   }
 
+  // Mise à jour en direct des pastilles/statuts de manche pendant la saisie.
+  function onBuilderRoundsInput(e) {
+    const block = e.target.closest ? e.target.closest('.builder-round') : null;
+    if (!block) return;
+    if (e.target.classList.contains('r-img')) renderImagePreview(block);
+    refreshBuilderSummary();
+  }
+
   function setBuilderOpen(open) {
     if (!open) stopEditorPreview();
     const builder = $('#builder');
@@ -989,6 +1200,7 @@
     $('#save-quiz').textContent = '💾 Enregistrer le quiz';
     $('#builder-heading').textContent = 'Nouveau quiz';
     stopEditorPreview();
+    refreshBuilderSummary();
   }
 
   async function editQuiz(id) {
@@ -1004,6 +1216,7 @@
       roundCount = 0;
       quiz.rounds.forEach((r) => addRoundBlock(BT_quizForm.fromApiRound(r)));
       $('#save-quiz').textContent = '💾 Mettre à jour';
+      refreshBuilderSummary();
       $('#builder').scrollIntoView({ behavior: 'smooth' });
     } catch (_) { toast('Erreur réseau.', 'error'); }
   }
@@ -1073,6 +1286,7 @@
       answerLabel: r.answerLabel,
     }));
     $('#save-quiz').textContent = '💾 Enregistrer le quiz';
+    refreshBuilderSummary();
     $('#builder').scrollIntoView({ behavior: 'smooth' });
   }
 
@@ -1121,68 +1335,18 @@
   async function saveQuiz() {
     const title = $('#quiz-title').value.trim();
     if (!title) { toast('Donne un titre au quiz.', 'error'); return; }
-    const rounds = [];
-    for (const block of $$('.builder-round')) {
-      // Mapping pur (testé dans src/quiz-form.test.ts) : ne garde que les
-      // propositions non vides et recale l'index de la bonne réponse dessus.
-      const rows = $$('.option-input-row', block).map((row) => {
-        const radio = $('input[type="radio"]', row);
-        return { value: $('.r-opt', row).value, checked: !!(radio && radio.checked) };
-      });
-      const { options, correctIndex } = BT_quizForm.mapOptions(rows);
-      const previewProvider = $('.r-preview-provider', block).value.trim();
-      const previewProviderId = $('.r-preview-provider-id', block).value.trim();
-      const previewUrl = $('.r-preview-url', block).value.trim();
-      const artworkUrl = $('.r-artwork-url', block).value.trim();
-      const hasPreview = !!(previewProvider && previewProviderId);
-      rounds.push({
-        youtube: $('.r-yt', block).value.trim(),
-        image: $('.r-img', block).value.trim(),
-        ...(hasPreview ? {
-          audioSource: 'preview',
-          previewProvider,
-          previewProviderId,
-          ...(previewUrl ? { previewUrl } : {}),
-          ...(artworkUrl ? { artworkUrl } : {}),
-        } : {}),
-        startSeconds: Number($('.r-start', block).value) || 0,
-        durationSeconds: Number($('.r-dur', block).value) || 20,
-        question: $('.r-q', block).value.trim(),
-        options,
-        correctIndex,
-        answerLabel: $('.r-answer', block).value.trim(),
-      });
-    }
+    // Même mapping pur que l'ancien saveQuiz (testé dans src/quiz-form.test.ts) :
+    // ne garde que les propositions non vides et recale l'index de la bonne réponse.
+    const rounds = $$('.builder-round').map(collectRound);
     if (rounds.length === 0) { toast('Ajoute au moins une manche.', 'error'); return; }
 
     // Validation claire, manche par manche (message précis plutôt que « quiz invalide »).
     for (let i = 0; i < rounds.length; i += 1) {
-      const r = rounds[i];
-      const num = i + 1;
-      // Lien YouTube FACULTATIF : vide = question de quiz sans musique. S'il est
-      // rempli, il doit être valide.
-      if (r.youtube && !BT_quizForm.parseYtId(r.youtube)) {
-        toast(`Manche ${num} : lien YouTube invalide (laisse vide pour une question sans musique).`, 'error'); return;
+      const problems = roundProblems(rounds[i]);
+      if (problems.length) {
+        toast(`Manche ${i + 1} : ${problems[0]}`, 'error');
+        return;
       }
-      if (r.image && !/^https?:\/\/.+/i.test(r.image)) {
-        toast(`Manche ${num} : URL d'image invalide (doit commencer par http:// ou https://).`, 'error'); return;
-      }
-      if (r.audioSource === 'preview') {
-        if (!r.previewProvider || !r.previewProviderId) {
-          toast(`Manche ${num} : extrait officiel incomplet — relance la recherche et choisis un résultat.`, 'error'); return;
-        }
-        if (r.previewUrl && !/^https?:\/\/.+/i.test(r.previewUrl)) {
-          toast(`Manche ${num} : URL d'extrait invalide.`, 'error'); return;
-        }
-        if (r.artworkUrl && !/^https?:\/\/.+/i.test(r.artworkUrl)) {
-          toast(`Manche ${num} : URL de pochette invalide.`, 'error'); return;
-        }
-        if (r.durationSeconds > 30) {
-          toast(`Manche ${num} : un extrait officiel est limité à 30 secondes.`, 'error'); return;
-        }
-      }
-      if (r.options.length < 2) { toast(`Manche ${num} : ajoute au moins 2 propositions.`, 'error'); return; }
-      if (!r.question) { toast(`Manche ${num} : écris la question posée.`, 'error'); return; }
     }
     const editingId = state.editingQuizId;
     const btn = $('#save-quiz');
@@ -1255,28 +1419,73 @@
     }
   }
 
+  // Badges de manche (main la plus rapide, au buzzer, carton plein…) — même
+  // vocabulaire que l'écran public, réutilisé sur la révélation de l'hôte.
+  function renderResultBadges(container, p) {
+    if (!container) return;
+    const badges = [];
+    if (p.fastest && p.fastest.name) badges.push(`⚡ Main la plus rapide : ${p.fastest.name}`);
+    if (p.slowest && p.slowest.name && (!p.fastest || p.slowest.name !== p.fastest.name)) {
+      if (p.slowestNoAnswer) badges.push(`😴 N'a pas répondu : ${p.slowest.name}`);
+      else if (p.atBuzzer) badges.push(`🍀 Au buzzer : ${p.slowest.name}`);
+      else badges.push(`🐢 Main la plus lente : ${p.slowest.name}`);
+    }
+    if (p.soloCorrect) badges.push(`🧠 Seul contre tous : ${p.soloCorrect}`);
+    if (p.allCorrect) badges.push('🎯 Carton plein — tout le monde a trouvé !');
+    else if (p.noneCorrect) badges.push("🥅 Personne n'a trouvé !");
+    if (p.topTrap) badges.push(`🃏 Piège du jour : ${p.topTrap}`);
+    if (!badges.length) {
+      container.hidden = true;
+      container.innerHTML = '';
+      return;
+    }
+    container.innerHTML = badges.map((b) => `<span class="fastest-badge">${escapeHtml(b)}</span>`).join('');
+    container.hidden = false;
+  }
+
+  function renderResultProgress(p) {
+    const el = $('#result-progress');
+    if (!el) return;
+    const idx = p.roundIndex != null
+      ? p.roundIndex
+      : (state.round ? state.round.roundIndex : null);
+    const total = p.totalRounds != null
+      ? p.totalRounds
+      : (state.round ? state.round.totalRounds : null);
+    if (idx != null && total != null) el.textContent = `Manche ${idx + 1} / ${total}`;
+    else el.textContent = 'Manche';
+  }
+
   // --- Événements Socket --------------------------------------------------
   socket.on(BT_EVENTS.HOST_ROOM_CREATED, (p) => {
     state.code = p.code;
     state.hostToken = p.hostToken;
     state.roomMode = p.mode || 'solo';
+    state.roomCombo = p.combo !== false;
+    state.roomPlayerAudio = !!p.playerAudio;
+    state.totalRounds = p.totalRounds || null;
+    state.quizTitle = p.quizTitle || state.pendingQuizTitle || '';
+    state.lastQuizId = state.pendingQuizId || state.lastQuizId;
+    state.lastQuizTitle = state.quizTitle || state.lastQuizTitle;
     state.autoDelay = clampAutoDelay($('#auto-delay') ? $('#auto-delay').value : state.autoDelay);
     // On mémorise aussi le mode auto + le délai (purement côté hôte) pour les restaurer au rechargement.
-    localStorage.setItem('bt_host', JSON.stringify({ code: p.code, hostToken: p.hostToken, autoplay: state.autoplay, autoDelay: state.autoDelay }));
+    localStorage.setItem('bt_host', JSON.stringify({
+      code: p.code, hostToken: p.hostToken, autoplay: state.autoplay, autoDelay: state.autoDelay,
+      lastQuizId: state.lastQuizId, lastQuizTitle: state.lastQuizTitle,
+    }));
     enterLobby(p.quizTitle, p.players, p.teams);
   });
 
   socket.on(BT_EVENTS.HOST_SNAPSHOT, (p) => {
     state.code = p.code;
     state.roomMode = p.mode || 'solo';
+    state.roomPlayerAudio = !!p.playerAudio;
+    state.totalRounds = p.totalRounds || null;
+    state.quizTitle = p.quizTitle || state.quizTitle || '';
     if (p.state === 'lobby') {
       enterLobby(p.quizTitle, p.players, p.teams);
     } else if (p.state === 'ended') {
-      show('screen-ended');
-      window.App.renderPodium($('#final-podium'), p.leaderboard, null);
-      const rest = p.leaderboard.slice(3);
-      if (rest.length) renderLeaderboard($('#final-leaderboard'), rest, null);
-      else $('#final-leaderboard').innerHTML = '';
+      showEnded(p.leaderboard, [], { totalRounds: p.totalRounds || state.totalRounds });
       presentScene('ended', { leaderboard: p.leaderboard });
     } else {
       // En pleine partie : on montre le classement, l'hôte relance la manche suivante.
@@ -1284,6 +1493,8 @@
       $('#result-answer').textContent = 'Reprise de la partie…';
       const resumedArtwork = $('#result-artwork');
       if (resumedArtwork) { resumedArtwork.hidden = true; resumedArtwork.removeAttribute('src'); }
+      renderResultBadges($('#result-badges'), {});
+      renderResultProgress({ roundIndex: p.currentRoundIndex, totalRounds: p.totalRounds });
       renderLeaderboard($('#result-leaderboard'), p.leaderboard, null);
       $('#next-round').style.display = '';
       $('#end-game').style.display = '';
@@ -1427,6 +1638,8 @@
       });
       const unit = state.roomMode === 'teams' ? 'équipes ont trouvé' : 'ont trouvé';
       $('#result-correct-count').textContent = `${p.correctCount} / ${p.totalPlayers} ${unit}`;
+      renderResultBadges($('#result-badges'), p);
+      renderResultProgress(p);
       renderLeaderboard($('#result-leaderboard'), p.leaderboard, null);
       $('#next-round').style.display = state.autoplay || p.isLastRound ? 'none' : '';
       if (state.autoplay) startAutoNext(p.isLastRound);
@@ -1465,6 +1678,8 @@
     if (skippedArtwork) { skippedArtwork.hidden = true; skippedArtwork.removeAttribute('src'); }
     $('#result-distribution').innerHTML = '';
     $('#result-correct-count').textContent = '';
+    renderResultBadges($('#result-badges'), {});
+    renderResultProgress(p);
     renderLeaderboard($('#result-leaderboard'), p.leaderboard, null);
     $('#next-round').style.display = state.autoplay || p.isLastRound ? 'none' : '';
     if (state.autoplay) startAutoNext(p.isLastRound);
@@ -1508,20 +1723,58 @@
     if (hint) hint.style.display = 'none';
   }
 
-  socket.on(BT_EVENTS.GAME_ENDED, (p) => {
+  // Écran de fin : podium en scène, palmarès dédié, classement complet et
+  // récapitulatif de la partie (mêmes composants que l'écran public).
+  function showEnded(leaderboard, awards, meta) {
     cancelAutoNext();
     show('screen-ended');
-    window.App.renderPodium($('#final-podium'), p.leaderboard, null);
-    const rest = p.leaderboard.slice(3);
-    if (rest.length) renderLeaderboard($('#final-leaderboard'), rest, null);
-    else $('#final-leaderboard').innerHTML = '';
-    window.App.renderAwards($('#final-awards'), p.awards);
+    const entries = leaderboard || [];
+    const totalRounds = (meta && meta.totalRounds) != null
+      ? meta.totalRounds
+      : (state.round ? state.round.totalRounds : state.totalRounds);
+    const rounds = Number(totalRounds) || 0;
+    const awardsCount = (awards || []).length;
+    const unit = state.roomMode === 'teams'
+      ? `équipe${entries.length > 1 ? 's' : ''}`
+      : `joueur${entries.length > 1 ? 's' : ''}`;
+    window.App.renderPodium($('#final-podium'), entries, null);
+    renderLeaderboard($('#final-leaderboard'), entries, null);
+    window.App.renderAwards($('#final-awards'), awards);
+    const metaEl = $('#final-meta');
+    if (metaEl) {
+      const bits = [`${entries.length} ${unit}`];
+      if (rounds) bits.push(`${rounds} manche${rounds > 1 ? 's' : ''}`);
+      bits.push(`${awardsCount} récompense${awardsCount > 1 ? 's' : ''}`);
+      metaEl.textContent = bits.join(' · ');
+    }
+    const countEl = $('#final-player-count');
+    if (countEl) countEl.textContent = `${entries.length} ${unit}`;
+  }
+
+  function replayLastQuiz() {
+    const id = state.lastQuizId || state.pendingQuizId;
+    if (!id) { goHome(); return; }
+    openRoomConfig(id, state.lastQuizTitle || state.quizTitle || state.pendingQuizTitle || 'Quiz');
+  }
+
+  function goHome() {
+    cancelAutoNext();
+    cancelAutoSkip();
+    stopClip();
+    show('screen-home');
+    loadQuizzes();
+    presentScene('idle');
+  }
+
+  socket.on(BT_EVENTS.GAME_ENDED, (p) => {
+    cancelAutoNext();
+    showEnded(p.leaderboard, p.awards, { totalRounds: state.round ? state.round.totalRounds : state.totalRounds });
     window.App.confetti();
     window.App.Sound.fanfare();
     presentScene('ended', {
       leaderboard: p.leaderboard,
       awards: p.awards,
-      totalRounds: state.round ? state.round.totalRounds : undefined,
+      totalRounds: state.round ? state.round.totalRounds : state.totalRounds,
     });
     localStorage.removeItem('bt_host');
   });
@@ -1550,8 +1803,23 @@
   });
 
   // --- Écrans -------------------------------------------------------------
+  function renderLobbyRecap() {
+    const recap = $('#lobby-recap');
+    if (!recap) return;
+    const parts = [
+      state.roomMode === 'teams' ? '👥 Équipes' : '👤 Individuel',
+      state.roomCombo ? '🔥 Combo activé' : 'Sans combo',
+    ];
+    if (state.roomPlayerAudio) parts.push('🎧 Son sur les téléphones');
+    if (state.autoplay) parts.push('🎮 Partie automatique');
+    if (state.manualReveal && !state.autoplay) parts.push('🎬 Révélation manuelle');
+    if (state.totalRounds) parts.push(`${state.totalRounds} manche${state.totalRounds > 1 ? 's' : ''}`);
+    recap.textContent = parts.join('  ·  ');
+  }
+
   function enterLobby(quizTitle, players, teams) {
     show('screen-lobby');
+    state.quizTitle = quizTitle || state.quizTitle || '';
     const suffix = (state.roomMode === 'teams' ? ' · mode équipes' : '') + (state.autoplay ? ' · auto 🎮' : '');
     $('#lobby-quiz-title').textContent = (quizTitle || '') + suffix;
     // Mode auto : rappelle à l'hôte de rejoindre sur son téléphone (il joue aussi).
@@ -1620,6 +1888,19 @@
     const can = players.length > 0;
     $('#start-game').disabled = !can;
     $('#start-hint').textContent = can ? 'Prêt à démarrer quand tu veux.' : "En attente d'au moins un joueur…";
+    const teamSummary = $('#lobby-teams-summary');
+    if (teamSummary) {
+      const list = teams || [];
+      if (state.roomMode === 'teams' && list.length) {
+        const members = list.reduce((sum, t) => sum + (Number(t.memberCount) || 0), 0);
+        teamSummary.hidden = false;
+        teamSummary.textContent = `${list.length} équipe${list.length > 1 ? 's' : ''} · ${members} joueur${members > 1 ? 's' : ''} réparti${members > 1 ? 's' : ''}`;
+      } else {
+        teamSummary.hidden = true;
+        teamSummary.textContent = '';
+      }
+    }
+    renderLobbyRecap();
 
     // Reflète les arrivées/départs sur l'écran public tant qu'on est au lobby.
     if (pres.scene === 'lobby') {
@@ -1751,6 +2032,7 @@
 
   function openRoomConfig(quizId, quizTitle) {
     state.pendingQuizId = quizId;
+    state.pendingQuizTitle = quizTitle || '';
     $('#room-config-title').textContent = `Configurer « ${quizTitle} »`;
     $('#auto-delay-row').style.display = state.autoplay ? '' : 'none';
     updateRoomSummary();
@@ -1822,6 +2104,10 @@
   $('#add-round').onclick = () => addRoundBlock();
   $('#builder-rounds').addEventListener('click', onBuilderRoundsClick);
   $('#builder-rounds').addEventListener('keydown', onBuilderRoundsKeydown);
+  $('#builder-rounds').addEventListener('input', onBuilderRoundsInput);
+  $('#builder-rounds').addEventListener('change', onBuilderRoundsInput);
+  const quizTitleInput = $('#quiz-title');
+  if (quizTitleInput) quizTitleInput.addEventListener('input', refreshBuilderSummary);
   $('#save-quiz').onclick = saveQuiz;
   setupPreviewAudio();
   // Le bouton mute global (common.js) bascule aussi les lecteurs natifs.
@@ -1855,6 +2141,10 @@
   $('#end-game').onclick = () => { cancelAutoNext(); socket.emit(BT_EVENTS.HOST_END_GAME); };
   $('#cancel-game').onclick = cancelGame;
   $('#cancel-game-2').onclick = cancelGame;
+  const replayGameBtn = $('#replay-game');
+  if (replayGameBtn) replayGameBtn.onclick = replayLastQuiz;
+  const homeGameBtn = $('#home-game');
+  if (homeGameBtn) homeGameBtn.onclick = goHome;
   $('#auto-delay').addEventListener('change', () => { state.autoDelay = clampAutoDelay($('#auto-delay').value); $('#auto-delay').value = state.autoDelay; updateRoomSummary(); });
   $('#room-config-confirm').onclick = confirmRoomConfig;
   $('#room-config-cancel').onclick = closeRoomConfig;
@@ -1896,7 +2186,9 @@
     const raw = localStorage.getItem('bt_host');
     if (!raw) return;
     try {
-      const { code, hostToken, autoplay, autoDelay } = JSON.parse(raw);
+      const { code, hostToken, autoplay, autoDelay, lastQuizId, lastQuizTitle } = JSON.parse(raw);
+      if (lastQuizId) state.lastQuizId = lastQuizId;
+      if (lastQuizTitle) state.lastQuizTitle = lastQuizTitle;
       if (code && hostToken) {
         state.hostToken = hostToken;
         state.autoplay = !!autoplay;
