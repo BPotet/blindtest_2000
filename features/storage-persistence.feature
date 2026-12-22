@@ -1,53 +1,52 @@
-# lang: fr
-Fonctionnalité: Stockage persistant, démonstrations et démarrage résilient
+Feature: Stockage persistant, démonstrations et démarrage résilient
   Les quiz et comptes hôtes vivent en mémoire par défaut ou dans PostgreSQL si
   DATABASE_URL est configuré. Au démarrage, une base indisponible ou lente ne
   doit jamais empêcher le serveur de répondre au health check.
 
-  Contexte:
+  Background:
     Le stockage implémente l'interface QuizRepository avec une version mémoire
     et une version PostgreSQL.
 
-  Scénario: Quiz de démonstration livrés d'origine
-    Étant donné un stockage mémoire neuf
-    Quand un hôte liste ses quiz
-    Alors les deux démonstrations "Tubes intemporels" (5 manches) et "Spécial années 80" (3 manches) sont présentes
-    Et elles sont marquées isDemo: true et visibles par tous les hôtes
+  Scenario: Quiz de démonstration livrés d'origine
+    Given un stockage mémoire neuf
+    When un hôte liste ses quiz
+    Then les deux démonstrations "Tubes intemporels" (5 manches) et "Spécial années 80" (3 manches) sont présentes
+    And elles sont marquées isDemo: true et visibles par tous les hôtes
 
-  Scénario: Isolation des playlists par propriétaire
-    Étant donné deux hôtes Alice et Bob ayant chacun créé une playlist
-    Quand Alice liste ses quiz
-    Alors elle voit sa playlist et les démonstrations, jamais celle de Bob
-    Et canAccessQuiz autorise les démonstrations à tous et les playlists seulement à leur propriétaire
+  Scenario: Isolation des playlists par propriétaire
+    Given deux hôtes Alice et Bob ayant chacun créé une playlist
+    When Alice liste ses quiz
+    Then elle voit sa playlist et les démonstrations, jamais celle de Bob
+    And canAccessQuiz autorise les démonstrations à tous et les playlists seulement à leur propriétaire
 
-  Scénario: Identifiants de manches et attribution
-    Quand un quiz est créé ou mis à jour avec plusieurs manches
-    Alors les manches reçoivent des identifiants déterministes r1, r2, etc.
-    Et un quiz créé ou dupliqué est rattaché à l'identifiant du compte hôte
+  Scenario: Identifiants de manches et attribution
+    When un quiz est créé ou mis à jour avec plusieurs manches
+    Then les manches reçoivent des identifiants déterministes r1, r2, etc.
+    And un quiz créé ou dupliqué est rattaché à l'identifiant du compte hôte
 
-  Scénario: Comptes utilisateurs en mémoire
-    Quand un utilisateur est créé ou remplacé par upsert
-    Alors la recherche par nom est insensible à la casse
-    Et un upsert met à jour le hash sans créer de doublon
-    Et createUser refuse un nom déjà pris sans écraser le hash existant
+  Scenario: Comptes utilisateurs en mémoire
+    When un utilisateur est créé ou remplacé par upsert
+    Then la recherche par nom est insensible à la casse
+    And un upsert met à jour le hash sans créer de doublon
+    And createUser refuse un nom déjà pris sans écraser le hash existant
 
-  Scénario: Persistance PostgreSQL quand DATABASE_URL est défini
-    Étant donné une base PostgreSQL configurée
-    Quand le stockage PostgreSQL s'initialise
-    Alors il crée les tables users et quizzes si absentes, ajoute la colonne owner_id manquante et l'index unique lower(username)
-    Et il réinjecte les quiz de démonstration à chaque initialisation
-    Et les comptes et playlists survivent aux redémarrages
-    Et les noms d'utilisateurs restent uniques sans tenir compte de la casse
+  Scenario: Persistance PostgreSQL quand DATABASE_URL est défini
+    Given une base PostgreSQL configurée
+    When le stockage PostgreSQL s'initialise
+    Then il crée les tables users et quizzes si absentes, ajoute la colonne owner_id manquante et l'index unique lower(username)
+    And il réinjecte les quiz de démonstration à chaque initialisation
+    And les comptes et playlists survivent aux redémarrages
+    And les noms d'utilisateurs restent uniques sans tenir compte de la casse
 
-  Scénario: Bascule automatique en mémoire au démarrage
-    Étant donné une base configurée mais injoignable ou dont l'initialisation ne répond jamais
-    Quand le serveur démarre avec un délai maximal de 8 secondes par étape
-    Alors il bascule sur un stockage mémoire fonctionnel
-    Et le compte admin est créé malgré tout
-    Et le serveur peut écouter et répondre à GET /api/health avec status ok
+  Scenario: Bascule automatique en mémoire au démarrage
+    Given une base configurée mais injoignable ou dont l'initialisation ne répond jamais
+    When le serveur démarre avec un délai maximal de 8 secondes par étape
+    Then il bascule sur un stockage mémoire fonctionnel
+    And le compte admin est créé malgré tout
+    And le serveur peut écouter et répondre à GET /api/health avec status ok
 
-  Scénario: Nettoyage des salles inactives ou terminées
-    Étant donné une salle terminée ou sans activité depuis plus de 3 heures
-    Quand le nettoyage périodique s'exécute
-    Alors la salle est supprimée du gestionnaire de salles
-    Et une salle encore active récente est conservée
+  Scenario: Nettoyage des salles inactives ou terminées
+    Given une salle terminée ou sans activité depuis plus de 3 heures
+    When le nettoyage périodique s'exécute
+    Then la salle est supprimée du gestionnaire de salles
+    And une salle encore active récente est conservée
