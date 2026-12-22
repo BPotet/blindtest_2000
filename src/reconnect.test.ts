@@ -4,6 +4,12 @@ import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
 import { buildServer, type BuiltServer } from './server';
 import { hashPassword, type AuthConfig } from './auth';
 
+const ACCEPT_YOUTUBE = {
+  async validate(videoId: string) {
+    return { videoId, ok: true, verified: true, code: 'ok' as const, message: 'OK' };
+  },
+};
+
 // Résilience réseau de bout en bout (vrais sockets) : un joueur dont le
 // téléphone perd la connexion en pleine manche et revient via player:reconnect
 // retrouve son état sans rien casser — réponse conservée (jamais recomptée),
@@ -65,7 +71,8 @@ async function openRoomWithAlice(): Promise<{
 }
 
 beforeAll(async () => {
-  server = buildServer({ authConfig });
+  server = buildServer({
+    youtubeValidator: ACCEPT_YOUTUBE, authConfig });
   await server.quizRepo.upsertUser('admin', hashPassword('admin'));
   await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
   port = (server.httpServer.address() as AddressInfo).port;

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { PreviewService, normalizePreviewText } from './previews';
 import { cleanTitle, type YouTubeSearchResult } from './youtube-import';
 import { ImageResolver } from './images';
+import type { YouTubeValidator } from './youtube-availability';
 import type { PreviewProvider, PreviewSearchResult } from '../types';
 
 // Génération de quiz par IA : un LLM OpenAI-compatible propose des morceaux ou
@@ -59,6 +60,8 @@ export interface QuizGeneratorOptions {
   fetchFn?: typeof fetch;
   previewService: PreviewService;
   youtubeSearch?: YouTubeSearcher | null;
+  /** Vérificateur de disponibilité/audio YouTube (injectable pour les tests). */
+  youtubeValidator: YouTubeValidator;
   /** Timeout d'un appel LLM (ms). Défaut : 45 s (lots bornés). */
   timeoutMs?: number;
   /** Nombre de retries après le premier essai (429 / 5xx / réseau). Défaut : 1. */
@@ -99,6 +102,7 @@ export type SkipReason =
   | 'duplicate'
   | 'no_audio_source'
   | 'youtube_failed'
+  | 'youtube_unavailable'
   | 'image_unavailable'
   | 'incoherent_round';
 
@@ -435,22 +439,28 @@ const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const YT_DERIVATIVE_RE =
   /\b(karaoke|karaok[ée]|tribute|hommage|cover|reprise|8[- ]?bit|lullaby|berceuse|music box|nightcore|sped up|slowed|reverb|piano cover|guitar cover|remix|megamix|mashup)\b/i;
 
-function pickYouTubeResult(
+function pickYouTubeResults(
   candidate: { title: string; artist: string },
   results: YouTubeSearchResult[],
   usedIds: Set<string>,
-): YouTubeSearchResult | null {
+): YouTubeSearchResult[] {
+  const matches: YouTubeSearchResult[] = [];
+  const seen = new Set<string>();
   for (const result of results) {
     const videoId = String(result?.videoId ?? '').trim();
     const rawTitle = String(result?.title ?? '').trim();
-    if (!YT_ID_RE.test(videoId) || usedIds.has(videoId) || !rawTitle) continue;
+    if (!YT_ID_RE.test(videoId) || usedIds.has(videoId) || seen.has(videoId) || !rawTitle) continue;
     if (YT_DERIVATIVE_RE.test(rawTitle)) continue;
     const cleaned = cleanTitle(rawTitle) || rawTitle;
     if (!coversTokens(candidate.title, cleaned) && !coversTokens(candidate.title, rawTitle)) continue;
-    return { videoId, title: cleaned };
+    seen.add(videoId);
+    matches.push({ videoId, title: cleaned });
   }
-  return null;
+  return matches;
 }
+
+/** Nombre maximal de vidéos YouTube candidates vérifiées pour une même manche. */
+const MAX_YOUTUBE_VALIDATIONS = 5;
 
 // ---- Prompt ---------------------------------------------------------------
 
@@ -677,9 +687,10 @@ export async function resolveGeneratedCandidate(params: {
   durationSeconds: number;
   previewService: PreviewService;
   youtubeSearch: YouTubeSearcher | null;
+  youtubeValidator: YouTubeValidator;
   used: UsedTrackRegistry;
 }): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate }> {
-  const { candidate, durationSeconds, previewService, youtubeSearch, used } = params;
+  const { candidate, durationSeconds, previewService, youtubeSearch, youtubeValidator, used } = params;
   const base = { title: candidate.title, artist: candidate.artist };
 
   // 1) Extraits officiels d'abord (iTunes primaire, Deezer repli via PreviewService).
@@ -759,13 +770,43 @@ export async function resolveGeneratedCandidate(params: {
       skip: { ...base, reason: 'youtube_failed', detail: 'Recherche YouTube en échec.' },
     };
   }
-  const ytMatch = pickYouTubeResult(candidate, ytResults, used.selectedYoutubeIds);
-  if (!ytMatch) {
+  const ytMatches = pickYouTubeResults(candidate, ytResults, used.selectedYoutubeIds);
+  if (ytMatches.length === 0) {
     return {
       skip: {
         ...base,
         reason: 'no_audio_source',
         detail: 'Aucun extrait officiel ni vidéo YouTube fiable trouvé.',
+      },
+    };
+  }
+  // Chaque vidéo candidate est vérifiée côté serveur (lisible en iframe + piste
+  // audio détectée). On essaie les résultats suivants si la première est refusée,
+  // mais on n'accepte jamais une vidéo dont l'audio n'est pas confirmé — y
+  // compris une vérification incertaine (réseau/timeout/mur anti-bot).
+  let lastRejection = '';
+  let ytMatch: YouTubeSearchResult | null = null;
+  for (const match of ytMatches.slice(0, MAX_YOUTUBE_VALIDATIONS)) {
+    let verdict;
+    try {
+      verdict = await youtubeValidator.validate(match.videoId);
+    } catch {
+      lastRejection = 'Vérification YouTube en échec.';
+      continue;
+    }
+    if (!verdict.ok) {
+      lastRejection = verdict.message || 'Vidéo YouTube non lisible avec son.';
+      continue;
+    }
+    ytMatch = match;
+    break;
+  }
+  if (!ytMatch) {
+    return {
+      skip: {
+        ...base,
+        reason: 'youtube_unavailable',
+        detail: lastRejection || 'Aucune vidéo YouTube lisible avec son trouvée.',
       },
     };
   }
@@ -879,6 +920,7 @@ export async function resolveGeneratedImageCandidate(params: {
 export class QuizGenerator {
   private readonly previewService: PreviewService;
   private readonly youtubeSearch: YouTubeSearcher | null;
+  private readonly youtubeValidator: YouTubeValidator;
   private readonly imageResolver: ImageResolver;
   private readonly client: OpenAiCompatibleClient;
   private readonly configuredMaxLlmCalls: number | undefined;
@@ -886,6 +928,7 @@ export class QuizGenerator {
   constructor(opts: QuizGeneratorOptions) {
     this.previewService = opts.previewService;
     this.youtubeSearch = opts.youtubeSearch ?? null;
+    this.youtubeValidator = opts.youtubeValidator;
     this.imageResolver = opts.imageResolver ?? new ImageResolver();
     this.client = new OpenAiCompatibleClient({
       apiKey: opts.apiKey,
@@ -1044,6 +1087,7 @@ export class QuizGenerator {
                 durationSeconds,
                 previewService: this.previewService,
                 youtubeSearch: this.youtubeSearch,
+                youtubeValidator: this.youtubeValidator,
                 used,
               });
         if (resolved.skip) {

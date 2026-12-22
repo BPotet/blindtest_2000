@@ -19,6 +19,7 @@ import {
   type YouTubeSearcher,
 } from './ai-quiz';
 import { ImageResolver } from './images';
+import type { YouTubeValidator } from './youtube-availability';
 import { PreviewService, normalizePreviewText } from './previews';
 import { parseYouTubeId } from './youtube';
 import type { PreviewProvider } from '../types';
@@ -128,6 +129,8 @@ export interface AiQuizChatOptions {
   fetchFn?: typeof fetch;
   previewService: PreviewService;
   youtubeSearch?: YouTubeSearcher | null;
+  /** Vérificateur de disponibilité/audio YouTube (injectable pour les tests). */
+  youtubeValidator: YouTubeValidator;
   timeoutMs?: number;
   maxRetries?: number;
   retryDelayMs?: number;
@@ -540,6 +543,7 @@ function skipReasonLabel(reason: SkippedCandidate['reason']): string {
   if (reason === 'invalid_llm_round') return 'proposition IA invalide';
   if (reason === 'duplicate') return 'doublon';
   if (reason === 'youtube_failed') return 'recherche YouTube en échec';
+  if (reason === 'youtube_unavailable') return 'vidéo YouTube indisponible ou non vérifiée';
   if (reason === 'no_audio_source') return 'aucun extrait vérifié';
   if (reason === 'image_unavailable') return 'image indisponible';
   if (reason === 'incoherent_round') return 'question et propositions incohérentes';
@@ -855,12 +859,14 @@ function roundSkipIdentity(round: AiChatRound): { title: string; artist: string 
 export class AiQuizChat {
   private readonly previewService: PreviewService;
   private readonly youtubeSearch: YouTubeSearcher | null;
+  private readonly youtubeValidator: YouTubeValidator;
   private readonly imageResolver: ImageResolver;
   private readonly client: OpenAiCompatibleClient;
 
   constructor(opts: AiQuizChatOptions) {
     this.previewService = opts.previewService;
     this.youtubeSearch = opts.youtubeSearch ?? null;
+    this.youtubeValidator = opts.youtubeValidator;
     this.imageResolver = opts.imageResolver ?? new ImageResolver();
     this.client = new OpenAiCompatibleClient({
       apiKey: opts.apiKey,
@@ -938,6 +944,7 @@ export class AiQuizChat {
                 durationSeconds: 20,
                 previewService: this.previewService,
                 youtubeSearch: this.youtubeSearch,
+                youtubeValidator: this.youtubeValidator,
                 used,
               });
           if (resolved.skip) {
@@ -1011,6 +1018,7 @@ export class AiQuizChat {
               durationSeconds: current.durationSeconds > 0 ? current.durationSeconds : 20,
               previewService: this.previewService,
               youtubeSearch: this.youtubeSearch,
+              youtubeValidator: this.youtubeValidator,
               used: tentativeUsed,
             });
         if (resolved.skip) {

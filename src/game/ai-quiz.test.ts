@@ -13,6 +13,13 @@ import {
 } from './ai-quiz';
 import { PreviewService } from './previews';
 import { ImageResolver } from './images';
+import type { YouTubeValidator } from './youtube-availability';
+
+const ACCEPT_YOUTUBE = {
+  async validate(videoId: string) {
+    return { videoId, ok: true, verified: true, code: 'ok' as const, message: 'OK' };
+  },
+};
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -101,6 +108,7 @@ function makeGenerator(
     maxRetries?: number;
     timeoutMs?: number;
     imageResolver?: ImageResolver;
+    youtubeValidator?: YouTubeValidator;
   } = {},
 ) {
   const previewService = new PreviewService({
@@ -108,6 +116,7 @@ function makeGenerator(
     cacheTtlMs: 60_000,
   });
   return new QuizGenerator({
+    youtubeValidator: opts.youtubeValidator ?? ACCEPT_YOUTUBE,
     apiKey: 'sk-test-secret',
     model: 'modele-test',
     baseUrl: 'https://llm.test/v1',
@@ -160,6 +169,7 @@ function makeCatalogueGenerator(
     cacheTtlMs: 0,
   });
   return new QuizGenerator({
+    youtubeValidator: ACCEPT_YOUTUBE,
     apiKey: 'sk-test-secret',
     model: 'modele-test',
     baseUrl: 'https://llm.test/v1',
@@ -359,6 +369,7 @@ describe('QuizGenerator — résolution des extraits', () => {
     const previews = previewFetch({ itunes: [], deezer: [deezerTrack()] });
     const previewService = new PreviewService({ fetchFn: previews as unknown as typeof fetch });
     const generator = new QuizGenerator({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       previewService,
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -415,6 +426,56 @@ describe('QuizGenerator — résolution des extraits', () => {
     });
     expect(round.previewProvider).toBeUndefined();
     expect(round.previewUrl).toBeUndefined();
+  });
+
+  it('essaie les vidéos YouTube suivantes quand la première est refusée (sans audio)', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const youtubeSearch = vi.fn(async () => [
+      { videoId: 'fJ9rUzIMcZQ', title: 'Queen - Bohemian Rhapsody (Official Video)' },
+      { videoId: 'djV11Xbc914', title: 'Queen - Bohemian Rhapsody (Live)' },
+    ]);
+    const validate = vi.fn(async (videoId: string) => (
+      videoId === 'fJ9rUzIMcZQ'
+        ? { videoId, ok: false, verified: true, code: 'no_audio' as const, message: 'Aucune piste audio.' }
+        : { videoId, ok: true, verified: true, code: 'ok' as const, message: 'OK' }
+    ));
+    const generator = makeGenerator(llmFetch, {
+      previews: {},
+      youtubeSearch,
+      youtubeValidator: { validate },
+    });
+    const result = await generator.generate({ theme: 'Queen', count: 1 });
+    expect(result.rounds[0]).toMatchObject({ youtube: 'djV11Xbc914', audioSource: 'youtube' });
+    expect(validate).toHaveBeenCalledTimes(2);
+  });
+
+  it('écarte une vidéo YouTube refusée ou non vérifiable avec la raison youtube_unavailable', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const youtubeSearch = vi.fn(async () => [
+      { videoId: 'fJ9rUzIMcZQ', title: 'Queen - Bohemian Rhapsody (Official Video)' },
+    ]);
+    const validate = vi.fn(async (videoId: string) => ({
+      videoId,
+      ok: false,
+      verified: false,
+      code: 'unverifiable' as const,
+      message: 'Impossible de confirmer la piste audio.',
+    }));
+    const generator = makeGenerator(llmFetch, {
+      previews: {},
+      youtubeSearch,
+      youtubeValidator: { validate },
+    });
+    try {
+      await generator.generate({ theme: 'Queen', count: 1 });
+      expect.unreachable('aurait dû échouer sans manche vérifiée');
+    } catch (err) {
+      expect(err).toBeInstanceOf(NoRoundsGeneratedError);
+      expect((err as NoRoundsGeneratedError).skipped[0]).toMatchObject({
+        reason: 'youtube_unavailable',
+        detail: 'Impossible de confirmer la piste audio.',
+      });
+    }
   });
 
   it('écarte un morceau sans source audio fiable et ne produit jamais de manche vide', async () => {
@@ -930,6 +991,7 @@ describe('QuizGenerator — manches image sans audio', () => {
       cacheTtlMs: 0,
     });
     const generator = new QuizGenerator({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       model: 'modele-test',
       baseUrl: 'https://llm.test/v1',
@@ -1082,6 +1144,7 @@ describe('QuizGenerator — manches image sans audio', () => {
       cacheTtlMs: 0,
     });
     const generator = new QuizGenerator({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,

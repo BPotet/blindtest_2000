@@ -6,6 +6,12 @@ import { hashPassword, type AuthConfig } from './auth';
 import { PreviewService } from './game/previews';
 import { EVENTS } from './events';
 
+const ACCEPT_YOUTUBE = {
+  async validate(videoId: string) {
+    return { videoId, ok: true, verified: true, code: 'ok' as const, message: 'OK' };
+  },
+};
+
 let server: BuiltServer;
 let port: number;
 let cookie: string;
@@ -134,7 +140,8 @@ beforeAll(async () => {
     fetchFn: fetchMock as unknown as typeof fetch,
     now: () => Date.now(),
   });
-  server = buildServer({ authConfig, previewService });
+  server = buildServer({
+    youtubeValidator: ACCEPT_YOUTUBE, authConfig, previewService });
   await server.quizRepo.upsertUser('admin', hashPassword('admin'));
   await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
   port = (server.httpServer.address() as AddressInfo).port;

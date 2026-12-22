@@ -4,6 +4,12 @@ import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
 import { buildServer, type BuiltServer } from './server';
 import { hashPassword, type AuthConfig } from './auth';
 
+const ACCEPT_YOUTUBE = {
+  async validate(videoId: string) {
+    return { videoId, ok: true, verified: true, code: 'ok' as const, message: 'OK' };
+  },
+};
+
 // Tests de concurrence de bout en bout (vrais sockets) : ils valident que la
 // couche Socket.IO tient les mêmes invariants que le moteur quand plusieurs
 // joueurs (et plusieurs parties) agissent EN MÊME TEMPS sur le réseau —
@@ -69,7 +75,8 @@ async function openRoomWithPlayers(
 }
 
 beforeAll(async () => {
-  server = buildServer({ authConfig });
+  server = buildServer({
+    youtubeValidator: ACCEPT_YOUTUBE, authConfig });
   await server.quizRepo.upsertUser('admin', hashPassword('admin'));
   await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
   port = (server.httpServer.address() as AddressInfo).port;

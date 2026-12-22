@@ -4,6 +4,12 @@ import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
 import { buildServer, type BuiltServer } from './server';
 import { hashPassword, type AuthConfig } from './auth';
 
+const ACCEPT_YOUTUBE = {
+  async validate(videoId: string) {
+    return { videoId, ok: true, verified: true, code: 'ok' as const, message: 'OK' };
+  },
+};
+
 let server: BuiltServer;
 let port: number;
 let cookie: string;
@@ -37,7 +43,8 @@ function once<T = any>(socket: ClientSocket, event: string, timeoutMs = 5000): P
 }
 
 beforeAll(async () => {
-  server = buildServer({ authConfig });
+  server = buildServer({
+    youtubeValidator: ACCEPT_YOUTUBE, authConfig });
   await server.quizRepo.upsertUser('admin', hashPassword('admin'));
   await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
   port = (server.httpServer.address() as AddressInfo).port;
@@ -796,7 +803,8 @@ describe('Import YouTube — actif (fetcher injecté)', () => {
   };
 
   beforeAll(async () => {
-    iServer = buildServer({ authConfig, youtubeFetcher: fakeFetcher });
+    iServer = buildServer({
+    youtubeValidator: ACCEPT_YOUTUBE, authConfig, youtubeFetcher: fakeFetcher });
     await iServer.quizRepo.upsertUser('admin', hashPassword('admin'));
     await new Promise<void>((resolve) => iServer.httpServer.listen(0, resolve));
     iPort = (iServer.httpServer.address() as AddressInfo).port;
@@ -877,7 +885,8 @@ describe('Anti-abus — rate limit sur l\'authentification (HTTP)', () => {
   let rlPort: number;
 
   beforeAll(async () => {
-    rlServer = buildServer({ authConfig });
+    rlServer = buildServer({
+    youtubeValidator: ACCEPT_YOUTUBE, authConfig });
     await rlServer.quizRepo.upsertUser('admin', hashPassword('admin'));
     await new Promise<void>((resolve) => rlServer.httpServer.listen(0, resolve));
     rlPort = (rlServer.httpServer.address() as AddressInfo).port;
@@ -905,5 +914,235 @@ describe('Anti-abus — rate limit sur l\'authentification (HTTP)', () => {
     expect(statuses.slice(0, 10).every((s) => s === 401)).toBe(true);
     expect(statuses[10]).toBe(429);
     expect(statuses[11]).toBe(429);
+  });
+});
+
+
+describe('Vérification YouTube — disponibilité et audio (HTTP)', () => {
+  let vServer: BuiltServer;
+  let vPort: number;
+  let vCookie: string;
+  const calls: string[] = [];
+
+  const verdicts: Record<string, {
+    ok: boolean;
+    verified: boolean;
+    code: 'ok' | 'no_audio' | 'embed_disabled' | 'unverifiable';
+    message: string;
+  }> = {
+    'djV11Xbc914': { ok: true, verified: true, code: 'ok', message: 'Lisible avec son — piste audio détectée.' },
+    'fJ9rUzIMcZQ': { ok: false, verified: true, code: 'no_audio', message: 'Cette vidéo YouTube ne contient aucune piste audio lisible.' },
+    'FTQbiNvZqaY': { ok: false, verified: true, code: 'embed_disabled', message: 'L’intégration de cette vidéo YouTube est désactivée par son auteur.' },
+    '9jK-NcRmVcw': { ok: false, verified: false, code: 'unverifiable', message: 'Impossible de confirmer la piste audio de cette vidéo YouTube.' },
+    'M7lc1UVf-VE': { ok: false, verified: false, code: 'unverifiable', message: 'Impossible de confirmer la piste audio de cette vidéo YouTube.' },
+  };
+
+  beforeAll(async () => {
+    vServer = buildServer({
+      authConfig,
+      youtubeValidator: {
+        async validate(videoId: string) {
+          calls.push(videoId);
+          return { videoId, ...(verdicts[videoId] ?? { ok: true, verified: true, code: 'ok', message: 'OK' }) };
+        },
+      },
+      youtubeFetcher: async () => [
+        { title: 'Titre Un', videoId: 'djV11Xbc914' },
+        { title: 'Titre Deux', videoId: 'fJ9rUzIMcZQ' },
+        { title: 'Titre Trois', videoId: 'FTQbiNvZqaY' },
+        { title: 'Titre Quatre', videoId: 'M7lc1UVf-VE' },
+      ],
+    });
+    await vServer.quizRepo.upsertUser('admin', hashPassword('admin'));
+    await new Promise<void>((resolve) => vServer.httpServer.listen(0, resolve));
+    vPort = (vServer.httpServer.address() as AddressInfo).port;
+    const loginRes = await fetch(`http://localhost:${vPort}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'admin' }),
+    });
+    vCookie = (/bt_session=[^;]+/.exec(loginRes.headers.get('set-cookie') ?? '') ?? [''])[0];
+  });
+
+  afterAll(async () => {
+    vServer.io.close();
+    await new Promise<void>((resolve) => vServer.httpServer.close(() => resolve()));
+  });
+
+  const round = (youtube: string, extra: Record<string, unknown> = {}) => ({
+    youtube,
+    startSeconds: 0,
+    durationSeconds: 20,
+    question: 'Quel est ce morceau ?',
+    options: ['A', 'B'],
+    correctIndex: 0,
+    answerLabel: 'A',
+    ...extra,
+  });
+  const postQuiz = (rounds: unknown[]) =>
+    fetch(`http://localhost:${vPort}/api/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: vCookie },
+      body: JSON.stringify({ title: 'Quiz validé', rounds }),
+    });
+
+  it('accepte une vidéo vérifiée lisible avec son (201)', async () => {
+    const res = await postQuiz([round('djV11Xbc914')]);
+    expect(res.status).toBe(201);
+  });
+
+  it('refuse une vidéo sans piste audio (422 youtube_unavailable + issue manche 1)', async () => {
+    const res = await postQuiz([round('fJ9rUzIMcZQ')]);
+    expect(res.status).toBe(422);
+    const body = (await res.json()) as any;
+    expect(body.error).toBe('youtube_unavailable');
+    expect(body.message).toContain('Manche 1 :');
+    expect(body.message).toContain('aucune piste audio');
+    expect(body.issues[0]).toMatchObject({ roundIndex: 0, videoId: 'fJ9rUzIMcZQ', code: 'no_audio' });
+  });
+
+  it('indique l’index 0-based correct pour la manche refusée', async () => {
+    const res = await postQuiz([round('djV11Xbc914'), round('FTQbiNvZqaY')]);
+    expect(res.status).toBe(422);
+    const body = (await res.json()) as any;
+    expect(body.message).toMatch(/^Manche 2 :/);
+    expect(body.issues).toEqual([
+      expect.objectContaining({ roundIndex: 1, videoId: 'FTQbiNvZqaY', code: 'embed_disabled' }),
+    ]);
+  });
+
+  it('accepte avec avertissement une vidéo non vérifiable (réseau/timeout)', async () => {
+    const res = await postQuiz([round('9jK-NcRmVcw')]);
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as any;
+    expect(body.warnings[0]).toMatchObject({
+      roundIndex: 0,
+      videoId: '9jK-NcRmVcw',
+      code: 'unverifiable',
+    });
+  });
+
+  it('ne valide pas une URL YouTube quand un extrait officiel est sélectionné en priorité', async () => {
+    calls.length = 0;
+    const res = await postQuiz([round('fJ9rUzIMcZQ', {
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '111',
+    })]);
+    expect(res.status).toBe(201);
+    expect(calls).not.toContain('fJ9rUzIMcZQ');
+  });
+
+  it('refuse aussi une mise à jour (PUT) avec une vidéo refusée', async () => {
+    const create = await postQuiz([round('djV11Xbc914')]);
+    const created = (await create.json()) as { id: string };
+    const put = await fetch(`http://localhost:${vPort}/api/quizzes/${created.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: vCookie },
+      body: JSON.stringify({ title: 'Titre modifié', rounds: [round('fJ9rUzIMcZQ')] }),
+    });
+    expect(put.status).toBe(422);
+    const body = (await put.json()) as any;
+    expect(body.error).toBe('youtube_unavailable');
+    const untouched = (await (await fetch(`http://localhost:${vPort}/api/quizzes/${created.id}`, { headers: { Cookie: vCookie } })).json()) as any;
+    expect(untouched.title).toBe('Quiz validé');
+  });
+
+  it('/api/youtube/verify exige une session, valide l’entrée et renvoie le verdict structuré', async () => {
+    const anon = await fetch(`http://localhost:${vPort}/api/youtube/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'dQw4w9WgXcQ' }),
+    });
+    expect(anon.status).toBe(401);
+    const bad = await fetch(`http://localhost:${vPort}/api/youtube/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: vCookie },
+      body: JSON.stringify({ url: 'https://example.com/not-youtube' }),
+    });
+    expect(bad.status).toBe(400);
+    const good = await fetch(`http://localhost:${vPort}/api/youtube/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: vCookie },
+      body: JSON.stringify({ url: 'https://www.youtube.com/watch?v=djV11Xbc914' }),
+    });
+    expect(good.status).toBe(200);
+    expect(await good.json()).toMatchObject({ videoId: 'djV11Xbc914', ok: true, verified: true, code: 'ok' });
+    const rejected = await fetch(`http://localhost:${vPort}/api/youtube/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: vCookie },
+      body: JSON.stringify({ url: 'fJ9rUzIMcZQ' }),
+    });
+    expect(rejected.status).toBe(200);
+    expect(await rejected.json()).toMatchObject({ ok: false, verified: true, code: 'no_audio' });
+  });
+
+  it('import : filtre les vidéos refusées/non vérifiées et renvoie les raisons en mode relecture', async () => {
+    const res = await fetch(`http://localhost:${vPort}/api/import/youtube`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: vCookie },
+      body: JSON.stringify({ url: 'https://www.youtube.com/playlist?list=PLgood12345678', title: 'Filtré', maxRounds: 4 }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    // Seule la vidéo `ok` (djV11...) est retenue ; les refusées et non vérifiables sont écartées.
+    expect(body.rounds).toHaveLength(1);
+    expect(body.rounds.map((r: any) => r.youtube)).toEqual(['djV11Xbc914']);
+    expect(body.skipped).toEqual(expect.arrayContaining([
+      expect.objectContaining({ videoId: 'fJ9rUzIMcZQ', title: 'Titre Deux', reason: 'no_audio' }),
+      expect.objectContaining({ videoId: 'FTQbiNvZqaY', title: 'Titre Trois', reason: 'embed_disabled' }),
+      expect.objectContaining({ videoId: 'M7lc1UVf-VE', title: 'Titre Quatre', reason: 'unverifiable' }),
+    ]));
+  });
+
+  it('import surprise : ne crée le quiz qu’avec les manches retenues et indique skippedCount', async () => {
+    const res = await fetch(`http://localhost:${vPort}/api/import/youtube`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: vCookie },
+      body: JSON.stringify({ url: 'https://www.youtube.com/playlist?list=PLgood12345678', title: 'Surprise filtrée', maxRounds: 4, save: true }),
+    });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as any;
+    expect(body.count).toBe(1);
+    expect(body.skippedCount).toBe(3);
+    expect(body.rounds).toBeUndefined();
+  });
+
+  it('import : 422 si aucune vidéo n’est lisible avec son', async () => {
+    const rejectAll = buildServer({
+      authConfig,
+      youtubeValidator: {
+        async validate(videoId: string) {
+          return { videoId, ok: false, verified: true, code: 'no_audio' as const, message: 'Aucune piste audio.' };
+        },
+      },
+      youtubeFetcher: async () => [
+        { title: 'Titre Un', videoId: 'djV11Xbc914' },
+        { title: 'Titre Deux', videoId: 'fJ9rUzIMcZQ' },
+      ],
+    });
+    await rejectAll.quizRepo.upsertUser('admin', hashPassword('admin'));
+    await new Promise<void>((resolve) => rejectAll.httpServer.listen(0, resolve));
+    const rPort = (rejectAll.httpServer.address() as AddressInfo).port;
+    try {
+      const loginRes = await fetch(`http://localhost:${rPort}/api/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'admin' }),
+      });
+      const rCookie = (/bt_session=[^;]+/.exec(loginRes.headers.get('set-cookie') ?? '') ?? [''])[0];
+      const res = await fetch(`http://localhost:${rPort}/api/import/youtube`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: rCookie },
+        body: JSON.stringify({ url: 'https://www.youtube.com/playlist?list=PLgood12345678', maxRounds: 2 }),
+      });
+      expect(res.status).toBe(422);
+      const body = (await res.json()) as any;
+      expect(body.error).toBe('no_playable_rounds');
+      expect(body.skipped).toHaveLength(2);
+    } finally {
+      rejectAll.io.close();
+      await new Promise<void>((resolve) => rejectAll.httpServer.close(() => resolve()));
+    }
   });
 });

@@ -4,6 +4,12 @@ import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
 import { buildServer, type BuiltServer } from './server';
 import { hashPassword, type AuthConfig } from './auth';
 
+const ACCEPT_YOUTUBE = {
+  async validate(videoId: string) {
+    return { videoId, ok: true, verified: true, code: 'ok' as const, message: 'OK' };
+  },
+};
+
 // Test de charge : au moins 30 joueurs simultanés sur une manche complète.
 const N = 40;
 
@@ -36,7 +42,8 @@ function once<T = any>(socket: ClientSocket, event: string, timeoutMs = 20000): 
 }
 
 beforeAll(async () => {
-  server = buildServer({ authConfig });
+  server = buildServer({
+    youtubeValidator: ACCEPT_YOUTUBE, authConfig });
   await server.quizRepo.upsertUser('admin', hashPassword('admin'));
   await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
   port = (server.httpServer.address() as AddressInfo).port;

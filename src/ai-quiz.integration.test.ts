@@ -4,6 +4,12 @@ import { buildServer, type BuiltServer } from './server';
 import { hashPassword, type AuthConfig } from './auth';
 import { PreviewService } from './game/previews';
 
+const ACCEPT_YOUTUBE = {
+  async validate(videoId: string) {
+    return { videoId, ok: true, verified: true, code: 'ok' as const, message: 'OK' };
+  },
+};
+
 const authConfig: AuthConfig = {
   adminUsername: 'admin',
   adminPassword: 'admin',
@@ -98,7 +104,8 @@ describe('Génération IA — désactivée sans OPENAI_API_KEY', () => {
   let cookie: string;
 
   beforeAll(async () => {
-    server = buildServer({ authConfig, openAiApiKey: '' });
+    server = buildServer({
+    youtubeValidator: ACCEPT_YOUTUBE, authConfig, openAiApiKey: '' });
     await server.quizRepo.upsertUser('admin', hashPassword('admin'));
     await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
     port = (server.httpServer.address() as AddressInfo).port;
@@ -160,7 +167,8 @@ describe('Génération IA — rate limit', () => {
   let cookie: string;
 
   beforeAll(async () => {
-    server = buildServer({ authConfig, openAiApiKey: '' });
+    server = buildServer({
+    youtubeValidator: ACCEPT_YOUTUBE, authConfig, openAiApiKey: '' });
     await server.quizRepo.upsertUser('admin', hashPassword('admin'));
     await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
     port = (server.httpServer.address() as AddressInfo).port;
@@ -245,6 +253,7 @@ describe('Génération IA — serveur configuré', () => {
       cacheTtlMs: 0,
     });
     server = buildServer({
+    youtubeValidator: ACCEPT_YOUTUBE,
       authConfig,
       openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
       openAiModel: 'gpt-test',
@@ -475,6 +484,7 @@ describe('Génération IA — serveur configuré (mode image)', () => {
       cacheTtlMs: 0,
     });
     server = buildServer({
+    youtubeValidator: ACCEPT_YOUTUBE,
       authConfig,
       openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
       openAiModel: 'gpt-test',

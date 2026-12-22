@@ -22,6 +22,7 @@ import {
   credentialsSchema,
   importYoutubeSchema,
   previewSearchSchema,
+  youtubeVerifySchema,
   createQuizSchema,
   generateQuizSchema,
   aiChatSchema,
@@ -35,6 +36,13 @@ import {
   isPreviewRound,
 } from './game/previews';
 import { ImageResolver } from './game/images';
+import { parseYouTubeId } from './game/youtube';
+import {
+  YouTubeAvailabilityValidator,
+  type YouTubeValidationCode,
+  type YouTubeValidationResult,
+  type YouTubeValidator,
+} from './game/youtube-availability';
 import {
   parseYouTubePlaylistId,
   buildRoundsFromVideos,
@@ -42,6 +50,7 @@ import {
   searchYouTubeVideo,
   YouTubeImportError,
   type PlaylistVideo,
+  type DraftRound,
 } from './game/youtube-import';
 import {
   QuizGenerator,
@@ -92,6 +101,103 @@ function serveHtml(res: express.Response, file: string): void {
   res.set('Cache-Control', 'no-cache').type('html').send(html);
 }
 
+
+interface YouTubeRoundIssue {
+  roundIndex: number;
+  videoId: string;
+  code: YouTubeValidationCode;
+  message: string;
+}
+
+type QuizRoundForValidation = CreateQuizInput['rounds'][number];
+
+function roundIsPreview(r: QuizRoundForValidation): boolean {
+  return r.audioSource === 'preview' || Boolean(r.previewProvider && r.previewProviderId);
+}
+
+async function validateQuizYouTubeRounds(
+  rounds: QuizRoundForValidation[],
+  validator: YouTubeValidator,
+): Promise<{ issues: YouTubeRoundIssue[]; warnings: YouTubeRoundIssue[] }> {
+  const unique = new Set<string>();
+  rounds.forEach((r) => {
+    if (r.youtube && !roundIsPreview(r)) unique.add(r.youtube);
+  });
+  const verdicts = new Map<string, YouTubeValidationResult>();
+  await Promise.all(
+    [...unique].map(async (videoId) => {
+      try {
+        verdicts.set(videoId, await validator.validate(videoId));
+      } catch {
+        verdicts.set(videoId, {
+          videoId,
+          ok: false,
+          verified: false,
+          code: 'unreachable',
+          message: 'Impossible de vérifier cette vidéo YouTube pour le moment.',
+        });
+      }
+    }),
+  );
+  const issues: YouTubeRoundIssue[] = [];
+  const warnings: YouTubeRoundIssue[] = [];
+  rounds.forEach((r, index) => {
+    if (!r.youtube || roundIsPreview(r)) return;
+    const verdict = verdicts.get(r.youtube);
+    if (!verdict || verdict.ok) return;
+    const entry: YouTubeRoundIssue = {
+      roundIndex: index,
+      videoId: r.youtube,
+      code: verdict.code,
+      message: verdict.message,
+    };
+    if (verdict.verified) issues.push(entry);
+    else warnings.push(entry);
+  });
+  return { issues, warnings };
+}
+
+async function validateImportedRounds(
+  rounds: DraftRound[],
+  validator: YouTubeValidator,
+): Promise<{
+  kept: DraftRound[];
+  skipped: Array<{ videoId: string; title: string; reason: YouTubeValidationCode; message: string }>;
+}> {
+  const verdicts = await Promise.all(
+    rounds.map(async (r) => {
+      try {
+        return await validator.validate(r.youtube);
+      } catch {
+        return {
+          videoId: r.youtube,
+          ok: false,
+          verified: false,
+          code: 'unreachable' as const,
+          message: 'Impossible de vérifier cette vidéo YouTube pour le moment.',
+        } satisfies YouTubeValidationResult;
+      }
+    }),
+  );
+  const kept: DraftRound[] = [];
+  const skipped: Array<{ videoId: string; title: string; reason: YouTubeValidationCode; message: string }> =
+    [];
+  rounds.forEach((r, index) => {
+    const verdict = verdicts[index];
+    if (verdict?.ok) {
+      kept.push(r);
+      return;
+    }
+    skipped.push({
+      videoId: r.youtube,
+      title: r.answerLabel || r.options[r.correctIndex] || 'Titre inconnu',
+      reason: verdict?.code ?? 'unverifiable',
+      message: verdict?.message ?? 'Vidéo YouTube non vérifiée.',
+    });
+  });
+  return { kept, skipped };
+}
+
 interface SocketData {
   role?: 'host' | 'player';
   code?: string;
@@ -127,6 +233,9 @@ export function buildServer(
     imageResolver?: ImageResolver;
     /** Fetch dédié à la vérification/recherche d'images (tests). */
     imageFetch?: typeof fetch;
+    /** Vérificateur YouTube injectable (tests) ou fetch dédié à la vérification. */
+    youtubeValidator?: YouTubeValidator;
+    youtubeValidationFetch?: typeof fetch;
     /** Résolution DNS injectable pour l'anti-SSRF des images (tests). */
     imageLookup?: (hostname: string) => Promise<Array<{ address: string; family?: number }>>;
   } = {},
@@ -147,6 +256,12 @@ export function buildServer(
     // aléatoire là-dedans et les mauvaises réponses viennent de toute la playlist.
     (youtubeApiKey ? (id: string) => fetchPlaylistVideos(id, youtubeApiKey, undefined, 200) : null);
   const youtubeImportEnabled = Boolean(youtubeFetcher);
+  const youtubeValidator: YouTubeValidator =
+    opts.youtubeValidator ??
+    new YouTubeAvailabilityValidator({
+      fetchFn: opts.youtubeValidationFetch,
+      apiKey: youtubeApiKey,
+    });
   const previewService = opts.previewService ?? new PreviewService();
 
   // Génération IA : active seulement si OPENAI_API_KEY est fournie (ou injectée).
@@ -177,6 +292,7 @@ export function buildServer(
         fetchFn: opts.llmFetch,
         previewService,
         youtubeSearch,
+        youtubeValidator,
         imageResolver,
       }
     : null;
@@ -202,6 +318,7 @@ export function buildServer(
   const loginLimiter = createRateLimiter(10, 60_000);
   const registerLimiter = createRateLimiter(10, 60_000);
   const previewSearchLimiter = createRateLimiter(30, 60_000);
+  const youtubeVerifyLimiter = createRateLimiter(300, 60_000);
   const aiGenerateLimiter = createRateLimiter(10, 60_000);
   const aiChatLimiter = createRateLimiter(15, 60_000);
   const tooMany = (res: import('express').Response): void => {
@@ -317,6 +434,17 @@ export function buildServer(
         });
         return;
       }
+      // Chaque vidéo est vérifiée côté serveur (lecture intégrée + piste audio).
+      // Les vidéos refusées OU non vérifiables sont écartées et signalées.
+      const { kept, skipped } = await validateImportedRounds(rounds, youtubeValidator);
+      if (kept.length === 0) {
+        res.status(422).json({
+          error: 'no_playable_rounds',
+          message: 'Aucune vidéo de la playlist n’a pu être vérifiée comme lisible avec son.',
+          skipped,
+        });
+        return;
+      }
       const title = parsed.data.title?.trim() || 'Blindtest importé';
       if (parsed.data.save) {
         // Mode « surprise » : on crée le quiz directement et on ne renvoie JAMAIS
@@ -324,7 +452,7 @@ export function buildServer(
         const quiz = await quizRepo.create(
           res.locals.userId as string,
           title,
-          rounds.map((r) => ({
+          kept.map((r) => ({
             youtubeId: r.youtube,
             startSeconds: r.startSeconds,
             durationSeconds: r.durationSeconds,
@@ -334,10 +462,15 @@ export function buildServer(
             answerLabel: r.answerLabel,
           })),
         );
-        res.status(201).json({ id: quiz.id, title: quiz.title, count: quiz.rounds.length });
+        res.status(201).json({
+          id: quiz.id,
+          title: quiz.title,
+          count: quiz.rounds.length,
+          skippedCount: skipped.length,
+        });
         return;
       }
-      res.json({ title, rounds, count: rounds.length });
+      res.json({ title, rounds: kept, count: kept.length, skipped });
     } catch (err) {
       if (err instanceof YouTubeImportError) {
         // 404 = lien fautif (client) ; le reste = souci en amont.
@@ -366,6 +499,38 @@ export function buildServer(
         return;
       }
       res.status(502).json({ error: 'preview_unavailable', message: 'Recherche audio indisponible.' });
+    }
+  });
+
+  // Vérification d'une vidéo YouTube depuis le constructeur : lisible dans un
+  // lecteur intégré + piste audio détectée. Réponse 200 même si la vidéo est
+  // refusée (le résultat structuré porte `ok`, `verified`, `code`, `message`).
+  app.post('/api/youtube/verify', requireAuth, async (req, res) => {
+    if (!youtubeVerifyLimiter(req)) { tooMany(res); return; }
+    const parsed = youtubeVerifySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'invalid_input', message: parsed.error.issues[0]?.message ?? 'Lien YouTube invalide.' });
+      return;
+    }
+    const videoId = parseYouTubeId(parsed.data.url);
+    if (!videoId) {
+      res.status(400).json({
+        error: 'invalid_youtube_url',
+        message: 'Lien ou identifiant YouTube invalide (11 caractères attendus).',
+      });
+      return;
+    }
+    try {
+      const verdict = await youtubeValidator.validate(videoId);
+      res.json(verdict);
+    } catch {
+      res.json({
+        videoId,
+        ok: false,
+        verified: false,
+        code: 'unreachable',
+        message: 'Impossible de vérifier cette vidéo YouTube pour le moment.',
+      });
     }
   });
 
@@ -469,12 +634,28 @@ export function buildServer(
   app.post('/api/quizzes', requireAuth, async (req, res) => {
     try {
       const input = createQuizSchema.parse(req.body);
+      const validation = await validateQuizYouTubeRounds(input.rounds, youtubeValidator);
+      if (validation.issues.length > 0) {
+        const first = validation.issues[0];
+        res.status(422).json({
+          error: 'youtube_unavailable',
+          message: `Manche ${first.roundIndex + 1} : ${first.message}`,
+          issues: validation.issues,
+          warnings: validation.warnings,
+        });
+        return;
+      }
       const quiz = await quizRepo.create(
         res.locals.userId as string,
         input.title,
         mapValidatedRounds(input.rounds),
       );
-      res.status(201).json({ id: quiz.id, title: quiz.title, roundCount: quiz.rounds.length });
+      res.status(201).json({
+        id: quiz.id,
+        title: quiz.title,
+        roundCount: quiz.rounds.length,
+        ...(validation.warnings.length ? { warnings: validation.warnings } : {}),
+      });
     } catch (err) {
       if (err instanceof ZodError) {
         res.status(400).json({ error: 'invalid_quiz', issues: err.issues });
@@ -502,6 +683,17 @@ export function buildServer(
   app.put('/api/quizzes/:id', requireAuth, async (req, res) => {
     try {
       const input = createQuizSchema.parse(req.body);
+      const validation = await validateQuizYouTubeRounds(input.rounds, youtubeValidator);
+      if (validation.issues.length > 0) {
+        const first = validation.issues[0];
+        res.status(422).json({
+          error: 'youtube_unavailable',
+          message: `Manche ${first.roundIndex + 1} : ${first.message}`,
+          issues: validation.issues,
+          warnings: validation.warnings,
+        });
+        return;
+      }
       const quiz = await quizRepo.update(
         req.params.id,
         res.locals.userId as string,
@@ -512,7 +704,12 @@ export function buildServer(
         res.status(404).json({ error: 'not_found_or_forbidden' });
         return;
       }
-      res.json({ id: quiz.id, title: quiz.title, roundCount: quiz.rounds.length });
+      res.json({
+        id: quiz.id,
+        title: quiz.title,
+        roundCount: quiz.rounds.length,
+        ...(validation.warnings.length ? { warnings: validation.warnings } : {}),
+      });
     } catch (err) {
       if (err instanceof ZodError) {
         res.status(400).json({ error: 'invalid_quiz', issues: err.issues });

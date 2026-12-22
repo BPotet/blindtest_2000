@@ -11,6 +11,12 @@ import { LLMGenerationError } from './ai-quiz';
 import { PreviewService } from './previews';
 import { ImageResolver } from './images';
 
+const ACCEPT_YOUTUBE = {
+  async validate(videoId: string) {
+    return { videoId, ok: true, verified: true, code: 'ok' as const, message: 'OK' };
+  },
+};
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -311,6 +317,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -382,6 +389,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -444,6 +452,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -474,6 +483,44 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(result.reply).toMatch(/Introuvable/);
   });
 
+  it('écarte une vidéo YouTube non vérifiée et explique la raison dans la réponse', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Ajout demandé.',
+        operations: [
+          { op: 'add', rounds: [candidate({ title: 'Take On Me', artist: 'a-ha', options: ['Take On Me', 'A', 'B', 'C'], answerLabel: 'a-ha — Take On Me' })] },
+        ],
+      }),
+    );
+    const previews = previewFetch({ itunes: [], deezer: [] });
+    const previewService = new PreviewService({
+      fetchFn: previews as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const youtubeSearch = vi.fn(async () => [{ videoId: 'djV11Xbc914', title: 'a-ha - Take On Me (Official Video)' }]);
+    const chat = new AiQuizChat({
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      youtubeSearch,
+      youtubeValidator: {
+        async validate(videoId: string) {
+          return { videoId, ok: false, verified: true, code: 'no_audio', message: 'Aucune piste audio lisible.' };
+        },
+      },
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message: 'Ajoute Take On Me',
+      draft: emptyDraft([draftRound()]),
+    });
+    expect(result.count).toBe(1);
+    expect(result.skipped[0]).toMatchObject({ reason: 'youtube_unavailable' });
+    expect(result.reply).toContain('vidéo YouTube indisponible ou non vérifiée');
+  });
+
   it('signale un doublon et ne l’ajoute pas (déduplication)', async () => {
     const llmFetch = vi.fn(async () =>
       llmReply({
@@ -491,6 +538,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -532,6 +580,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -592,6 +641,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -660,6 +710,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -696,6 +747,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: overflowLlm as unknown as typeof fetch,
@@ -710,6 +762,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       llmReply({ reply: 'Supprime.', operations: [{ op: 'remove', index: 5 }] }),
     );
     const chat2 = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: badIndexLlm as unknown as typeof fetch,
@@ -730,6 +783,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -750,6 +804,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -782,6 +837,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -836,6 +892,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -899,6 +956,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -936,6 +994,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
         llmReply({ reply: 'Modification.', operations: [{ op: 'update', index: 0, patch }] }),
       );
       const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
         apiKey: 'sk-test',
         baseUrl: 'https://llm.test/v1',
         fetchFn: llmFetch as unknown as typeof fetch,
@@ -1046,6 +1105,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -1084,6 +1144,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     const run = async (payload: unknown) => {
       const llmFetch = vi.fn(async () => llmReply(payload));
       const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
         apiKey: 'sk-test',
         baseUrl: 'https://llm.test/v1',
         fetchFn: llmFetch as unknown as typeof fetch,
@@ -1156,6 +1217,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -1211,6 +1273,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -1260,6 +1323,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -1307,6 +1371,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -1349,6 +1414,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
         }),
       );
       const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
         apiKey: 'sk-test',
         baseUrl: 'https://llm.test/v1',
         fetchFn: llmFetch as unknown as typeof fetch,
@@ -1664,6 +1730,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -1746,6 +1813,7 @@ describe('AiQuizChat — manches image sans audio', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+    youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,

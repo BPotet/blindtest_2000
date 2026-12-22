@@ -20,6 +20,11 @@ export const previewSearchSchema = z.object({
   q: z.string().trim().min(2).max(120),
 });
 
+// Vérification de disponibilité/audio d'une vidéo YouTube depuis le constructeur.
+export const youtubeVerifySchema = z.object({
+  url: z.string().trim().min(1).max(500),
+});
+
 // Import d'un blindtest depuis une playlist YouTube.
 // `save: true` = mode « surprise » : le serveur crée directement le quiz sans
 // jamais renvoyer les morceaux à l'hôte (il ne connaît pas les réponses).
