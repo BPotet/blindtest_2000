@@ -65,7 +65,8 @@ test('conserve l\'indice visuel (image) lors de l\'édition puis de l\'enregistr
 
   await page.reload();
   const item = page.locator('.quiz-item', { hasText: 'Quiz indice visuel' });
-  await item.locator('button', { hasText: 'Éditer' }).click();
+  await item.locator('.quiz-menu__trigger').click();
+  await item.locator('.quiz-menu__item', { hasText: 'Éditer' }).click();
   await expect(page.locator('#builder .r-img')).toHaveValue(image);
 
   await page.click('#save-quiz');
@@ -81,16 +82,20 @@ test('duplique un quiz de démo en une copie éditable', async ({ page }) => {
   await page.locator('.quiz-item').first().waitFor({ state: 'visible' });
   // Aucune copie au départ.
   await expect(page.locator('.quiz-item__title', { hasText: '(copie)' })).toHaveCount(0);
-  // Duplique le premier quiz.
-  await page.locator('.quiz-item button', { hasText: 'Dupliquer' }).first().click();
+  // Duplique un quiz de démo depuis son menu d'actions « ⋯ ».
+  const demo = page.locator('.quiz-group--demo .quiz-item').first();
+  await demo.locator('.quiz-menu__trigger').click();
+  await demo.locator('.quiz-menu__item', { hasText: 'Dupliquer' }).click();
   // Retour de succès annoncé (toast vert, role=status).
   const toast = page.locator('#toast');
   await expect(toast).toHaveClass(/toast--success/);
   await expect(toast).toHaveAttribute('role', 'status');
-  // Une copie apparaît, éditable (bouton Éditer présent sur sa ligne).
+  // Une copie perso apparaît et son menu propose Éditer.
   const copy = page.locator('.quiz-item', { hasText: '(copie)' });
   await expect(copy).toHaveCount(1);
-  await expect(copy.locator('button', { hasText: 'Éditer' })).toBeVisible();
+  await expect(copy.locator('.quiz-kind--personal')).toBeVisible();
+  await copy.locator('.quiz-menu__trigger').click();
+  await expect(copy.locator('.quiz-menu__item', { hasText: 'Éditer' })).toBeVisible();
 });
 
 test('affiche un toast d\'erreur distinct quand le quiz est incomplet', async ({ page }) => {

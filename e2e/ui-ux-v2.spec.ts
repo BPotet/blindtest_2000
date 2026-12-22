@@ -234,6 +234,198 @@ test('mobile joueur : options XXL, nettoyage entre manches, feedback et fin de p
   await expect(page.locator('#screen-home')).toHaveClass(/screen--active/);
 });
 
+test("accueil hôte : groupes de quiz, menus d'actions et bloc Nouveau quiz", async ({ page }) => {
+  const title = `Accueil hôte ${Date.now()}`;
+  await loginHost(page);
+  await createQuiz(page, title, [round('Q1', ['A', 'B']), round('Q2', ['C', 'D'])]);
+  await page.reload();
+  await expect(page.locator('#quiz-list')).toHaveAttribute('aria-busy', 'false');
+
+  // En-tête : libellés visibles, cibles tactiles ≥ 44 px, compte lisible sans emoji.
+  await expect(page.locator('.header-tool__label')).toHaveText(['Son', 'Thème', 'Aide']);
+  for (const id of ['#mute-btn', '#theme-toggle', '#help-btn']) {
+    const box = await page.locator(id).boundingBox();
+    expect(box, id).toBeTruthy();
+    expect(box!.width, id).toBeGreaterThanOrEqual(44);
+    expect(box!.height, id).toBeGreaterThanOrEqual(44);
+  }
+  // Les boutons gardent leur glyphe exact (common.js réécrit textContent).
+  await expect(page.locator('#mute-btn')).toHaveText('🔊');
+  await expect(page.locator('#theme-toggle')).toHaveText('☀️');
+  await expect(page.locator('#host-account')).toBeVisible();
+  await expect(page.locator('#host-user')).toHaveText('admin');
+  await expect(page.locator('#host-user')).not.toContainText('👤');
+  await expect(page.locator('#host-avatar')).toHaveText('A');
+
+  // Groupes : quiz perso puis démo, avec pastilles et compteurs explicites.
+  await expect(page.locator('.quiz-group--personal .quiz-group__title')).toHaveText('Mes quiz');
+  await expect(page.locator('.quiz-group--demo .quiz-group__title')).toHaveText('Démo');
+  const personal = page.locator('.quiz-group--personal .quiz-item', { hasText: title });
+  await expect(personal.locator('.quiz-kind--personal')).toHaveText('Perso');
+  await expect(personal.locator('.badge')).toHaveText('2 manches');
+  // Contrat : le premier bouton de la rangée ouvre la salle.
+  await expect(personal.locator('button').first()).toHaveText('Ouvrir une salle');
+  const demo = page.locator('.quiz-group--demo .quiz-item').first();
+  await expect(demo.locator('.quiz-kind--demo')).toHaveText('Démo');
+  await expect(demo.locator('.badge')).toContainText('manche');
+
+  // Largeur uniforme des CTA « Ouvrir une salle » sur toutes les rangées.
+  const openWidths = await page.locator('.quiz-item__open').evaluateAll((els) => (
+    els.map((el) => Math.round(el.getBoundingClientRect().width))
+  ));
+  expect(openWidths.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(openWidths).size).toBe(1);
+
+  // Menu démo : Dupliquer seul (pas d'Éditer ni de Supprimer).
+  await demo.locator('.quiz-menu__trigger').click();
+  await expect(demo.locator('.quiz-menu__item')).toHaveText([/Dupliquer/]);
+  await expect(demo.locator('.quiz-menu__item')).not.toContainText('Éditer');
+
+  // Menu perso : Éditer / Dupliquer / Supprimer ; un seul menu ouvert à la fois.
+  await personal.locator('.quiz-menu__trigger').click();
+  await expect(personal.locator('.quiz-menu__item')).toHaveText([/Éditer/, /Dupliquer/, /Supprimer/]);
+  await expect(demo.locator('.quiz-menu')).toHaveJSProperty('open', false);
+  await expect(personal.locator('.quiz-menu')).toHaveJSProperty('open', true);
+  // Échap ferme le menu et rend le focus au déclencheur.
+  await page.keyboard.press('Escape');
+  await expect(personal.locator('.quiz-menu')).toHaveJSProperty('open', false);
+  await expect(personal.locator('.quiz-menu__trigger')).toBeFocused();
+  // Clic extérieur ferme aussi le menu.
+  await personal.locator('.quiz-menu__trigger').click();
+  await expect(personal.locator('.quiz-menu')).toHaveJSProperty('open', true);
+  await page.locator('.home-head h1').click();
+  await expect(personal.locator('.quiz-menu')).toHaveJSProperty('open', false);
+
+  // Bloc Nouveau quiz : trois options hiérarchisées.
+  await expect(page.locator('#new-quiz')).toBeVisible();
+  await expect(page.locator('#new-quiz')).toContainText('Créer un quiz');
+  await expect(page.locator('#toggle-builder')).toContainText('Créer de zéro');
+  await expect(page.locator('#toggle-ai')).toContainText("Générer avec l'IA");
+  await expect(page.locator('#toggle-ai')).toHaveAttribute('aria-controls', 'ai-panel');
+  // Sans clé OPENAI_API_KEY (env e2e), l'option reste consultable et explique
+  // pourquoi la génération IA est indisponible dans son panneau.
+  await expect(page.locator('#ai-option-badge')).toHaveText('Indisponible');
+  await page.click('#toggle-ai');
+  await expect(page.locator('#toggle-ai')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#ai-panel')).toBeVisible();
+  await expect(page.locator('#ai-unavailable')).toBeVisible();
+  await expect(page.locator('#ai-unavailable')).toContainText('OPENAI_API_KEY');
+  await expect(page.locator('#ai-fields')).toBeHidden();
+  await expect(page.locator('#run-ai-generate')).toBeDisabled();
+  await expect(page.locator('.home-quiz-card')).toBeHidden();
+  await page.click('#close-ai');
+  await expect(page.locator('#ai-panel')).toBeHidden();
+  await expect(page.locator('#toggle-ai')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.home-quiz-card')).toBeVisible();
+
+  // Sans clé API YouTube (env e2e), l'import est explicitement indisponible.
+  const importBtn = page.locator('#toggle-import');
+  await expect(importBtn).toBeDisabled();
+  await expect(importBtn).toHaveClass(/creation-option--unavailable/);
+  await expect(page.locator('#import-sub')).toContainText('clé API YouTube');
+  await expect(importBtn.locator('.creation-option__cta')).toHaveText('Indisponible');
+
+  // Constructeur ouvert : la liste s'efface, les 3 options passent en ligne.
+  await page.click('#toggle-builder');
+  await expect(page.locator('#toggle-builder')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#toggle-builder .creation-option__cta')).toContainText('Fermer le constructeur');
+  await expect(page.locator('#builder')).toBeVisible();
+  await expect(page.locator('#screen-home')).toHaveClass(/home--panel-open/);
+  await expect(page.locator('.home-quiz-card')).toBeHidden();
+  const optionBoxes = await page.locator('.creation-option').evaluateAll((els) => (
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width) };
+    })
+  ));
+  expect(new Set(optionBoxes.map((b) => b.y)).size).toBe(1);
+  expect(optionBoxes[0].x).toBeLessThan(optionBoxes[1].x);
+  expect(optionBoxes[1].x).toBeLessThan(optionBoxes[2].x);
+
+  await page.click('#toggle-builder');
+  await expect(page.locator('#toggle-builder')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#builder')).toBeHidden();
+  await expect(page.locator('.home-quiz-card')).toBeVisible();
+  await expect(page.locator('#toggle-builder .creation-option__cta')).toHaveText('Ouvrir le constructeur →');
+
+  // Mobile 375 px : aucun débordement horizontal, options et rangées empilées.
+  await page.setViewportSize({ width: 375, height: 812 });
+  const overflow = await page.evaluate(() => (
+    document.documentElement.scrollWidth - document.documentElement.clientWidth
+  ));
+  expect(overflow).toBeLessThanOrEqual(0);
+  const mobileOptions = await page.locator('.creation-option').evaluateAll((els) => (
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.x), y: Math.round(r.y) };
+    })
+  ));
+  expect(new Set(mobileOptions.map((b) => b.x)).size).toBe(1);
+  expect(mobileOptions[0].y).toBeLessThan(mobileOptions[1].y);
+  expect(mobileOptions[1].y).toBeLessThan(mobileOptions[2].y);
+  const mobileOpen = personal.locator('.quiz-item__open');
+  const rowBox = await personal.boundingBox();
+  const openBox = await mobileOpen.boundingBox();
+  expect(rowBox).toBeTruthy();
+  expect(openBox).toBeTruthy();
+  expect(openBox!.width).toBeLessThanOrEqual(rowBox!.width);
+});
+
+test("accueil hôte : états chargement, vide, erreur et nouvel essai", async ({ page }) => {
+  let mode: 'slow' | 'error' | 'real' = 'slow';
+  await page.route(/\/api\/quizzes(\?.*)?$/, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    if (mode === 'slow') {
+      await new Promise((r) => setTimeout(r, 600));
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          quizzes: [{ id: 'mock-demo', title: 'Démo mock', roundCount: 3, isDemo: true }],
+        }),
+      });
+    }
+    if (mode === 'error') {
+      return route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'boom' }),
+      });
+    }
+    return route.continue();
+  });
+
+  await loginHost(page);
+  // État de chargement annoncé puis remplacé par la liste.
+  await expect(page.locator('#quiz-list .home-state--loading')).toBeVisible();
+  await expect(page.locator('#quiz-list')).toHaveAttribute('aria-busy', 'true');
+
+  // État vide perso : message, CTA et groupe démo toujours jouable.
+  const empty = page.locator('.home-empty-state');
+  await expect(empty).toBeVisible();
+  await expect(empty).toContainText("Aucun quiz perso pour l'instant");
+  await expect(page.locator('.quiz-group--demo .quiz-item')).toHaveCount(1);
+  await expect(page.locator('.quiz-group--demo .quiz-item__title')).toHaveText('Démo mock');
+  await page.click('#empty-create-btn');
+  await expect(page.locator('#toggle-builder')).toBeFocused();
+
+  // État d'erreur : message clair et bouton Réessayer.
+  mode = 'error';
+  await page.reload();
+  await expect(page.locator('#quiz-list')).toHaveAttribute('aria-busy', 'false');
+  const errorState = page.locator('.home-state--error');
+  await expect(errorState).toBeVisible();
+  await expect(errorState).toContainText('Impossible de charger les quiz.');
+  await expect(page.locator('#quiz-retry')).toBeVisible();
+
+  // Réessayer relance le chargement et affiche la vraie liste.
+  mode = 'real';
+  await page.click('#quiz-retry');
+  await expect(page.locator('.quiz-group--demo')).toBeVisible();
+  await expect(page.locator('.quiz-group--demo .quiz-item').first()).toBeVisible();
+  await expect(page.locator('.home-state--error')).toHaveCount(0);
+});
+
 test('thème clair : jetons de contraste appliqués aux surfaces et bordures', async ({ page }) => {
   await page.addInitScript(() => {
     try { localStorage.setItem('bt-theme', 'light'); } catch (_) { /* ignore */ }
