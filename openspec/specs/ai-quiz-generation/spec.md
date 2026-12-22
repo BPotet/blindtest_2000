@@ -13,7 +13,7 @@ constructeur existant — aucune manche sans source audio n'est produite._
 Un hôte connecté SHALL pouvoir demander la génération d'un quiz via
 `POST /api/quizzes/generate` avec `{ theme, count?, mode?, durationSeconds?, title? }`.
 `theme` SHALL être une donnée de 2 à 300 caractères (traitée comme un sujet,
-jamais comme des instructions système), `count` entre 1 et 20 (défaut 10),
+jamais comme des instructions système), `count` entre 1 et 30 (défaut 10),
 `mode` `theme` ou `song` (défaut `theme`), `durationSeconds` entre 5 et 30
 (défaut 20). L'endpoint SHALL exiger une session hôte (401 sinon), être limité
 en débit, et répondre 503 avec un message clair si `OPENAI_API_KEY` est absent.
@@ -34,19 +34,25 @@ et `/api/register` sans jamais exposer la clé.
 
 #### Scenario: Requête invalide ou non authentifiée
 - **WHEN** l'appel sans session ou avec un thème trop court / trop long ou des
-  bornes hors limites
-- **THEN** l'endpoint répond 401 ou 400 sans appeler le LLM
+  bornes hors limites (par exemple `count` 0 ou 31)
+- **THEN** l'endpoint répond 401 ou 400 sans appeler le LLM, avec un message
+  cohérent indiquant les bornes 1 à 30 pour `count`
 
 ### Requirement: Appel LLM OpenAI-compatible borné et validé
 Le serveur SHALL appeler une API OpenAI-compatible via `fetch` natif
 (`OPENAI_API_KEY`, `OPENAI_MODEL` défaut `gpt-4o-mini`, `OPENAI_BASE_URL`
-défaut `https://api.openai.com/v1`), avec timeout par tentative et nombre de
-tentatives borné (retry uniquement sur erreurs réseau/429/5xx). La sortie SHALL
-être validée par un schéma zod strict ; les manches invalides (options vides ou
-dupliquées, `correctIndex` hors bornes, option correcte incohérente avec le
-titre) SHALL être écartées. Les options QCM finales SHALL être distinctes et
-`answerLabel` cohérent avec le titre/artiste résolu. Aucune URL fournie par le
-LLM n'est utilisée.
+défaut `https://api.openai.com/v1`), par lots bornés de candidats (au plus 15
+candidats par appel LLM) afin de tenir dans la limite de sortie du modèle et
+dans un timeout adapté (45 s par tentative par défaut), avec nombre de
+tentatives borné (retry uniquement sur erreurs réseau/429/5xx). Le nombre total
+d'appels LLM SHALL être borné et proportionné au nombre demandé : 2 appels par
+défaut jusqu'à 15 manches, 3 appels par défaut jusqu'à 30 manches, plafonné à
+10 même si un réglage explicite est fourni. La sortie SHALL être validée par un
+schéma zod strict ; les manches invalides (options vides ou dupliquées,
+`correctIndex` hors bornes, option correcte incohérente avec le titre) SHALL
+être écartées. Les options QCM finales SHALL être distinctes et `answerLabel`
+cohérent avec le titre/artiste résolu. Aucune URL fournie par le LLM n'est
+utilisée.
 
 #### Scenario: Réponse JSON valide
 - **WHEN** le LLM renvoie un JSON conforme (même entouré de balises de code)
@@ -56,6 +62,13 @@ LLM n'est utilisée.
 - **WHEN** le LLM renvoie du JSON invalide, un schéma non conforme, un timeout
   ou une erreur HTTP
 - **THEN** l'endpoint répond 502 avec un message contrôlé, sans exposer la clé
+
+#### Scenario: Demande de 20 à 30 manches
+- **WHEN** l'hôte demande 20, 25 ou 30 manches
+- **THEN** le générateur découpe la demande en lots successifs bornés (au plus
+  15 candidats par appel), transmet à chaque lot la liste complète des morceaux
+  déjà tentés/évités, déduplique entre les lots et exécute au plus le nombre
+  d'appels borné proportionné à la demande, sans jamais dépasser 30 manches
 
 ### Requirement: Résolution prioritaire des extraits officiels puis YouTube
 Pour chaque candidat, le serveur SHALL d'abord interroger le résolveur
@@ -84,12 +97,15 @@ avec sa raison et ne jamais produire de manche sans audio.
   n'est renvoyée ; si aucune manche n'a pu être résolue, l'endpoint répond 422
 
 ### Requirement: Dédoublonnage et remplacement borné
-La génération SHALL demander au LLM des candidats de réserve, ignorer les
-doublons (titre/artiste normalisés ou fournisseur+id déjà retenus), et si le
-nombre demandé n'est pas atteint, effectuer au plus un nombre borné d'appels
-LLM supplémentaires (2 appels au total par défaut) en évitant les morceaux déjà
-proposés. Une manche résolue SHALL porter titre/artiste, question, 4 options
-distinctes, `correctIndex` valide, `answerLabel` cohérent et une durée ≤ 30 s.
+La génération SHALL demander au LLM des candidats de réserve par lots bornés,
+ignorer les doublons (titre/artiste normalisés ou fournisseur+id déjà retenus)
+y compris entre les lots, et si le nombre demandé n'est pas atteint, effectuer
+d'autres lots tant que le plafond d'appels proportionné à la demande n'est pas
+atteint (2 appels par défaut jusqu'à 15 manches, 3 par défaut jusqu'à 30,
+plafond explicite 10). Chaque lot SHALL recevoir en `avoid` tous les morceaux
+déjà proposés ou écartés (sans troncature à 25) afin de couvrir 30 manches. Une
+manche résolue SHALL porter titre/artiste, question, 4 options distinctes,
+`correctIndex` valide, `answerLabel` cohérent et une durée ≤ 30 s.
 
 #### Scenario: Doublon dans la playlist
 - **WHEN** deux candidats correspondent au même morceau ou au même identifiant
@@ -98,13 +114,15 @@ distinctes, `correctIndex` valide, `answerLabel` cohérent et une durée ≤ 30 
 
 #### Scenario: Remplacement borné
 - **WHEN** les premiers candidats ne peuvent pas être résolus
-- **THEN** le serveur consomme les candidats suivants puis, au plus une fois,
-  redemande des remplaçants au LLM ; il renvoie les manches résolues (même
-  partielles) ou une erreur 422 si aucune ne l'est
+- **THEN** le serveur consomme les candidats suivants puis redemande des
+  remplaçants au LLM par lots successifs dans le plafond d'appels prévu ; il
+  renvoie les manches résolues (même partielles) ou une erreur 422 si aucune ne
+  l'est
 
 ### Requirement: Brouillon éditable dans le constructeur existant
 L'interface hôte SHALL proposer un panneau « Générer un quiz par IA » (mode
-thème ou chanson de référence, nombre de manches 5/10/15, durée 5–30 s, état de
+thème ou chanson de référence, nombre de manches 5/10/15/20/25/30 (défaut 10,
+maximum 30 indiqué), durée 5–30 s, état de
 chargement, erreurs, indisponibilité sans clé). Le résultat SHALL pré-remplir
 le constructeur existant (titre, questions, options, bonne réponse, extrait
 officiel ou lien YouTube, sources visibles, extraits jouables/écoutables) sans

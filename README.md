@@ -226,8 +226,8 @@ seul l'import est masqué.)
 
 Depuis l'écran d'accueil de l'hôte, **« 🤖 Générer un quiz par IA »** ouvre un
 panneau : choisissez **un thème libre** ou **une chanson de référence**, le
-nombre de manches (5, 10 ou 15 dans l'interface ; l'API accepte 1 à 20) et la
-durée des extraits (5 à 30 s). Le serveur demande à un LLM (API
+nombre de manches (5, 10, 15, 20, 25 ou 30 dans l'interface, 10 par défaut ;
+l'API accepte 1 à 30) et la durée des extraits (5 à 30 s). Le serveur demande à un LLM (API
 **OpenAI-compatible**, appel HTTP natif sans SDK) des morceaux et un QCM, valide
 strictement la réponse, puis **résout l'audio de chaque manche** avant de
 renvoyer un brouillon.
@@ -236,7 +236,7 @@ renvoyer un brouillon.
   10 requêtes / minute / IP).
   - Corps : `{ "theme": "Tubes pop des années 80", "mode": "theme" | "song",
     "count": 10, "durationSeconds": 20 }` (`theme` 2–300 caractères, `count`
-    1–20, `durationSeconds` 5–30).
+    1–30, `durationSeconds` 5–30).
   - Réponse `200` : `{ title, theme, mode, requestedCount, count, sources:
     { preview, youtube }, skipped: [{ title, artist, reason, detail }], rounds:
     [...] }`. Chaque manche contient `audioSource` (`preview` ou `youtube`), les
@@ -260,8 +260,12 @@ renvoyer un brouillon.
   repli sur une recherche **YouTube Data API v3** (ID vidéo à 11 caractères
   validé). Les candidats épuisés sont signalés dans `skipped` avec une raison
   (`invalid_llm_round`, `duplicate`, `no_audio_source`, `youtube_failed`) et un
-  détail. Le serveur tente une unique relance de l'IA (au plus 2 appels LLM) pour
-  compléter les manches manquantes, avec un nombre d'essais borné ; aucune manche
+  détail. Pour couvrir jusqu'à 30 manches sans dépasser la limite de sortie du
+  LLM, le serveur demande des lots bornés (au plus 15 candidats par appel) avec
+  un timeout de 45 s par tentative, une liste `avoid` complète des morceaux déjà
+  tentés (sans troncature à 25) et un nombre d'appels plafonné et proportionné à
+  la demande (2 appels par défaut jusqu'à 15 manches, 3 jusqu'à 30, plafond
+  explicite 10) ; retries bornés uniquement sur 429/5xx/réseau. Aucune manche
   sans audio vérifié n'est renvoyée.
 - **Interface** : le brouillon s'ouvre dans le constructeur existant
   (« Nouveau quiz généré par IA — à relire ») avec titre, questions, QCM,

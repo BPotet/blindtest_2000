@@ -93,14 +93,16 @@ les surfaces).
   quiz » est vide.
 - **Nouveau quiz** : `.creation-grid` avec trois `.creation-option` —
   `#toggle-builder` (primaire « Créer de zéro »), `#toggle-ai` (badge
-  `Indisponible` si `OPENAI_API_KEY` manque, panneau toujours consultable) et
-  `#toggle-import` (désactivé avec description explicite si la clé API YouTube
-  manque). Les panneaux `#ai-panel`, `#import-panel` et `#builder` sont des
-  `.creation-panel` en accordéon ; `.home--panel-open` masque la liste et passe
-  les options sur une ligne (constructeur amené en haut du viewport pour que la
-  barre d'enregistrement collante ne recouvre pas son titre). Un brouillon
-  généré par IA laisse le panneau et son résumé visibles au-dessus du
-  constructeur pré-rempli (`#builder-draft-note`).
+  `Indisponible` si `OPENAI_API_KEY` manque, panneau toujours consultable ;
+  le panneau IA propose `#ai-count` avec 5/10/15/20/25/30 manches, 10 par défaut
+  et une aide indiquant le maximum de 30) et `#toggle-import` (désactivé avec
+  description explicite si la clé API YouTube manque). Les panneaux `#ai-panel`,
+  `#import-panel` et `#builder` sont des `.creation-panel` en accordéon ;
+  `.home--panel-open` masque la liste et passe les options sur une ligne
+  (constructeur amené en haut du viewport pour que la barre d'enregistrement
+  collante ne recouvre pas son titre). Un brouillon généré par IA laisse le
+  panneau et son résumé visibles au-dessus du constructeur pré-rempli
+  (`#builder-draft-note`).
 - **Éditeur** : `.editor-head` + `.editor-summary` (compteurs `N manches`,
   `N prêtes`, `N à compléter`), cartes `.builder-round` avec sections
   `Source audio`, `Indice visuel`, `Question et propositions`, pastille
