@@ -44,8 +44,8 @@ export const generateQuizSchema = z.object({
   count: z
     .number()
     .int('Le nombre de manches doit être un entier.')
-    .min(1, 'Le nombre de manches doit être compris entre 1 et 30.')
-    .max(30, 'Le nombre de manches doit être compris entre 1 et 30.')
+    .min(1, 'Le nombre de manches doit être compris entre 1 et 50.')
+    .max(50, 'Le nombre de manches doit être compris entre 1 et 50.')
     .optional(),
   mode: z.enum(['theme', 'song']).optional(),
   durationSeconds: z.number().int().min(5).max(30).optional(),
@@ -56,7 +56,7 @@ export type GenerateQuizInput = z.infer<typeof generateQuizSchema>;
 
 // Édition conversationnelle par IA : message courant + historique borné (20
 // messages max, 1000 caractères chacun) + brouillon local du constructeur
-// (0 à 30 manches). Le brouillon et l'historique sont des données non fiables
+// (0 à 50 manches). Le brouillon et l'historique sont des données non fiables
 // côté serveur (jamais exécutées comme instructions, voir src/game/ai-quiz-chat.ts).
 const chatOptionalHttpUrl = z
   .string()
@@ -145,7 +145,7 @@ export const aiChatSchema = z
       .object({
         title: z.string().trim().max(120).optional().default(''),
         theme: z.string().trim().max(300).optional(),
-        rounds: z.array(aiChatDraftRoundSchema).max(30).optional().default([]),
+        rounds: z.array(aiChatDraftRoundSchema).max(50).optional().default([]),
       })
       .strict(),
   })

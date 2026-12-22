@@ -13,7 +13,7 @@ import type { PreviewProvider, PreviewSearchResult } from '../types';
 export const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
 export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
 export const AI_QUIZ_MIN_ROUNDS = 1;
-export const AI_QUIZ_MAX_ROUNDS = 30;
+export const AI_QUIZ_MAX_ROUNDS = 50;
 export const AI_QUIZ_DEFAULT_ROUNDS = 10;
 export const AI_QUIZ_MIN_DURATION_SECONDS = 5;
 export const AI_QUIZ_MAX_DURATION_SECONDS = 30;
@@ -62,7 +62,8 @@ export interface QuizGeneratorOptions {
   retryDelayMs?: number;
   /**
    * Nombre total d'appels LLM max (lots successifs bornés). Par défaut :
-   * 2 appels jusqu'à 15 manches, 3 appels jusqu'à 30 (plafonné à 10).
+   * 2 appels jusqu'à 15 manches, 3 jusqu'à 30, 4 jusqu'à 45, 5 jusqu'à 50
+   * (plafonné à 10).
    */
   maxLlmCalls?: number;
 }
@@ -713,8 +714,9 @@ export class QuizGenerator {
 
   /**
    * Plafond d'appels LLM pour une demande : 2 appels par défaut jusqu'à 15
-   * manches, puis un appel de réserve par lot de 15 candidats (3 max pour 30),
-   * plafonné à AI_MAX_LLM_CALLS. Un réglage explicite reste prioritaire.
+   * manches, puis un appel de réserve par lot de 15 candidats (3 pour 30,
+   * 4 pour 45, 5 pour 50), plafonné à AI_MAX_LLM_CALLS. Un réglage explicite
+   * reste prioritaire.
    */
   private resolveMaxLlmCalls(requestedCount: number): number {
     if (this.configuredMaxLlmCalls !== undefined) return this.configuredMaxLlmCalls;

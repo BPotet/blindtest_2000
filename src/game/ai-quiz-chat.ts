@@ -269,7 +269,7 @@ const CHAT_SYSTEM_PROMPT = [
   '- {"op":"title","title":"Nouveau titre du quiz"}',
   '- {"op":"move","from":0,"to":2}',
   'Règles :',
-  "- La playlist résultante doit contenir entre 1 et 30 manches. Les index sont 0-based (manche 1 = index 0).",
+  `- La playlist résultante doit contenir entre 1 et ${AI_QUIZ_MAX_ROUNDS} manches. Les index sont 0-based (manche 1 = index 0).`,
   "- Pour chaque manche ajoutée ou remplacée : 4 propositions distinctes, une seule bonne réponse, correctIndex entre 0 et 3, answerLabel au format « Artiste — Titre » et la proposition correcte doit contenir le titre du morceau. Les 4 propositions doivent être dans le même format homogène : des titres de morceaux seuls, SANS nom d'artiste (l'artiste ne va que dans artist et answerLabel) ; la proposition correcte ne doit jamais être la seule à contenir l'artiste. Exemple : options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »], answerLabel « Édith Piaf — La vie en rose ».",
   "- Pour update : les 4 propositions restent des titres seuls et homogènes (même format, sans nom d'artiste). Si patch.options est fourni sans answerLabel, conserve la proposition correcte telle que demandée (par exemple le titre seul sans l'artiste) ; le serveur ne la réécrit pas avec l'ancien answerLabel et laisse answerLabel inchangé. Si patch.answerLabel est fourni, il remplace la réponse révélée (« Artiste — Titre ») sans être réinjecté dans les options. La proposition correcte et l'answerLabel résultants doivent rester cohérents avec le titre du morceau.",
   "- Ne fournis jamais d'URL audio, vidéo ou d'image : le serveur résout et vérifie lui-même chaque source audio.",
