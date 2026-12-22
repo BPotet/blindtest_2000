@@ -9,37 +9,93 @@
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('bt-theme')||'dark'}catch(e){}</script>
   <link rel="stylesheet" href="/css/styles.css?v=__ASSET_VERSION__" />
 </head>
-<body>
-  <div class="app">
-    <header class="brand host-header">
-      <div class="brand__identity">
-        <span class="brand__logo">Blindtest 2000</span>
-        <span class="brand__tag">écran de l'hôte</span>
+<body data-screen="screen-login">
+  <div class="app app--host host-shell" id="host-shell">
+    <a class="skip-link" href="#host-main">Aller au contenu</a>
+    <aside id="host-sidebar" class="host-sidebar" aria-label="Navigation de l'espace hôte">
+      <div class="host-sidebar__inner">
+        <div class="host-sidebar__brand">
+          <div class="brand__identity">
+            <span class="brand__logo">Blindtest 2000</span>
+            <span class="brand__tag">Écran de l'hôte</span>
+          </div>
+          <button id="host-sidebar-close" type="button" class="icon-btn host-sidebar__close" aria-label="Fermer le menu de navigation" title="Fermer le menu">✕</button>
+        </div>
+
+        <nav class="host-nav" aria-label="Navigation principale">
+          <button type="button" id="nav-home" class="nav-item" aria-current="page" title="Accueil — Mes quiz">
+            <span class="nav-item__icon" aria-hidden="true">🏠</span>
+            <span class="nav-item__body">
+              <span class="nav-item__label">Accueil</span>
+              <span class="nav-item__sub">Mes quiz</span>
+            </span>
+          </button>
+          <button type="button" id="nav-new-quiz" class="nav-item" aria-controls="builder">
+            <span class="nav-item__icon" aria-hidden="true">➕</span>
+            <span class="nav-item__body"><span class="nav-item__label">Nouveau quiz</span></span>
+          </button>
+          <button type="button" id="nav-ai" class="nav-item" aria-controls="ai-panel">
+            <span class="nav-item__icon" aria-hidden="true">✨</span>
+            <span class="nav-item__body">
+              <span class="nav-item__label">Générer avec l'IA</span>
+              <span class="nav-item__badge" id="nav-ai-badge" hidden></span>
+            </span>
+          </button>
+          <button type="button" id="nav-import" class="nav-item" aria-controls="import-panel">
+            <span class="nav-item__icon" aria-hidden="true">📥</span>
+            <span class="nav-item__body">
+              <span class="nav-item__label">Importer une playlist YouTube</span>
+              <span class="nav-item__badge" id="nav-import-badge" hidden></span>
+            </span>
+          </button>
+          <button type="button" id="open-present" class="nav-item host-present" style="display:none;" title="Ouvrir l'écran à projeter ou partager (sans la vidéo)">
+            <span class="nav-item__icon" aria-hidden="true">🖥️</span>
+            <span class="nav-item__body"><span class="nav-item__label">Écran public</span></span>
+          </button>
+        </nav>
+
+        <hr class="host-sidebar__sep" />
+
+        <div class="host-sidebar__tools">
+          <div class="host-tools" role="group" aria-label="Réglages de l'écran">
+            <span class="header-tool">
+              <button id="mute-btn" class="icon-btn" aria-label="Activer ou couper le son" title="Activer ou couper le son">🔊</button>
+              <span class="header-tool__label" aria-hidden="true">Son</span>
+            </span>
+            <span class="header-tool">
+              <button id="theme-toggle" class="icon-btn" aria-label="Changer de thème" title="Changer de thème">☀️</button>
+              <span class="header-tool__label" aria-hidden="true">Thème</span>
+            </span>
+            <span class="header-tool">
+              <button id="help-btn" class="icon-btn" aria-label="Aide : comment lancer une partie" title="Aide : comment lancer une partie">❓</button>
+              <span class="header-tool__label" aria-hidden="true">Aide</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="host-sidebar__footer">
+          <div id="host-account" class="host-account" style="display:none;">
+            <div class="host-account__id">
+              <span id="host-avatar" class="host-account__avatar" aria-hidden="true"></span>
+              <span id="host-user" class="host-user"></span>
+            </div>
+            <button id="logout-btn" class="btn btn--ghost btn--sm host-logout" aria-label="Se déconnecter" title="Se déconnecter">Se déconnecter</button>
+          </div>
+        </div>
       </div>
-      <div class="host-controls">
-        <div class="host-tools" role="group" aria-label="Réglages de l'écran">
-          <span class="header-tool">
-            <button id="mute-btn" class="icon-btn" aria-label="Activer ou couper le son" title="Activer ou couper le son">🔊</button>
-            <span class="header-tool__label" aria-hidden="true">Son</span>
-          </span>
-          <span class="header-tool">
-            <button id="theme-toggle" class="icon-btn" aria-label="Changer de thème" title="Changer de thème">☀️</button>
-            <span class="header-tool__label" aria-hidden="true">Thème</span>
-          </span>
-          <span class="header-tool">
-            <button id="help-btn" class="icon-btn" aria-label="Aide : comment lancer une partie" title="Aide : comment lancer une partie">❓</button>
-            <span class="header-tool__label" aria-hidden="true">Aide</span>
-          </span>
-        </div>
-        <button id="open-present" class="btn btn--ghost btn--sm host-present" style="display:none;" title="Ouvrir l'écran à projeter ou partager (sans la vidéo)">🖥️ Écran public</button>
-        <div id="host-account" class="host-account" style="display:none;">
-          <span id="host-avatar" class="host-account__avatar" aria-hidden="true"></span>
-          <span id="host-user" class="host-user"></span>
-          <button id="logout-btn" class="btn btn--ghost btn--sm host-logout" aria-label="Se déconnecter" title="Se déconnecter">Se déconnecter</button>
-        </div>
+    </aside>
+    <div id="host-sidebar-backdrop" class="host-backdrop" aria-hidden="true"></div>
+    <header class="host-mobilebar">
+      <button id="host-menu-btn" type="button" class="icon-btn host-menu-btn" aria-label="Ouvrir le menu de navigation" aria-controls="host-sidebar" aria-expanded="false">
+        <span aria-hidden="true">☰</span>
+      </button>
+      <div class="host-mobilebar__brand">
+        <span class="brand__logo">Blindtest 2000</span>
+        <span class="brand__tag">hôte</span>
       </div>
     </header>
 
+    <main id="host-main" class="host-main" tabindex="-1">
     <!-- Connexion / inscription hôte -->
     <section id="screen-login" class="screen screen--active">
       <div class="card" style="max-width:440px; margin:24px auto;">
@@ -485,6 +541,7 @@
         <p class="hint">💡 Astuce : le menu « ⋯ » d'une démo propose « Dupliquer » pour obtenir une copie éditable ; sur un quiz perso, il regroupe Éditer, Dupliquer et Supprimer.</p>
       </div>
     </div>
+    </main>
   </div>
 
   <!-- Lecteurs natifs : extrait officiel de la manche + aperçu dans l'éditeur. -->

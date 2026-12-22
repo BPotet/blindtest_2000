@@ -7,6 +7,10 @@
     $$('.screen').forEach((s) => s.classList.remove('screen--active'));
     const el = document.getElementById(id);
     if (el) el.classList.add('screen--active');
+    if (document.body) {
+      document.body.dataset.screen = id;
+      window.dispatchEvent(new CustomEvent('app:screen', { detail: { id } }));
+    }
   }
 
   function escapeHtml(str) {

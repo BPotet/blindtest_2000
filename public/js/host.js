@@ -700,13 +700,26 @@
   }
 
   function setImportAvailability(available) {
+    const unavailableMsg = "Import indisponible : la clé API YouTube n'est pas configurée sur le serveur.";
     const btn = $('#toggle-import');
     if (btn) {
       btn.disabled = !available;
       btn.classList.toggle('creation-option--unavailable', !available);
       if (available) btn.removeAttribute('aria-disabled');
       else btn.setAttribute('aria-disabled', 'true');
-      btn.title = available ? '' : "Import indisponible : la clé API YouTube n'est pas configurée sur le serveur.";
+      btn.title = available ? '' : unavailableMsg;
+    }
+    const navBtn = $('#nav-import');
+    if (navBtn) {
+      navBtn.disabled = !available;
+      if (available) navBtn.removeAttribute('aria-disabled');
+      else navBtn.setAttribute('aria-disabled', 'true');
+      navBtn.title = available ? '' : unavailableMsg;
+    }
+    const navBadge = $('#nav-import-badge');
+    if (navBadge) {
+      navBadge.hidden = available;
+      navBadge.textContent = available ? '' : 'Indisponible';
     }
     const desc = $('#import-sub');
     if (desc) {
@@ -1312,14 +1325,39 @@
     refreshBuilderSummary();
   }
 
+  function isPanelOpen(selector) {
+    const el = $(selector);
+    return !!el && el.style.display !== 'none' && el.style.display !== '';
+  }
+
+  // Synchronise l'entrée active de la sidebar (écran + panneau ouvert).
+  function syncSidebarNav() {
+    const onHome = document.body.dataset.screen === 'screen-home';
+    let activeId = null;
+    if (onHome) {
+      if (isPanelOpen('#ai-panel')) activeId = 'nav-ai';
+      else if (isPanelOpen('#import-panel')) activeId = 'nav-import';
+      else if (isPanelOpen('#builder')) activeId = 'nav-new-quiz';
+      else activeId = 'nav-home';
+    }
+    ['nav-home', 'nav-new-quiz', 'nav-ai', 'nav-import'].forEach((id) => {
+      const item = document.getElementById(id);
+      if (!item) return;
+      if (id === activeId) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
+    });
+  }
+
+  window.addEventListener('app:screen', () => syncSidebarNav());
+
   function updateHomePanelState() {
     const home = $('#screen-home');
     if (!home) return;
-    const builder = $('#builder');
-    const imp = $('#import-panel');
-    const ai = $('#ai-panel');
-    const isOpen = (el) => !!el && el.style.display !== 'none' && el.style.display !== '';
-    home.classList.toggle('home--panel-open', isOpen(builder) || isOpen(imp) || isOpen(ai));
+    home.classList.toggle(
+      'home--panel-open',
+      isPanelOpen('#builder') || isPanelOpen('#import-panel') || isPanelOpen('#ai-panel'),
+    );
+    syncSidebarNav();
   }
 
   function setBuilderOpen(open) {
@@ -1424,6 +1462,17 @@
     if (badge) {
       badge.hidden = available;
       badge.textContent = available ? '' : 'Indisponible';
+    }
+    const navAi = $('#nav-ai');
+    if (navAi) {
+      navAi.title = available
+        ? ''
+        : "Génération indisponible : la clé OPENAI_API_KEY n'est pas configurée sur le serveur.";
+    }
+    const navBadge = $('#nav-ai-badge');
+    if (navBadge) {
+      navBadge.hidden = available;
+      navBadge.textContent = available ? '' : 'Indisponible';
     }
     const cta = $('#toggle-ai-cta');
     if (cta) {
@@ -2451,7 +2500,166 @@
     openPreview(id, $('.r-start', block).value);
   }
 
+  // --- Navigation hôte : sidebar desktop et drawer mobile -----------------
+  const mobileNavQuery = window.matchMedia('(max-width: 1023px)');
+  let drawerOpen = false;
+
+  function prefersReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  function openDrawer() {
+    if (!mobileNavQuery.matches || drawerOpen) return;
+    const sidebar = $('#host-sidebar');
+    const menuBtn = $('#host-menu-btn');
+    const backdrop = $('#host-sidebar-backdrop');
+    if (!sidebar || !menuBtn) return;
+    drawerOpen = true;
+    sidebar.classList.add('is-open');
+    if (backdrop) backdrop.classList.add('is-open');
+    menuBtn.setAttribute('aria-expanded', 'true');
+    menuBtn.setAttribute('aria-label', 'Fermer le menu de navigation');
+    document.body.classList.add('host-drawer-open');
+    const closeBtn = $('#host-sidebar-close');
+    const target = closeBtn || sidebar.querySelector(FOCUSABLE_SELECTOR);
+    if (target && typeof target.focus === 'function') target.focus();
+  }
+
+  function closeDrawer(options) {
+    const opts = options || {};
+    const sidebar = $('#host-sidebar');
+    const menuBtn = $('#host-menu-btn');
+    const backdrop = $('#host-sidebar-backdrop');
+    const wasOpen = drawerOpen || !!(sidebar && sidebar.classList.contains('is-open'));
+    drawerOpen = false;
+    if (sidebar) sidebar.classList.remove('is-open');
+    if (backdrop) backdrop.classList.remove('is-open');
+    document.body.classList.remove('host-drawer-open');
+    if (menuBtn) {
+      menuBtn.setAttribute('aria-expanded', 'false');
+      menuBtn.setAttribute('aria-label', 'Ouvrir le menu de navigation');
+    }
+    if (wasOpen && opts.restoreFocus !== false && menuBtn) {
+      const active = document.activeElement;
+      const focusInSidebar = !!(sidebar && active && sidebar.contains(active));
+      if (!activeModal && (focusInSidebar || !active || active === document.body)) {
+        menuBtn.focus();
+      }
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (!drawerOpen) return;
+    const sidebar = $('#host-sidebar');
+    if (!sidebar) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeDrawer();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const items = Array.from(sidebar.querySelectorAll(FOCUSABLE_SELECTOR)).filter((el) => (
+      !el.hidden && !el.disabled && el.getAttribute('aria-hidden') !== 'true' &&
+      el.getClientRects().length > 0
+    ));
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+
+  const onMobileNavChange = () => {
+    if (!mobileNavQuery.matches && drawerOpen) closeDrawer({ restoreFocus: false });
+  };
+  if (typeof mobileNavQuery.addEventListener === 'function') mobileNavQuery.addEventListener('change', onMobileNavChange);
+  else if (typeof mobileNavQuery.addListener === 'function') mobileNavQuery.addListener(onMobileNavChange);
+
+  function closeHomePanelsForNav() {
+    if (isPanelOpen('#builder')) setBuilderOpen(false);
+    if (isPanelOpen('#import-panel')) setImportOpen(false);
+    if (isPanelOpen('#ai-panel')) setAiOpen(false);
+  }
+
+  function scrollTargetIntoView(el) {
+    if (!el) return;
+    el.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+  }
+
+  function navToHome() {
+    if (document.body.dataset.screen !== 'screen-home') {
+      closeHomePanelsForNav();
+      goHome();
+    } else {
+      closeHomePanelsForNav();
+    }
+    closeDrawer();
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  function navToNewQuiz() {
+    if (document.body.dataset.screen !== 'screen-home') {
+      closeHomePanelsForNav();
+      goHome();
+    }
+    if (!isPanelOpen('#builder')) {
+      setAiOpen(false);
+      setImportOpen(false);
+      resetBuilder();
+      setBuilderOpen(true);
+    }
+    closeDrawer();
+    scrollTargetIntoView($('#builder'));
+  }
+
+  function navToAi() {
+    if (document.body.dataset.screen !== 'screen-home') {
+      closeHomePanelsForNav();
+      goHome();
+    }
+    setAiOpen(true);
+    closeDrawer();
+    scrollTargetIntoView($('#ai-panel'));
+  }
+
+  function navToImport() {
+    if (!state.youtubeImport) return;
+    if (document.body.dataset.screen !== 'screen-home') {
+      closeHomePanelsForNav();
+      goHome();
+    }
+    setImportOpen(true);
+    const err = $('#import-error');
+    if (err) err.textContent = '';
+    closeDrawer();
+    scrollTargetIntoView($('#import-panel'));
+  }
+
   // --- Contrôles ----------------------------------------------------------
+  const navHomeBtn = $('#nav-home');
+  if (navHomeBtn) navHomeBtn.onclick = navToHome;
+  const navNewQuizBtn = $('#nav-new-quiz');
+  if (navNewQuizBtn) navNewQuizBtn.onclick = navToNewQuiz;
+  const navAiBtn = $('#nav-ai');
+  if (navAiBtn) navAiBtn.onclick = navToAi;
+  const navImportBtn = $('#nav-import');
+  if (navImportBtn) navImportBtn.onclick = navToImport;
+  const hostMenuBtn = $('#host-menu-btn');
+  if (hostMenuBtn) {
+    hostMenuBtn.onclick = () => {
+      if (drawerOpen) closeDrawer();
+      else openDrawer();
+    };
+  }
+  const sidebarCloseBtn = $('#host-sidebar-close');
+  if (sidebarCloseBtn) sidebarCloseBtn.onclick = () => closeDrawer();
+  const sidebarBackdrop = $('#host-sidebar-backdrop');
+  if (sidebarBackdrop) sidebarBackdrop.onclick = () => closeDrawer();
   $('#toggle-builder').onclick = () => {
     const b = $('#builder');
     if (b.style.display === 'none' || b.style.display === '') {
@@ -2566,7 +2774,10 @@
   $('#preview-close').onclick = closePreview;
   $('#preview-modal').addEventListener('click', (e) => { if (e.target.id === 'preview-modal') closePreview(); });
   // Aide / onboarding hôte.
-  $('#help-btn').onclick = () => openModal('help-modal', '#help-close');
+  $('#help-btn').onclick = () => {
+    closeDrawer();
+    openModal('help-modal', '#help-close');
+  };
   $('#help-close').onclick = () => closeModal('help-modal');
   $('#help-modal').addEventListener('click', (e) => { if (e.target.id === 'help-modal') closeModal('help-modal'); });
   // Copier le lien d'invitation / le code de la salle (partage rapide).
@@ -2591,8 +2802,14 @@
   ['#login-username', '#login-password', '#login-confirm'].forEach((sel) => {
     $(sel).addEventListener('input', () => { $('#login-error').textContent = ''; });
   });
-  $('#logout-btn').onclick = doLogout;
-  $('#open-present').onclick = openPresent;
+  $('#logout-btn').onclick = () => {
+    closeDrawer();
+    doLogout();
+  };
+  $('#open-present').onclick = () => {
+    openPresent();
+    closeDrawer();
+  };
 
   // --- Reprise après rechargement ----------------------------------------
   function tryReconnect() {
