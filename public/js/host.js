@@ -1450,7 +1450,7 @@
     if (unavailable) unavailable.hidden = available;
     const fields = $('#ai-fields');
     if (fields) fields.hidden = !available;
-    ['#ai-theme', '#ai-mode', '#ai-count', '#ai-duration', '#run-ai-generate'].forEach((sel) => {
+    ['#ai-theme', '#ai-mode', '#ai-count', '#ai-media-mode', '#ai-duration', '#run-ai-generate'].forEach((sel) => {
       const el = $(sel);
       if (el) el.disabled = !available;
     });
@@ -1538,14 +1538,29 @@
   }
 
   function syncAiModeFields() {
-    const song = $('#ai-mode').value === 'song';
+    const mediaMode = $('#ai-media-mode')?.value === 'image' ? 'image' : 'audio';
+    const song = $('#ai-mode')?.value === 'song';
     const label = $('#ai-theme-label');
-    if (label) label.textContent = song ? 'Chanson de référence' : 'Thème du quiz';
+    if (label) {
+      label.textContent = mediaMode === 'image'
+        ? 'Thème du quiz visuel'
+        : (song ? 'Chanson de référence' : 'Thème du quiz');
+    }
     const input = $('#ai-theme');
     if (input) {
-      input.placeholder = song
-        ? 'Ex. Bohemian Rhapsody — Queen'
-        : 'Ex. Tubes pop des années 80';
+      input.placeholder = mediaMode === 'image'
+        ? 'Ex. Monuments de Paris'
+        : (song ? 'Ex. Bohemian Rhapsody — Queen' : 'Ex. Tubes pop des années 80');
+    }
+    const themeHint = $('#ai-theme-hint');
+    if (themeHint) {
+      themeHint.textContent = mediaMode === 'image'
+        ? "Aucune manche n'est créée sans image vérifiée : les images introuvables sont signalées à la place. Rien n'est enregistré sans ta relecture."
+        : "Aucune manche n'est créée sans extrait audio vérifié : les morceaux introuvables sont signalés à la place. Rien n'est enregistré sans ta relecture.";
+    }
+    const durationLabel = $('#ai-duration-label');
+    if (durationLabel) {
+      durationLabel.textContent = mediaMode === 'image' ? 'Durée des manches (s)' : 'Durée des extraits (s)';
     }
   }
 
@@ -1554,12 +1569,14 @@
     if (reason === 'duplicate') return 'doublon';
     if (reason === 'youtube_failed') return 'recherche YouTube en échec';
     if (reason === 'no_audio_source') return 'aucun extrait vérifié';
+    if (reason === 'image_unavailable') return 'image indisponible';
     return 'écarté';
   }
 
   function formatAiSummary(body) {
     const preview = Number(body?.sources?.preview) || 0;
     const youtube = Number(body?.sources?.youtube) || 0;
+    const image = Number(body?.sources?.image) || 0;
     const count = Number(body?.count) || (Array.isArray(body?.rounds) ? body.rounds.length : 0);
     const parts = [`${count} manche${count > 1 ? 's' : ''} générée${count > 1 ? 's' : ''}`];
     const sources = [];
@@ -1567,17 +1584,22 @@
       sources.push(`${preview} extrait${preview > 1 ? 's' : ''} officiel${preview > 1 ? 's' : ''}`);
     }
     if (youtube > 0) sources.push(`${youtube} via YouTube`);
+    if (image > 0) sources.push(`${image} image${image > 1 ? 's' : ''} vérifiée${image > 1 ? 's' : ''}`);
     if (sources.length) parts.push(sources.join(', '));
     if (body?.requestedCount && count < body.requestedCount) {
       parts.push(`${body.requestedCount} demandée${body.requestedCount > 1 ? 's' : ''}`);
     }
     const skipped = Array.isArray(body?.skipped) ? body.skipped : [];
     if (skipped.length) {
+      const allImage = skipped.every((s) => s?.reason === 'image_unavailable');
       const details = skipped.slice(0, 3).map((s) => {
-        const name = [s?.title, s?.artist].filter(Boolean).join(' — ') || 'morceau';
+        const name = [s?.title, s?.artist].filter(Boolean).join(' — ') || (allImage ? 'image' : 'morceau');
         return `${name} (${skipReasonLabel(s?.reason)})`;
       }).join(' · ');
-      parts.push(`${skipped.length} écarté${skipped.length > 1 ? 's' : ''} : ${details}${skipped.length > 3 ? '…' : ''}`);
+      const skippedLabel = allImage
+        ? `${skipped.length} image${skipped.length > 1 ? 's' : ''} écartée${skipped.length > 1 ? 's' : ''}`
+        : `${skipped.length} écarté${skipped.length > 1 ? 's' : ''}`;
+      parts.push(`${skippedLabel} : ${details}${skipped.length > 3 ? '…' : ''}`);
     }
     return parts.join(' — ');
   }
@@ -1594,11 +1616,14 @@
     }
     const theme = ($('#ai-theme')?.value || '').trim();
     const mode = $('#ai-mode')?.value === 'song' ? 'song' : 'theme';
+    const mediaMode = $('#ai-media-mode')?.value === 'image' ? 'image' : 'audio';
     const count = Number($('#ai-count')?.value) || 10;
     const rawDuration = Number($('#ai-duration')?.value);
     const durationSeconds = Number.isFinite(rawDuration) ? Math.round(rawDuration) : NaN;
     if (theme.length < 2) {
-      if (errEl) errEl.textContent = 'Saisis un thème ou une chanson de référence (2 caractères minimum).';
+      if (errEl) errEl.textContent = mediaMode === 'image'
+        ? 'Saisis un thème pour le quiz visuel (2 caractères minimum).'
+        : 'Saisis un thème ou une chanson de référence (2 caractères minimum).';
       return;
     }
     if (theme.length > 300) {
@@ -1606,20 +1631,24 @@
       return;
     }
     if (!Number.isInteger(durationSeconds) || durationSeconds < 5 || durationSeconds > 30) {
-      if (errEl) errEl.textContent = 'La durée des extraits doit être comprise entre 5 et 30 secondes.';
+      if (errEl) errEl.textContent = mediaMode === 'image'
+        ? 'La durée des manches doit être comprise entre 5 et 30 secondes.'
+        : 'La durée des extraits doit être comprise entre 5 et 30 secondes.';
       return;
     }
     const btn = $('#run-ai-generate');
     const prevLabel = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Génération…'; }
     if (statusEl) {
-      statusEl.textContent = "Génération en cours… l'IA propose les morceaux, puis chaque extrait est vérifié.";
+      statusEl.textContent = mediaMode === 'image'
+        ? "Génération en cours… l'IA propose les manches, puis chaque image est vérifiée."
+        : "Génération en cours… l'IA propose les morceaux, puis chaque extrait est vérifié.";
     }
     try {
       const res = await fetch('/api/quizzes/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ theme, mode, count, durationSeconds }),
+        body: JSON.stringify({ theme, mode, mediaMode, count, durationSeconds }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -2975,10 +3004,12 @@
   if (closeAiBtn) closeAiBtn.onclick = () => setAiOpen(false);
   $('#run-ai-generate').onclick = doGenerateAi;
   $('#ai-mode').addEventListener('change', syncAiModeFields);
+  const aiMediaMode = $('#ai-media-mode');
+  if (aiMediaMode) aiMediaMode.addEventListener('change', syncAiModeFields);
   $('#ai-theme').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); doGenerateAi(); }
   });
-  ['#ai-theme', '#ai-duration', '#ai-mode', '#ai-count'].forEach((sel) => {
+  ['#ai-theme', '#ai-duration', '#ai-mode', '#ai-count', '#ai-media-mode'].forEach((sel) => {
     const el = $(sel);
     if (el) el.addEventListener('input', () => { $('#ai-error').textContent = ''; });
   });

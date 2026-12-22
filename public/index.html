@@ -185,7 +185,8 @@
             </div>
             <p class="muted">Décris un thème ou une chanson de référence : l'IA propose des morceaux et le
               QCM, puis le serveur vérifie chaque extrait audio (iTunes/Deezer en priorité, YouTube en
-              dernier recours). Le brouillon s'ouvre dans le constructeur pour relecture avant enregistrement.</p>
+              dernier recours) — ou des manches visuelles sans audio avec une image vérifiée. Le brouillon
+              s'ouvre dans le constructeur pour relecture avant enregistrement.</p>
             <p id="ai-unavailable" class="ai-panel__notice" role="status" hidden>
               La génération de quiz par IA n'est pas configurée sur ce serveur (variable OPENAI_API_KEY
               manquante). Tu peux toujours créer ou importer un quiz manuellement.</p>
@@ -225,7 +226,15 @@
                   <p class="hint" id="ai-count-hint" style="margin-top:4px;">Maximum 100 manches par génération.</p>
                 </div>
                 <div>
-                  <label for="ai-duration">Durée des extraits (s)</label>
+                  <label for="ai-media-mode">Type de manches</label>
+                  <select id="ai-media-mode" aria-describedby="ai-media-mode-hint">
+                    <option value="audio" selected>Extraits audio (défaut)</option>
+                    <option value="image">Images sans audio</option>
+                  </select>
+                  <p class="hint" id="ai-media-mode-hint" style="margin-top:4px;">Images : indice visuel vérifié, sans son.</p>
+                </div>
+                <div>
+                  <label for="ai-duration" id="ai-duration-label">Durée des extraits (s)</label>
                   <input id="ai-duration" type="number" min="5" max="30" step="1" value="20" />
                 </div>
               </div>
