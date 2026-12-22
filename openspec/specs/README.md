@@ -17,6 +17,12 @@ OpenSpec sur la réalité.
   d'un thème ou d'une chanson (LLM OpenAI-compatible validé strictement), avec
   résolution prioritaire des extraits officiels iTunes/Deezer puis repli
   YouTube, et jamais de manche sans source audio vérifiée.
+- **ai-quiz-chat** — édition conversationnelle d'un brouillon dans le
+  constructeur : assistant en français, opérations structurées strictement
+  validées (ajout, retrait, remplacement, modification QCM, titre,
+  réordonnancement), résolution serveur des morceaux (extraits officiels puis
+  repli YouTube), préservation des manches intactes, déduplication et
+  sauvegarde toujours manuelle.
 - **gameplay** — salles, arrivée des joueurs, déroulé de manche, scoring
   serveur-autoritaire, combo, solo/équipes, contrôles hôte, mode automatique, son
   sur les téléphones, écran public, reconnexion.

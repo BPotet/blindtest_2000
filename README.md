@@ -277,6 +277,58 @@ renvoyer un brouillon.
 - **Persistance** : aucune migration de schéma ni changement de gameplay : le
   brouillon utilise les champs de manche déjà supportés (`preview*` / `youtube`).
 
+### 💬 Édition conversationnelle par IA dans le constructeur
+
+Une fois un brouillon ouvert dans le constructeur (créé de zéro, généré par IA
+ou importé), la section **« 💬 Assistant IA »** permet de modifier la playlist
+par la conversation :
+
+- **Endpoint** : `POST /api/quizzes/ai-chat` (hôte connecté, limité à
+  15 requêtes / minute / IP, mêmes variables `OPENAI_API_KEY`, `OPENAI_MODEL`,
+  `OPENAI_BASE_URL` et `YOUTUBE_API_KEY` que la génération).
+  - Corps : `{ "message": "Ajoute Bohemian Rhapsody et renomme le quiz",
+    "history": [{ "role": "user" | "assistant", "content": "..." }],
+    "draft": { "title": "...", "theme"?: "...", "rounds": [...] } }`.
+    `message` : 1–1000 caractères ; `history` : 20 messages max, 1000
+    caractères chacun ; `draft.rounds` : 0–30 manches avec les champs du
+    constructeur (`youtube`, `image`, `preview*`, `previewTitle`,
+    `previewArtist`, `startSeconds`, `durationSeconds`, `question`, `options`,
+    `correctIndex`, `answerLabel`).
+  - Réponse `200` : `{ reply, title, theme, rounds, count, changed, sources:
+    { preview, youtube }, applied: { added, removed, replaced, updated, moved,
+    titleChanged, operations }, skipped }`. `reply` est en français et décrit
+    les changements ou les morceaux écartés.
+  - Erreurs : `401` sans session, `400` requête invalide, `429` limite de
+    débit, `503` `ai_generation_disabled` sans `OPENAI_API_KEY`, `422`
+    `no_rounds_generated` si la playlist résultante est vide, `502`
+    `ai_chat_failed` si le LLM est indisponible ou renvoie un contrat invalide.
+- **Contrat LLM strict** : le modèle répond uniquement un JSON
+  `{ reply, operations }` avec des opérations structurées `add`, `remove`,
+  `replace`, `update` (question/options/correctIndex/answerLabel), `title` et
+  `move`. Validation zod stricte (50 opérations max, 4 options distinctes,
+  `correctIndex` valide, cohérence titre/`answerLabel`, 30 manches max, aucune
+  URL fournie par le LLM n'est utilisée). Le brouillon et l'historique sont
+  traités comme des données non fiables (consigne anti-injection, historique
+  balisé comme contexte uniquement).
+- **Résolution et garde-fous serveur** : les opérations sont appliquées dans
+  l'ordre ; chaque morceau ajouté/remplacé est résolu par extrait officiel
+  iTunes/Deezer puis, en repli seulement, par recherche YouTube. Les manches
+  existantes non touchées sont conservées telles quelles sans appel réseau
+  supplémentaire. Les candidats introuvables ou en doublon sont écartés et
+  expliqués ; aucune manche sans audio vérifié n'est ajoutée ; la playlist
+  finale est dédupliquée en préservant l'ordre (1 à 30 manches).
+- **Interface** : bulles utilisateur/assistant avec horodatage, champ étiqueté
+  et bouton `Envoyer`, états de chargement/désactivation, conversation
+  conservée pendant la session d'édition (20 derniers messages envoyés),
+  bouton pour l'effacer, messages d'erreur en `role="alert"`, régions live.
+  Sans clé, la section reste visible avec un badge `Indisponible` et aucun
+  appel réseau. Un no-op ou une erreur ne modifie jamais la playlist et
+  restaure la demande ; les champs des manches intactes, la note de brouillon
+  et l'état d'édition sont préservés.
+- **Sauvegarde manuelle** : l'assistant ne fait qu'un brouillon local. Rien
+  n'est écrit en base avant le clic sur « Enregistrer le quiz » / « Mettre à
+  jour » (flux `POST /api/quizzes` ou `PUT /api/quizzes/:id` existant).
+
 | Variable | Rôle | Défaut |
 |---|---|---|
 | `OPENAI_API_KEY` | Clé API du service LLM, **strictement côté serveur** (jamais exposée au navigateur). Sans valeur : génération désactivée (503 + panneau désactivé). | — |

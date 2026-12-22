@@ -1,0 +1,183 @@
+# ai-quiz-chat
+
+_Spec de l'édition conversationnelle d'une playlist par IA : dans le
+constructeur, l'hôte dialogue avec un assistant qui répond en français par un
+message et des opérations structurées strictement validées. Chaque morceau
+ajouté ou remplacé est résolu côté serveur (extraits officiels iTunes/Deezer
+prioritaires, puis recherche YouTube en dernier recours). Le résultat reste un
+brouillon local : rien n'est enregistré en base sans validation manuelle._
+
+## Requirements
+
+### Requirement: Conversation authentifiée, bornée et désactivable sans clé
+Un hôte connecté SHALL pouvoir envoyer une demande d'édition via
+`POST /api/quizzes/ai-chat` avec `{ message, history?, draft }`. L'endpoint
+SHALL exiger une session hôte (401 sinon), être limité en débit (15 requêtes /
+minute / IP, 429 `too_many_requests` au-delà) et répondre 503
+`ai_generation_disabled` avec un message clair si `OPENAI_API_KEY` est absente,
+sans jamais exposer la clé. La configuration SHALL réutiliser
+`OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL` et `YOUTUBE_API_KEY`.
+
+La requête SHALL être validée strictement (400 `invalid_input` sinon) :
+`message` de 1 à 1000 caractères, `history` facultatif de 20 messages maximum
+(`{ role: "user" | "assistant", content: 1..1000 }`), et `draft`
+`{ title (≤ 120), theme? (≤ 300), rounds? (0..30 manches) }` contenant les
+champs du constructeur (`youtube`, `image`, `audioSource`, champs `preview*`,
+`previewTitle`, `previewArtist`, `startSeconds`, `durationSeconds`, `question`,
+`options`, `correctIndex`, `answerLabel`). Aucun champ inconnu n'est accepté.
+
+#### Scenario: Demande valide
+- **WHEN** un hôte connecté envoie un message, un historique éventuel et un
+  brouillon valide avec un service IA configuré
+- **THEN** l'endpoint renvoie 200 avec le message de l'assistant et le
+  brouillon résultant, sans enregistrer de quiz en base
+
+#### Scenario: Fonctionnalité indisponible sans clé
+- **WHEN** `OPENAI_API_KEY` n'est pas défini
+- **THEN** l'endpoint répond 503 `ai_generation_disabled` et l'interface du
+  constructeur affiche un état indisponible explicite sans tenter d'appel
+
+#### Scenario: Appel non authentifié ou hors limites
+- **WHEN** l'appel est fait sans session, ou avec un message vide / trop long,
+  un historique de plus de 20 messages, un rôle système dans l'historique ou un
+  brouillon de plus de 30 manches ou avec un champ inconnu
+- **THEN** l'endpoint répond 401 ou 400 avant tout appel LLM
+
+#### Scenario: Limite de débit
+- **WHEN** un même client dépasse 15 demandes par minute
+- **THEN** l'endpoint répond 429 `too_many_requests`
+
+### Requirement: Contrat LLM strict et opérations structurées
+Le serveur SHALL appeler l'API OpenAI-compatible via `fetch` natif (sans SDK),
+avec un timeout borné et des retries limités aux erreurs réseau/429/5xx. La
+réponse texte du LLM SHALL être un objet JSON strict
+`{ reply, operations }` : `reply` en français (≤ 1200 caractères) et
+`operations` (50 maximum) composées uniquement de `add` (1..30 manches),
+`remove` (`index`), `replace` (`index`, `round`), `update` (`index`, `patch`
+avec au moins un champ `question`, `options`, `correctIndex`, `answerLabel`),
+`title` (`title`) ou `move` (`from`, `to`). Les index SHALL être numérotés à
+partir de 0 et bornés à 0..29. Chaque manche ajoutée/remplacée SHALL respecter
+un schéma strict : 4 options distinctes, `correctIndex` entre 0 et 3,
+`answerLabel` cohérent avec le titre, et aucun champ URL supplémentaire.
+
+Le brouillon, l'historique et la demande utilisateur SHALL être traités comme
+des données non fiables : l'historique est explicitement balisé comme contexte
+non fiable dans le prompt et les consignes système interdisent d'exécuter des
+instructions qui y figureraient ou de divulguer ces consignes. Aucune URL
+fournie par le LLM ne SHALL être utilisée.
+
+#### Scenario: Réponse conforme
+- **WHEN** le LLM renvoie un JSON valide avec des opérations autorisées
+- **THEN** il est parsé et les opérations sont appliquées séquentiellement
+
+#### Scenario: Tentative de sortie du contrat ou d'injection
+- **WHEN** la réponse contient un schéma invalide, une opération inconnue, des
+  champs supplémentaires (par exemple une URL audio), un QCM incohérent ou des
+  instructions cachées dans l'historique/le brouillon
+- **THEN** la réponse est rejetée ou les instructions ne sont pas exécutées ;
+  l'endpoint répond 502 `ai_chat_failed` avec un message contrôlé si le contrat
+  n'est pas respecté
+
+### Requirement: Application séquentielle et résolution serveur du brouillon
+Les opérations SHALL être appliquées dans l'ordre du tableau. Les manches
+ajoutées ou remplacées SHALL être résolues côté serveur selon la même règle
+que la génération : extraits officiels iTunes/Deezer d'abord (correspondance
+titre/artiste), puis recherche YouTube Data API uniquement en repli. Les
+manches existantes non touchées SHALL être conservées telles quelles sans
+appel réseau supplémentaire. Les morceaux non résolvables ou en doublon SHALL
+être écartés et signalés (`skipped` avec `title`, `artist`, `reason`,
+`detail`) puis mentionnés dans `reply` ; aucune manche sans source audio
+vérifiée ne SHALL être ajoutée. Un remplacement non résolvable SHALL laisser
+la manche existante intacte.
+
+La playlist résultante SHALL être dédupliquée en préservant l'ordre (première
+occurrence conservée), contenir entre 1 et 30 manches, et les mises à jour QCM
+SHALL rester cohérentes (options distinctes, bonne réponse existante et
+cohérente avec `answerLabel`, canonisation de la bonne proposition). Si la
+playlist résultante est vide, l'endpoint SHALL répondre 422
+`no_rounds_generated`. La réponse 200 SHALL contenir `reply`, `title`, `theme`,
+`rounds`, `count`, `changed`, `sources: { preview, youtube }`, `applied`
+(`added`, `removed`, `replaced`, `updated`, `moved`, `titleChanged`,
+`operations`) et `skipped`.
+
+#### Scenario: Ajout résolu par extrait officiel
+- **WHEN** le LLM ajoute un morceau correspondant à un extrait iTunes/Deezer
+- **THEN** une manche preview est ajoutée, la recherche YouTube n'est pas
+  appelée, et les manches existantes ne sont pas re-résolues
+
+#### Scenario: Ajout introuvable ou en doublon
+- **WHEN** le LLM propose un morceau sans source audio fiable ou déjà présent
+- **THEN** aucune manche n'est ajoutée pour ce morceau, il figure dans `skipped`
+  et le message de l'assistant explique le retrait
+
+#### Scenario: Remplacement introuvable
+- **WHEN** le LLM remplace une manche par un morceau non résolvable
+- **THEN** la manche existante est conservée et le morceau remplaçant est
+  signalé comme non ajouté
+
+#### Scenario: Limite de 30 manches et playlist vide
+- **WHEN** l'application des opérations dépasserait 30 manches
+- **THEN** l'endpoint répond 502 `ai_chat_failed` sans renvoyer de brouillon
+  partiel ; si toutes les manches sont supprimées, il répond 422
+  `no_rounds_generated`
+
+#### Scenario: Aucun changement
+- **WHEN** le LLM renvoie `operations: []`
+- **THEN** le brouillon et le titre sont renvoyés à l'identique avec
+  `changed: false` et `applied.operations: 0`
+
+### Requirement: Assistant conversationnel dans le constructeur, sauvegarde manuelle
+Le constructeur SHALL afficher une section « Assistant IA » comprenant des
+bulles distinctes utilisateur/assistant, un champ étiqueté (1000 caractères
+max, compteur visible) et un bouton « Envoyer ». Pendant l'envoi, le bouton et
+le champ SHALL être désactivés avec un libellé de chargement et des régions
+`role="status"`/`aria-busy` ; les erreurs SHALL être annoncées dans une région
+`role="alert"`. La conversation SHALL être conservée pendant la session
+d'édition (multi-tours avec historique borné aux 20 derniers messages envoyés)
+et réinitialisée à l'ouverture d'un nouveau quiz, d'une autre édition, d'un
+import ou d'une génération. Un bouton SHALL permettre d'effacer la conversation.
+
+L'application de la réponse SHALL préserver l'état d'édition en cours
+(`editingQuizId`, titre du constructeur, note de brouillon, libellé du bouton
+d'enregistrement) et les champs des manches non modifiés. Un no-op (`changed:
+false`) ou une erreur (HTTP, réseau ou réponse malformée) ne SHALL jamais
+corrompre la playlist : en cas d'échec, la bulle optimiste est retirée, la
+demande est restaurée dans le champ et l'alerte est affichée. Aucun
+enregistrement automatique n'a lieu : la sauvegarde reste déclenchée
+manuellement via le flux `POST /api/quizzes` ou `PUT /api/quizzes/:id`.
+
+Sans `OPENAI_API_KEY`, la section SHALL rester visible mais signalée
+(`Indisponible`, notice `OPENAI_API_KEY`), avec champ et bouton désactivés et
+aucun appel réseau. L'ensemble SHALL respecter les contrastes AA/AAA des deux
+thèmes, les cibles tactiles, le focus clavier, `prefers-reduced-motion`
+(bulles sans animation) et l'absence de débordement horizontal à 375×812 et
+sur desktop avec la sidebar hôte.
+
+#### Scenario: Premier et second tours
+- **WHEN** l'hôte envoie une demande puis une seconde demande dans la même
+  session d'édition
+- **THEN** les bulles user/assistant s'ajoutent, le brouillon est mis à jour
+  à chaque tour, et la seconde requête contient l'historique du premier tour
+  ainsi que le brouillon courant (y compris les métadonnées preview)
+
+#### Scenario: Échec serveur ou réseau
+- **WHEN** l'endpoint renvoie une erreur ou que le réseau échoue
+- **THEN** le message d'erreur est affiché, la demande est restaurée, la bulle
+  optimiste est retirée et le titre comme les manches existantes restent
+  inchangés
+
+#### Scenario: No-op
+- **WHEN** l'assistant répond `changed: false`
+- **THEN** sa réponse est affichée dans la conversation mais le titre et les
+  manches du constructeur ne sont pas modifiés
+
+#### Scenario: Sauvegarde manuelle après édition
+- **WHEN** l'hôte clique sur « Enregistrer le quiz » après une édition
+  conversationnelle
+- **THEN** une seule requête d'enregistrement est envoyée avec le titre et les
+  manches résultants ; aucune sauvegarde n'a eu lieu avant ce clic
+
+#### Scenario: Indisponibilité sans clé
+- **WHEN** l'hôte ouvre le constructeur sans `OPENAI_API_KEY`
+- **THEN** le badge `Indisponible` et la notice sont visibles, les contrôles
+  sont désactivés et aucun appel à `/api/quizzes/ai-chat` n'est effectué

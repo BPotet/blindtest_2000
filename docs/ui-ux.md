@@ -114,6 +114,29 @@ les surfaces).
   `Source audio`, `Indice visuel`, `Question et propositions`, pastille
   `.option-swatch` devant chaque proposition, aperçu `.r-img-preview` et barre
   `.editor-savebar` collante (`position: sticky`) portant `#save-quiz`.
+- **Assistant IA du constructeur** : section `#ai-chat` placée entre le titre
+  du quiz et les manches. En-tête `#ai-chat-title` + badge `#ai-chat-badge`
+  (`Indisponible` sans `OPENAI_API_KEY`, notice `#ai-chat-unavailable` et
+  contrôles désactivés sans aucun appel réseau) + bouton `#ai-chat-clear`
+  (« Effacer la conversation », visible dès qu'un message existe). Journal
+  `#ai-chat-log` en `role="log"` (`aria-live="polite"`, `aria-busy` pendant
+  l'envoi) avec bulles `.ai-chat__bubble--user` (fond `--accent`, texte blanc)
+  et `.ai-chat__bubble--assistant` (fond `--surface-2`, texte `--text`),
+  en-têtes « Vous » / « Assistant IA » et horodatage, texte en
+  `overflow-wrap: anywhere`. Champ étiqueté `#ai-chat-input` (1000 caractères
+  max, compteur `#ai-chat-counter`, `Ctrl/⌘+Entrée` pour envoyer) et bouton
+  `#ai-chat-send` « Envoyer » / « ⏳ Envoi… » ; statut `#ai-chat-status`
+  (`role="status"`) et erreur `#ai-chat-error` (`role="alert"`). Pendant
+  l'envoi, champ, bouton et effacement sont désactivés. Une erreur ou un no-op
+  ne modifie jamais les manches ; en cas d'erreur la bulle optimiste est
+  retirée et la demande restaurée. L'application d'une réponse préserve
+  `editingQuizId`, le titre du constructeur, la note de brouillon et le
+  libellé de sauvegarde ; la conversation (20 derniers messages envoyés) est
+  conservée pendant la session d'édition et réinitialisée à chaque nouveau
+  quiz / édition / import / génération. Aucun enregistrement automatique :
+  `#save-quiz` reste la seule sauvegarde. Sous 560 px, le textarea et le
+  bouton s'empilent en pleine largeur ; `prefers-reduced-motion` coupe
+  l'animation des bulles.
 - **Lobby** : `.lobby-layout` deux colonnes ; à gauche `.lobby-hero` (code en
   très grand, QR, URL, copie) ; à droite `.lobby-side` (mur des joueurs ou
   cartes d'équipes, récap des réglages `#lobby-recap`, CTA unique
@@ -193,10 +216,12 @@ les surfaces).
 ```bash
 npm test                                       # unitaires + intégration (dont src/ui-theme.test.ts)
 npm run typecheck
-npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts et e2e/host-sidebar.spec.ts
+npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts, e2e/host-sidebar.spec.ts et e2e/ai-chat.spec.ts
 ```
 
 Captures de contrôle recommandées (375 px et 1280 px, thème sombre et clair) :
 accueil hôte (liste vide, liste avec quiz perso + démos, constructeur ouvert,
-drawer mobile ouvert/fermé), éditeur, lobby, manche hôte (après le décompte),
-question mobile, feedback mobile, résultat hôte, fin de partie hôte/joueur.
+drawer mobile ouvert/fermé), éditeur, assistant IA du constructeur (bulles
+utilisateur/assistant, brouillon modifié, thème sombre et clair, 1280 px et
+375 px), lobby, manche hôte (après le décompte), question mobile, feedback
+mobile, résultat hôte, fin de partie hôte/joueur.
