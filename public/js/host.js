@@ -494,69 +494,175 @@
   }
 
   // --- Liste des quiz -----------------------------------------------------
+  function pluralizeRounds(count) {
+    const n = Number(count) || 0;
+    return `${n} manche${n > 1 ? 's' : ''}`;
+  }
+
+  function closeQuizMenus(except) {
+    $$('#quiz-list .quiz-menu[open]').forEach((menu) => {
+      if (menu !== except) menu.open = false;
+    });
+  }
+
+  function quizMenuItem(label, ariaLabel, onClick, opts) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'quiz-menu__item' + (opts && opts.danger ? ' quiz-menu__item--danger' : '');
+    btn.textContent = label;
+    btn.setAttribute('aria-label', ariaLabel);
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const menu = btn.closest('details');
+      if (menu) menu.open = false;
+      onClick();
+    };
+    return btn;
+  }
+
+  function buildQuizItem(q) {
+    const item = document.createElement('div');
+    item.className = 'quiz-item';
+    item.dataset.quizId = q.id;
+    item.dataset.kind = q.isDemo ? 'demo' : 'personal';
+
+    const meta = document.createElement('div');
+    meta.className = 'quiz-item__meta';
+    meta.innerHTML =
+      `<div class="quiz-item__heading">` +
+      `<div class="quiz-item__title" title="${escapeHtml(q.title)}">${escapeHtml(q.title)}</div>` +
+      `<span class="quiz-kind ${q.isDemo ? 'quiz-kind--demo' : 'quiz-kind--personal'}">${q.isDemo ? 'Démo' : 'Perso'}</span>` +
+      `</div>` +
+      `<div class="quiz-item__sub"><span class="badge">${pluralizeRounds(q.roundCount)}</span></div>`;
+    item.appendChild(meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'quiz-item__actions';
+
+    // Le CTA principal reste le premier bouton de la ligne (contrat e2e).
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'btn quiz-item__open';
+    open.textContent = 'Ouvrir une salle';
+    open.onclick = () => openRoomConfig(q.id, q.title);
+    actions.appendChild(open);
+
+    // Actions secondaires regroupées dans un menu uniforme « ⋯ » : démo =
+    // Dupliquer ; quiz perso = Éditer / Dupliquer / Supprimer.
+    const menu = document.createElement('details');
+    menu.className = 'quiz-menu';
+    const trigger = document.createElement('summary');
+    trigger.className = 'quiz-menu__trigger';
+    trigger.setAttribute('aria-label', `Autres actions pour ${q.title}`);
+    trigger.title = 'Autres actions';
+    trigger.innerHTML = '<span aria-hidden="true">⋯</span>';
+    menu.appendChild(trigger);
+
+    const panel = document.createElement('div');
+    panel.className = 'quiz-menu__panel';
+    if (!q.isDemo) {
+      panel.appendChild(quizMenuItem('✏️ Éditer', `Éditer ${q.title}`, () => editQuiz(q.id)));
+    }
+    panel.appendChild(quizMenuItem('⧉ Dupliquer', `Dupliquer ${q.title}`, () => duplicateQuiz(q.id)));
+    if (!q.isDemo) {
+      panel.appendChild(quizMenuItem('🗑️ Supprimer', `Supprimer ${q.title}`, () => deleteQuiz(q.id, q.title), { danger: true }));
+    }
+    menu.appendChild(panel);
+    menu.addEventListener('toggle', () => {
+      if (menu.open) closeQuizMenus(menu);
+    });
+    actions.appendChild(menu);
+
+    item.appendChild(actions);
+    return item;
+  }
+
+  function renderQuizGroup(key, title, hint, quizzes, emptyHtml) {
+    const section = document.createElement('section');
+    section.className = `quiz-group quiz-group--${key}`;
+    section.dataset.group = key;
+    section.innerHTML =
+      `<div class="quiz-group__head">` +
+      `<div class="quiz-group__heading">` +
+      `<h2 class="quiz-group__title">${title}</h2>` +
+      `<span class="count-pill count-pill--soft">${quizzes.length}</span>` +
+      `</div>` +
+      (hint ? `<p class="quiz-group__hint">${hint}</p>` : '') +
+      `</div>`;
+    const groupList = document.createElement('div');
+    groupList.className = 'quiz-group__list';
+    if (quizzes.length === 0 && emptyHtml) {
+      groupList.innerHTML = emptyHtml;
+    } else {
+      quizzes.forEach((q) => groupList.appendChild(buildQuizItem(q)));
+    }
+    section.appendChild(groupList);
+    return section;
+  }
+
   async function loadQuizzes() {
+    const list = $('#quiz-list');
+    if (!list) return;
+    list.setAttribute('aria-busy', 'true');
+    list.innerHTML =
+      '<div class="home-state home-state--loading" role="status">' +
+      '<span class="spinner" aria-hidden="true"></span>' +
+      '<span>Chargement de tes quiz…</span></div>';
     try {
       const res = await fetch('/api/quizzes');
       if (res.status === 401) { state.authed = false; show('screen-login'); return; }
+      if (!res.ok) throw new Error('http_error');
       const data = await res.json();
-      const list = $('#quiz-list');
+      const quizzes = Array.isArray(data.quizzes) ? data.quizzes : [];
+      const personal = quizzes.filter((q) => !q.isDemo);
+      const demos = quizzes.filter((q) => q.isDemo);
+
       list.innerHTML = '';
-      data.quizzes.forEach((q) => {
-        const item = document.createElement('div');
-        item.className = 'quiz-item';
-        item.innerHTML =
-          `<div class="quiz-item__meta">` +
-          `<div class="quiz-item__title">${escapeHtml(q.title)}</div>` +
-          `<div class="badge">${q.roundCount} manche(s)${q.isDemo ? ' · démo' : ''}</div></div>`;
-        const actions = document.createElement('div');
-        actions.className = 'quiz-item__actions';
+      list.setAttribute('aria-busy', 'false');
 
-        const open = document.createElement('button');
-        open.className = 'btn';
-        open.textContent = 'Ouvrir une salle';
-        open.onclick = () => openRoomConfig(q.id, q.title);
-        actions.appendChild(open);
+      const personalGroup = renderQuizGroup(
+        'personal',
+        'Mes quiz',
+        personal.length ? 'Tes quiz personnels — à lancer ou à modifier.' : '',
+        personal,
+        `<div class="home-empty-state">` +
+        `<span class="home-empty-state__icon" aria-hidden="true">🎛️</span>` +
+        `<div class="home-empty-state__body">` +
+        `<p class="home-empty-state__title">Aucun quiz perso pour l'instant</p>` +
+        `<p class="muted home-empty-state__text">Crée ton premier quiz dans le bloc « Nouveau quiz » : de zéro, depuis une playlist YouTube ou avec l'aide de l'IA.</p>` +
+        `</div>` +
+        `<button type="button" class="btn btn--ghost btn--sm" id="empty-create-btn">➕ Créer un quiz</button>` +
+        `</div>`,
+      );
+      const emptyCreate = personalGroup.querySelector('#empty-create-btn');
+      if (emptyCreate) {
+        emptyCreate.onclick = () => {
+          const createCard = $('#new-quiz');
+          if (createCard) createCard.scrollIntoView({ block: 'start' });
+          const builderBtn = $('#toggle-builder');
+          if (builderBtn) builderBtn.focus();
+        };
+      }
+      list.appendChild(personalGroup);
 
-        // Dupliquer : dispo pour tous les quiz (y compris les démos) -> copie
-        // éditable dans son propre espace.
-        const dup = document.createElement('button');
-        dup.className = 'btn btn--ghost btn--sm';
-        dup.textContent = '⧉ Dupliquer';
-        dup.setAttribute('aria-label', `Dupliquer ${q.title}`);
-        dup.onclick = () => duplicateQuiz(q.id);
-        actions.appendChild(dup);
-
-        if (!q.isDemo) {
-          const edit = document.createElement('button');
-          edit.className = 'btn btn--ghost btn--sm';
-          edit.textContent = '✏️ Éditer';
-          edit.onclick = () => editQuiz(q.id);
-          actions.appendChild(edit);
-
-          const del = document.createElement('button');
-          del.className = 'btn btn--ghost btn--sm';
-          del.textContent = '🗑️';
-          del.setAttribute('aria-label', `Supprimer ${q.title}`);
-          del.onclick = () => deleteQuiz(q.id, q.title);
-          actions.appendChild(del);
-        }
-        item.appendChild(actions);
-        list.appendChild(item);
-      });
-      if (data.quizzes.length === 0) list.innerHTML = '<p class="muted">Aucun quiz. Crée-en un ci-dessous.</p>';
+      if (demos.length) {
+        list.appendChild(
+          renderQuizGroup('demo', 'Démo', 'Prêts à jouer — duplique-les pour les adapter.', demos),
+        );
+      }
     } catch (_) {
-      const list = $('#quiz-list');
-      list.innerHTML = '<p class="muted">Impossible de charger les quiz.</p>';
-      const retry = document.createElement('button');
-      retry.type = 'button';
-      retry.className = 'btn btn--ghost btn--sm';
-      retry.textContent = '🔄 Réessayer';
-      retry.style.justifySelf = 'start';
-      retry.onclick = () => {
-        list.innerHTML = '<p class="muted">Chargement des quiz…</p>';
-        loadQuizzes();
-      };
-      list.appendChild(retry);
+      list.setAttribute('aria-busy', 'false');
+      list.innerHTML =
+        '<div class="home-state home-state--error" role="alert">' +
+        '<span class="home-state__icon" aria-hidden="true">⚠️</span>' +
+        '<div class="home-state__body">' +
+        '<p class="home-state__title">Impossible de charger les quiz.</p>' +
+        '<p class="muted">Vérifie ta connexion puis réessaie.</p>' +
+        '</div>' +
+        '<button type="button" class="btn btn--ghost btn--sm" id="quiz-retry">🔄 Réessayer</button>' +
+        '</div>';
+      const retry = $('#quiz-retry');
+      if (retry) retry.onclick = () => loadQuizzes();
     }
   }
 
@@ -593,16 +699,43 @@
     show('screen-login');
   }
 
+  function setImportAvailability(available) {
+    const btn = $('#toggle-import');
+    if (btn) {
+      btn.disabled = !available;
+      btn.classList.toggle('creation-option--unavailable', !available);
+      if (available) btn.removeAttribute('aria-disabled');
+      else btn.setAttribute('aria-disabled', 'true');
+      btn.title = available ? '' : "Import indisponible : la clé API YouTube n'est pas configurée sur le serveur.";
+    }
+    const desc = $('#import-sub');
+    if (desc) {
+      desc.textContent = available
+        ? 'Transforme une playlist YouTube en QCM complet en quelques secondes.'
+        : "Indisponible sur ce serveur : la clé API YouTube n'est pas configurée.";
+    }
+    const cta = $('#toggle-import-cta');
+    if (cta) cta.textContent = available ? 'Importer →' : 'Indisponible';
+    if (!available) setImportOpen(false);
+  }
+
   function onAuthed(username, youtubeImport, aiGeneration) {
     state.authed = true;
     state.youtubeImport = !!youtubeImport;
     state.aiGeneration = !!aiGeneration;
-    $('#logout-btn').style.display = '';
+    const account = $('#host-account');
+    if (account) account.style.display = '';
     $('#open-present').style.display = '';
-    $('#toggle-import').style.display = state.youtubeImport ? '' : 'none';
+    setImportAvailability(state.youtubeImport);
     applyAiAvailability();
     const label = $('#host-user');
-    if (username) { label.textContent = `👤 ${username}`; label.style.display = ''; }
+    if (username) {
+      label.textContent = username;
+      label.title = `Connecté en tant que ${username}`;
+      const avatar = $('#host-avatar');
+      if (avatar) avatar.textContent = username.trim().charAt(0).toUpperCase() || '?';
+      label.style.display = '';
+    }
     show('screen-home');
     presentScene('idle');
     loadQuizzes();
@@ -1179,25 +1312,51 @@
     refreshBuilderSummary();
   }
 
+  function updateHomePanelState() {
+    const home = $('#screen-home');
+    if (!home) return;
+    const builder = $('#builder');
+    const imp = $('#import-panel');
+    const ai = $('#ai-panel');
+    const isOpen = (el) => !!el && el.style.display !== 'none' && el.style.display !== '';
+    home.classList.toggle('home--panel-open', isOpen(builder) || isOpen(imp) || isOpen(ai));
+  }
+
   function setBuilderOpen(open) {
     if (!open) stopEditorPreview();
+    if (open) {
+      const imp = $('#import-panel');
+      if (imp && imp.style.display !== 'none' && imp.style.display !== '') setImportOpen(false);
+    }
     const builder = $('#builder');
     if (builder) builder.style.display = open ? 'block' : 'none';
     const btn = $('#toggle-builder');
     if (btn) {
-      btn.textContent = open ? '✖️ Fermer le constructeur' : '➕ Créer mon propre quiz';
       btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      btn.classList.toggle('is-open', open);
+      const cta = btn.querySelector('.creation-option__cta');
+      if (cta) cta.textContent = open ? '✖️ Fermer le constructeur' : 'Ouvrir le constructeur →';
     }
+    updateHomePanelState();
   }
 
   function setImportOpen(open) {
+    if (open) {
+      const builder = $('#builder');
+      if (builder && builder.style.display !== 'none' && builder.style.display !== '') setBuilderOpen(false);
+      const ai = $('#ai-panel');
+      if (ai && ai.style.display !== 'none' && ai.style.display !== '') setAiOpen(false);
+    }
     const panel = $('#import-panel');
     if (panel) panel.style.display = open ? 'block' : 'none';
     const btn = $('#toggle-import');
     if (btn) {
-      btn.textContent = open ? '✖️ Fermer l\'import' : '📥 Importer une playlist YouTube';
       btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      btn.classList.toggle('is-open', open);
+      const cta = btn.querySelector('.creation-option__cta');
+      if (cta) cta.textContent = open ? "✖️ Fermer l'import" : (btn.disabled ? 'Indisponible' : 'Importer →');
     }
+    updateHomePanelState();
   }
 
   function resetBuilder() {
@@ -1252,6 +1411,27 @@
       const el = $(sel);
       if (el) el.disabled = !available;
     });
+    const btn = $('#toggle-ai');
+    if (btn) {
+      const isOpen = panel && panel.style.display !== 'none' && panel.style.display !== '';
+      btn.classList.toggle('creation-option--unavailable', !available);
+      btn.classList.toggle('is-open', !!isOpen);
+      btn.title = available
+        ? ''
+        : "Génération indisponible : la clé OPENAI_API_KEY n'est pas configurée sur le serveur.";
+    }
+    const badge = $('#ai-option-badge');
+    if (badge) {
+      badge.hidden = available;
+      badge.textContent = available ? '' : 'Indisponible';
+    }
+    const cta = $('#toggle-ai-cta');
+    if (cta) {
+      const isOpen = panel && panel.style.display !== 'none' && panel.style.display !== '';
+      cta.textContent = isOpen
+        ? '✖️ Fermer la génération'
+        : (available ? 'Générer un quiz →' : 'Voir le détail →');
+    }
     if (!available) {
       const err = $('#ai-error');
       if (err) err.textContent = '';
@@ -1263,13 +1443,26 @@
   }
 
   function setAiOpen(open) {
+    if (open) {
+      const builder = $('#builder');
+      if (builder && builder.style.display !== 'none' && builder.style.display !== '') setBuilderOpen(false);
+      const imp = $('#import-panel');
+      if (imp && imp.style.display !== 'none' && imp.style.display !== '') setImportOpen(false);
+    }
     const panel = $('#ai-panel');
     if (panel) panel.style.display = open ? 'block' : 'none';
     const btn = $('#toggle-ai');
     if (btn) {
-      btn.textContent = open ? '✖️ Fermer la génération IA' : '🤖 Générer un quiz par IA';
       btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      btn.classList.toggle('is-open', open);
     }
+    const cta = $('#toggle-ai-cta');
+    if (cta) {
+      cta.textContent = open
+        ? '✖️ Fermer la génération'
+        : (state.aiGeneration ? 'Générer un quiz →' : 'Voir le détail →');
+    }
+    updateHomePanelState();
   }
 
   function syncAiModeFields() {
@@ -2262,13 +2455,18 @@
   $('#toggle-builder').onclick = () => {
     const b = $('#builder');
     if (b.style.display === 'none' || b.style.display === '') {
+      setAiOpen(false);
       resetBuilder();
       setBuilderOpen(true);
+      // Amène le formulaire en haut du viewport : la barre d'enregistrement
+      // collante reste ainsi en bas de l'écran sans recouvrir le titre.
+      b.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } else {
       setBuilderOpen(false);
     }
   };
   $('#toggle-import').onclick = () => {
+    if (!state.youtubeImport) return;
     const p = $('#import-panel');
     const opening = p.style.display === 'none' || p.style.display === '';
     setImportOpen(opening);
@@ -2283,6 +2481,8 @@
       if (state.aiGeneration) $('#ai-theme').focus();
     }
   };
+  const closeAiBtn = $('#close-ai');
+  if (closeAiBtn) closeAiBtn.onclick = () => setAiOpen(false);
   $('#run-ai-generate').onclick = doGenerateAi;
   $('#ai-mode').addEventListener('change', syncAiModeFields);
   $('#ai-theme').addEventListener('keydown', (e) => {
@@ -2293,6 +2493,24 @@
     if (el) el.addEventListener('input', () => { $('#ai-error').textContent = ''; });
   });
   syncAiModeFields();
+  const closeImportBtn = $('#close-import');
+  if (closeImportBtn) closeImportBtn.onclick = () => setImportOpen(false);
+  // Menus d'actions secondaires des quiz : un seul ouvert à la fois, fermeture
+  // au clic extérieur et à Échap (focus rendu au déclencheur).
+  document.addEventListener('click', (e) => {
+    const target = e.target;
+    if (!target || typeof target.closest !== 'function' || !target.closest('.quiz-menu')) {
+      closeQuizMenus();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const openMenu = $('#quiz-list .quiz-menu[open]');
+    if (!openMenu) return;
+    const trigger = openMenu.querySelector('.quiz-menu__trigger');
+    closeQuizMenus();
+    if (trigger) trigger.focus();
+  });
   $('#run-import-blind').onclick = () => doImport(true);
   $('#run-import-review').onclick = () => doImport(false);
   $('#import-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') doImport(true); });

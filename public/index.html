@@ -11,15 +11,33 @@
 </head>
 <body>
   <div class="app">
-    <header class="brand">
-      <span class="brand__logo">Blindtest 2000</span>
-      <span class="brand__tag">écran de l'hôte</span>
-      <button id="mute-btn" class="icon-btn" style="margin-left:auto" aria-label="Activer ou couper le son">🔊</button>
-      <button id="theme-toggle" class="icon-btn" aria-label="Changer de thème">☀️</button>
-      <button id="help-btn" class="icon-btn" aria-label="Aide : comment lancer une partie" title="Aide">❓</button>
-      <button id="open-present" class="btn btn--ghost" style="display:none;" title="Ouvrir l'écran à projeter ou partager (sans la vidéo)">🖥️ Écran public</button>
-      <span id="host-user" class="host-user" style="display:none;"></span>
-      <button id="logout-btn" class="btn btn--ghost" style="display:none;" aria-label="Se déconnecter">Se déconnecter</button>
+    <header class="brand host-header">
+      <div class="brand__identity">
+        <span class="brand__logo">Blindtest 2000</span>
+        <span class="brand__tag">écran de l'hôte</span>
+      </div>
+      <div class="host-controls">
+        <div class="host-tools" role="group" aria-label="Réglages de l'écran">
+          <span class="header-tool">
+            <button id="mute-btn" class="icon-btn" aria-label="Activer ou couper le son" title="Activer ou couper le son">🔊</button>
+            <span class="header-tool__label" aria-hidden="true">Son</span>
+          </span>
+          <span class="header-tool">
+            <button id="theme-toggle" class="icon-btn" aria-label="Changer de thème" title="Changer de thème">☀️</button>
+            <span class="header-tool__label" aria-hidden="true">Thème</span>
+          </span>
+          <span class="header-tool">
+            <button id="help-btn" class="icon-btn" aria-label="Aide : comment lancer une partie" title="Aide : comment lancer une partie">❓</button>
+            <span class="header-tool__label" aria-hidden="true">Aide</span>
+          </span>
+        </div>
+        <button id="open-present" class="btn btn--ghost btn--sm host-present" style="display:none;" title="Ouvrir l'écran à projeter ou partager (sans la vidéo)">🖥️ Écran public</button>
+        <div id="host-account" class="host-account" style="display:none;">
+          <span id="host-avatar" class="host-account__avatar" aria-hidden="true"></span>
+          <span id="host-user" class="host-user"></span>
+          <button id="logout-btn" class="btn btn--ghost btn--sm host-logout" aria-label="Se déconnecter" title="Se déconnecter">Se déconnecter</button>
+        </div>
+      </div>
     </header>
 
     <!-- Connexion / inscription hôte -->
@@ -48,117 +66,166 @@
 
     <!-- Accueil : choix / création de quiz -->
     <section id="screen-home" class="screen">
-      <div class="card">
-        <h1>Lance un quiz</h1>
-        <p class="muted">Choisis un quiz : tu pourras configurer la partie (mode, équipes, combo,
-          partie automatique…) avant d'ouvrir la salle.</p>
-        <div id="quiz-list" class="quiz-list"><p class="muted">Chargement des quiz…</p></div>
+      <div class="home-head">
+        <div>
+          <span class="rail-kicker">Accueil hôte</span>
+          <h1>Lance un quiz</h1>
+          <p class="muted home-head__sub">Choisis un quiz : tu pourras configurer la partie (mode, équipes, combo,
+            partie automatique…) avant d'ouvrir la salle.</p>
+        </div>
       </div>
 
-      <div class="card">
-        <div class="btn-row">
-          <button id="toggle-builder" class="btn btn--ghost" aria-expanded="false" aria-controls="builder">➕ Créer mon propre quiz</button>
-          <button id="toggle-import" class="btn btn--ghost" style="display:none;" aria-expanded="false" aria-controls="import-panel">📥 Importer une playlist YouTube</button>
-          <button id="toggle-ai" class="btn btn--ghost" aria-expanded="false" aria-controls="ai-panel">🤖 Générer un quiz par IA</button>
+      <div class="home-layout">
+        <div class="card home-quiz-card">
+          <div id="quiz-list" class="quiz-list" aria-live="polite" aria-busy="true">
+            <div class="home-state home-state--loading" role="status">
+              <span class="spinner" aria-hidden="true"></span>
+              <span>Chargement de tes quiz…</span>
+            </div>
+          </div>
         </div>
 
-        <div id="ai-panel" class="ai-panel" style="display:none;">
-          <h2>Générer un quiz par IA</h2>
-          <p class="muted">Décris un thème ou une chanson de référence : l'IA propose des morceaux et le
-            QCM, puis le serveur vérifie chaque extrait audio (iTunes/Deezer en priorité, YouTube en
-            dernier recours). Le brouillon s'ouvre dans le constructeur pour relecture avant enregistrement.</p>
-          <p id="ai-unavailable" class="ai-panel__notice" role="status" hidden>
-            La génération de quiz par IA n'est pas configurée sur ce serveur (variable OPENAI_API_KEY
-            manquante). Tu peux toujours créer ou importer un quiz manuellement.</p>
-          <div id="ai-fields">
+        <aside class="card home-create-card" id="new-quiz" aria-labelledby="new-quiz-title">
+          <div class="home-section-head">
+            <span class="rail-kicker">Nouveau quiz</span>
+            <h2 id="new-quiz-title">Créer un quiz</h2>
+            <p class="muted home-section-head__sub">Choisis ta méthode — tu pourras tout ajuster avant de lancer la salle.</p>
+          </div>
+
+          <div class="creation-grid" role="group" aria-labelledby="new-quiz-title">
+            <button id="toggle-builder" type="button" class="creation-option creation-option--primary" aria-expanded="false" aria-controls="builder">
+              <span class="creation-option__top">
+                <span class="creation-option__icon" aria-hidden="true">➕</span>
+                <span class="creation-option__title">Créer de zéro</span>
+              </span>
+              <span class="creation-option__desc">Ajoute tes manches, tes extraits YouTube ou officiels et tes questions.</span>
+              <span class="creation-option__cta">Ouvrir le constructeur →</span>
+            </button>
+
+            <button id="toggle-ai" type="button" class="creation-option" aria-expanded="false" aria-controls="ai-panel" aria-describedby="ai-option-desc">
+              <span class="creation-option__top">
+                <span class="creation-option__icon" aria-hidden="true">✨</span>
+                <span class="creation-option__title">Générer avec l'IA</span>
+                <span class="creation-option__badge" id="ai-option-badge" hidden></span>
+              </span>
+              <span class="creation-option__desc" id="ai-option-desc">Décris un thème : l'IA prépare la playlist et les questions pour toi.</span>
+              <span class="creation-option__cta" id="toggle-ai-cta">Générer un quiz →</span>
+            </button>
+
+            <button id="toggle-import" type="button" class="creation-option creation-option--unavailable" aria-expanded="false" aria-controls="import-panel" aria-describedby="import-sub" disabled>
+              <span class="creation-option__top">
+                <span class="creation-option__icon" aria-hidden="true">📥</span>
+                <span class="creation-option__title">Importer une playlist YouTube</span>
+              </span>
+              <span class="creation-option__desc" id="import-sub">Transforme une playlist YouTube en QCM complet en quelques secondes.</span>
+              <span class="creation-option__cta" id="toggle-import-cta">Importer →</span>
+            </button>
+          </div>
+
+          <div id="ai-panel" class="creation-panel ai-panel" style="display:none;" role="region" aria-label="Générer un quiz par IA">
+            <div class="panel-head">
+              <h3>Générer un quiz par IA</h3>
+              <button id="close-ai" type="button" class="btn btn--ghost btn--sm">✖️ Fermer</button>
+            </div>
+            <p class="muted">Décris un thème ou une chanson de référence : l'IA propose des morceaux et le
+              QCM, puis le serveur vérifie chaque extrait audio (iTunes/Deezer en priorité, YouTube en
+              dernier recours). Le brouillon s'ouvre dans le constructeur pour relecture avant enregistrement.</p>
+            <p id="ai-unavailable" class="ai-panel__notice" role="status" hidden>
+              La génération de quiz par IA n'est pas configurée sur ce serveur (variable OPENAI_API_KEY
+              manquante). Tu peux toujours créer ou importer un quiz manuellement.</p>
+            <div id="ai-fields">
+              <div class="field-row">
+                <div>
+                  <label for="ai-mode">Point de départ</label>
+                  <select id="ai-mode">
+                    <option value="theme">Un thème libre</option>
+                    <option value="song">Une chanson de référence</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="ai-count">Nombre de manches</label>
+                  <select id="ai-count">
+                    <option value="5">5 manches</option>
+                    <option value="10" selected>10 manches</option>
+                    <option value="15">15 manches</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="ai-duration">Durée des extraits (s)</label>
+                  <input id="ai-duration" type="number" min="5" max="30" step="1" value="20" />
+                </div>
+              </div>
+              <label id="ai-theme-label" for="ai-theme">Thème du quiz</label>
+              <input id="ai-theme" maxlength="300" placeholder="Ex. Tubes pop des années 80"
+                aria-describedby="ai-theme-hint ai-error" />
+              <p class="hint" id="ai-theme-hint">Aucune manche n'est créée sans extrait audio vérifié : les
+                morceaux introuvables sont signalés à la place. Rien n'est enregistré sans ta relecture.</p>
+              <div class="field-error" id="ai-error" role="alert"></div>
+              <div class="btn-row" style="margin-top:12px;">
+                <button id="run-ai-generate" type="button" class="btn btn--success">✨ Générer le quiz</button>
+              </div>
+              <p class="hint ai-panel__status" id="ai-status" role="status" aria-live="polite"></p>
+              <p class="hint ai-panel__result" id="ai-result" role="status" aria-live="polite" hidden></p>
+            </div>
+          </div>
+
+          <div id="import-panel" class="creation-panel" style="display:none;" role="region" aria-label="Importer une playlist YouTube">
+            <div class="panel-head">
+              <h3>Importer depuis une playlist YouTube</h3>
+              <button id="close-import" type="button" class="btn btn--ghost btn--sm">✖️ Fermer</button>
+            </div>
+            <p class="muted">Colle le lien d'une playlist YouTube <strong>sur un thème</strong> : on fabrique
+              automatiquement un QCM par morceau (les mauvaises réponses sont d'autres titres de la playlist).</p>
+            <label for="import-url">Lien de la playlist YouTube</label>
+            <input id="import-url" name="playlist_url" placeholder="https://www.youtube.com/playlist?list=..." aria-describedby="import-error" />
+            <label for="import-title">Titre du quiz</label>
+            <input id="import-title" placeholder="Ex. Spécial années 80" />
             <div class="field-row">
-              <div>
-                <label for="ai-mode">Point de départ</label>
-                <select id="ai-mode">
-                  <option value="theme">Un thème libre</option>
-                  <option value="song">Une chanson de référence</option>
-                </select>
-              </div>
-              <div>
-                <label for="ai-count">Nombre de manches</label>
-                <select id="ai-count">
-                  <option value="5">5 manches</option>
-                  <option value="10" selected>10 manches</option>
-                  <option value="15">15 manches</option>
-                </select>
-              </div>
-              <div>
-                <label for="ai-duration">Durée des extraits (s)</label>
-                <input id="ai-duration" type="number" min="5" max="30" step="1" value="20" />
-              </div>
+              <div style="flex:1"><label for="import-max">Morceaux (max)</label><input id="import-max" type="number" min="1" max="100" value="15" /></div>
+              <div style="flex:1"><label for="import-start">Départ (s)</label><input id="import-start" type="number" min="0" value="30" /></div>
+              <div style="flex:1"><label for="import-dur">Durée (s)</label><input id="import-dur" type="number" min="5" max="60" value="30" /></div>
             </div>
-            <label id="ai-theme-label" for="ai-theme">Thème du quiz</label>
-            <input id="ai-theme" maxlength="300" placeholder="Ex. Tubes pop des années 80"
-              aria-describedby="ai-theme-hint ai-error" />
-            <p class="hint" id="ai-theme-hint">Aucune manche n'est créée sans extrait audio vérifié : les
-              morceaux introuvables sont signalés à la place. Rien n'est enregistré sans ta relecture.</p>
-            <div class="field-error" id="ai-error" role="alert"></div>
+            <div class="field-error" id="import-error" role="alert"></div>
             <div class="btn-row" style="margin-top:12px;">
-              <button id="run-ai-generate" type="button" class="btn btn--success">✨ Générer le quiz</button>
+              <button id="run-import-blind" class="btn btn--success">🎲 Générer en surprise</button>
+              <button id="run-import-review" class="btn btn--ghost">👁️ Générer et relire</button>
             </div>
-            <p class="hint ai-panel__status" id="ai-status" role="status" aria-live="polite"></p>
-            <p class="hint ai-panel__result" id="ai-result" role="status" aria-live="polite" hidden></p>
+            <p class="hint"><strong>Surprise</strong> : le quiz est créé sans que tu voies les morceaux — tu
+              les découvres en jouant, comme les joueurs. <strong>Relire</strong> : ouvre le constructeur pour
+              tout vérifier/ajuster avant d'enregistrer (tu verras alors les réponses).</p>
           </div>
-        </div>
 
-        <div id="import-panel" style="display:none; margin-top:18px;">
-          <h2>Importer depuis une playlist YouTube</h2>
-          <p class="muted">Colle le lien d'une playlist YouTube <strong>sur un thème</strong> : on fabrique
-            automatiquement un QCM par morceau (les mauvaises réponses sont d'autres titres de la playlist).</p>
-          <label for="import-url">Lien de la playlist YouTube</label>
-          <input id="import-url" name="playlist_url" placeholder="https://www.youtube.com/playlist?list=..." aria-describedby="import-error" />
-          <label for="import-title">Titre du quiz</label>
-          <input id="import-title" placeholder="Ex. Spécial années 80" />
-          <div class="field-row">
-            <div style="flex:1"><label for="import-max">Morceaux (max)</label><input id="import-max" type="number" min="1" max="100" value="15" /></div>
-            <div style="flex:1"><label for="import-start">Départ (s)</label><input id="import-start" type="number" min="0" value="30" /></div>
-            <div style="flex:1"><label for="import-dur">Durée (s)</label><input id="import-dur" type="number" min="5" max="60" value="30" /></div>
-          </div>
-          <div class="field-error" id="import-error" role="alert"></div>
-          <div class="btn-row" style="margin-top:12px;">
-            <button id="run-import-blind" class="btn btn--success">🎲 Générer en surprise</button>
-            <button id="run-import-review" class="btn btn--ghost">👁️ Générer et relire</button>
-          </div>
-          <p class="hint"><strong>Surprise</strong> : le quiz est créé sans que tu voies les morceaux — tu
-            les découvres en jouant, comme les joueurs. <strong>Relire</strong> : ouvre le constructeur pour
-            tout vérifier/ajuster avant d'enregistrer (tu verras alors les réponses).</p>
-        </div>
-
-        <div id="builder" style="display:none; margin-top:18px;">
-          <div class="editor-head">
-            <div class="editor-head__title">
-              <h2 id="builder-heading">Nouveau quiz</h2>
-              <p class="hint">Les modifications restent locales jusqu'à l'enregistrement.</p>
+          <div id="builder" class="creation-panel" style="display:none;">
+            <div class="editor-head">
+              <div class="editor-head__title">
+                <h2 id="builder-heading">Nouveau quiz</h2>
+                <p class="hint">Les modifications restent locales jusqu'à l'enregistrement.</p>
+              </div>
+              <div class="editor-summary" id="builder-summary" aria-live="polite">
+                <span class="pill" id="builder-count">0 manche</span>
+                <span class="pill pill--green" id="builder-ready">0 prête</span>
+                <span class="pill pill--warn" id="builder-todo" hidden>0 à compléter</span>
+              </div>
             </div>
-            <div class="editor-summary" id="builder-summary" aria-live="polite">
-              <span class="pill" id="builder-count">0 manche</span>
-              <span class="pill pill--green" id="builder-ready">0 prête</span>
-              <span class="pill pill--warn" id="builder-todo" hidden>0 à compléter</span>
+            <p class="hint builder-draft-note" id="builder-draft-note" hidden></p>
+            <label for="quiz-title">Titre du quiz</label>
+            <input id="quiz-title" placeholder="Ex. Spécial variété française" />
+            <div id="builder-rounds"></div>
+            <div class="btn-row builder-toolbar" style="margin-top:12px;">
+              <button id="add-round" class="btn btn--ghost">➕ Ajouter une manche</button>
+            </div>
+            <p class="hint">Astuce : colle une URL YouTube (ou juste l'ID), ou recherche un extrait officiel
+              de 30 s (iTunes/Deezer) par titre/artiste. L'extrait est joué sur cet écran ; les joueurs
+              répondent au QCM sur leur téléphone.</p>
+            <div class="editor-savebar" id="editor-savebar">
+              <div class="editor-savebar__meta">
+                <strong id="savebar-title">Prêt à enregistrer</strong>
+                <span class="hint" id="savebar-hint">Les manches incomplètes sont signalées avant l'enregistrement.</span>
+              </div>
+              <button id="save-quiz" class="btn btn--success">💾 Enregistrer le quiz</button>
             </div>
           </div>
-          <p class="hint builder-draft-note" id="builder-draft-note" hidden></p>
-          <label for="quiz-title">Titre du quiz</label>
-          <input id="quiz-title" placeholder="Ex. Spécial variété française" />
-          <div id="builder-rounds"></div>
-          <div class="btn-row builder-toolbar" style="margin-top:12px;">
-            <button id="add-round" class="btn btn--ghost">➕ Ajouter une manche</button>
-          </div>
-          <p class="hint">Astuce : colle une URL YouTube (ou juste l'ID), ou recherche un extrait officiel
-            de 30 s (iTunes/Deezer) par titre/artiste. L'extrait est joué sur cet écran ; les joueurs
-            répondent au QCM sur leur téléphone.</p>
-          <div class="editor-savebar" id="editor-savebar">
-            <div class="editor-savebar__meta">
-              <strong id="savebar-title">Prêt à enregistrer</strong>
-              <span class="hint" id="savebar-hint">Les manches incomplètes sont signalées avant l'enregistrement.</span>
-            </div>
-            <button id="save-quiz" class="btn btn--success">💾 Enregistrer le quiz</button>
-          </div>
-        </div>
+        </aside>
       </div>
     </section>
 
@@ -415,7 +482,7 @@
           <li><strong>Démarre la partie</strong> quand tout le monde est là. À chaque manche, l'extrait se lance ; les joueurs répondent au QCM sur mobile.</li>
           <li><strong>Révèle la réponse</strong> (ou laisse la partie auto enchaîner). Tu peux mettre en pause, rejouer une manche, passer, ou exclure un joueur à tout moment.</li>
         </ol>
-        <p class="hint">💡 Astuce : « ⧉ Dupliquer » sur une démo te donne une copie éditable pour partir d'une base toute prête.</p>
+        <p class="hint">💡 Astuce : le menu « ⋯ » d'une démo propose « Dupliquer » pour obtenir une copie éditable ; sur un quiz perso, il regroupe Éditer, Dupliquer et Supprimer.</p>
       </div>
     </div>
   </div>
