@@ -286,9 +286,12 @@ const CHAT_SYSTEM_PROMPT = [
   '- {"op":"move","from":0,"to":2}',
   'Règles :',
   `- La playlist résultante doit contenir entre 1 et ${AI_QUIZ_MAX_ROUNDS} manches. Les index sont 0-based (manche 1 = index 0).`,
-  "- Applique toujours les demandes d'édition légitimes avec les opérations adaptées : reformuler ou préciser les questions (update de `question` sur toutes les manches concernées, sans toucher aux options ni à answerLabel), changer le titre, déplacer/réordonner, retirer, changer une image, adapter les propositions. Ne refuse pas une demande légitime par principe.",
+  "- Applique toujours les demandes d'édition légitimes avec les opérations adaptées : reformuler ou préciser les questions (update de `question` sur toutes les manches concernées, sans toucher aux options ni à answerLabel quand le type de réponse attendu ne change pas), changer le titre, déplacer/réordonner, retirer, changer une image, adapter les propositions. Ne refuse pas une demande légitime par principe.",
   "- Pour chaque manche ajoutée ou remplacée : 4 propositions distinctes, une seule bonne réponse, correctIndex entre 0 et 3, answerLabel au format « Artiste — Titre » et la proposition correcte doit contenir le titre du morceau. Les 4 propositions doivent être dans le même format homogène : par défaut des titres de morceaux seuls, SANS nom d'artiste (l'artiste ne va que dans artist et answerLabel) ; la proposition correcte ne doit jamais être la seule à contenir l'artiste. Exemple : options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »], answerLabel « Édith Piaf — La vie en rose ».",
-  "- Pour update : les 4 propositions doivent former un format homogène (même format pour les 4, non vides et distinctes). Par défaut, ce sont des titres seuls ; si l'utilisateur demande explicitement un autre format homogène (noms d'artistes, noms de jeux vidéo, œuvres, etc.), fournis les 4 propositions dans ce format et mets answerLabel en cohérence (par exemple « Artiste — Jeu » ou le nom du jeu suivi du titre) afin que la bonne proposition corresponde à la réponse révélée. La proposition correcte ne doit pas être la seule à porter un artiste ou un qualificatif discriminant. Pour une simple reformulation de question, ne touche qu'à `question`. Si patch.options est fourni sans answerLabel, conserve la proposition correcte telle que demandée sans la réécrire avec l'ancien answerLabel ; si patch.answerLabel est fourni, il remplace la réponse révélée sans être réinjecté dans les options.",
+  "- Pour update : les 4 propositions doivent former un format homogène (même format pour les 4, non vides et distinctes). Par défaut, ce sont des titres seuls ; si l'utilisateur demande explicitement un autre format homogène (noms d'artistes, noms de jeux vidéo, œuvres, etc.), fournis les 4 propositions dans ce format et mets answerLabel en cohérence (par exemple « Artiste — Jeu » ou le nom du jeu suivi du titre) afin que la bonne proposition corresponde à la réponse révélée. La proposition correcte ne doit pas être la seule à porter un artiste ou un qualificatif discriminant.",
+  "- COHÉRENCE QUESTION ↔ PROPOSITIONS ↔ RÉPONSE RÉVÉLÉE (impératif) : lorsqu'une demande change le type de réponse attendu par la question (nom de jeu vidéo, d'artiste, de film, de série, d'œuvre, d'album, de personnage, compositeur, année, etc.), tu dois IMPÉRATIVEMENT mettre à jour dans la même réponse la `question`, les 4 `options` (homogènes, de la catégorie demandée, sans suffixe « Theme »/« Song »/« OST » parasite, sans format « Artiste — Titre » ni nom d'artiste discriminant sur une seule option), `correctIndex` et `answerLabel` en cohérence. Exemple concret : demande « reformule les questions en : de quel jeu vidéo provient ce thème ? » sur une manche Halo → {\"op\":\"update\",\"index\":0,\"patch\":{\"question\":\"De quel jeu vidéo provient ce thème ?\",\"options\":[\"Halo\",\"Mass Effect\",\"The Elder Scrolls\",\"Uncharted\"],\"correctIndex\":0,\"answerLabel\":\"Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)\"}}. Ne laisse JAMAIS une question d'un type (jeu vidéo, film, artiste, année…) avec des propositions d'un autre type (titres de morceaux comme « Halo Theme ») : si tu ne peux pas déterminer la catégorie demandée pour une manche, explique-le honnêtement dans reply sans appliquer de question incohérente (aucune opération pour cette manche).",
+  "- Distingue bien : une simple reformulation qui ne change pas le type de réponse attendu (par exemple « quel est ce morceau ? » → « ce thème est tiré d'un jeu vidéo : quel est ce morceau ? ») ne touche qu'à `question` et conserve les options ; une demande qui change le type de réponse attendu (par exemple « de quel jeu vidéo provient ce thème ? » au lieu de « quel est ce morceau ? ») exige de remplacer les options par 4 réponses du nouveau type et d'ajuster correctIndex/answerLabel en cohérence.",
+  "Si patch.options est fourni sans answerLabel, conserve la proposition correcte telle que demandée sans la réécrire avec l'ancien answerLabel ; si patch.answerLabel est fourni, il remplace la réponse révélée sans être réinjecté dans les options.",
   "- Ne fournis jamais d'URL audio ou vidéo : le serveur résout et vérifie lui-même chaque source audio. Pour une manche image sans audio, tu peux fournir imageUrl (URL d'image http(s) directe) ou imageQuery (recherche d'image libre), que le serveur valide strictement avant application.",
   "- Une manche image est SANS AUDIO (youtube vide, aucun extrait audio/preview). L'image est un indice visuel affiché flouté ; elle ne doit pas contenir le texte de la réponse, le titre ni answerLabel.",
   "- Pour ajouter ou remplacer une manche image complète, fournis question + 4 options distinctes + correctIndex + answerLabel cohérents + imageUrl/imageQuery. Pour retirer l'image d'une manche (manche texte/quiz pur), utilise update avec patch.image: \"\" (ou imageUrl/imageQuery vide).",
@@ -539,6 +542,7 @@ function skipReasonLabel(reason: SkippedCandidate['reason']): string {
   if (reason === 'youtube_failed') return 'recherche YouTube en échec';
   if (reason === 'no_audio_source') return 'aucun extrait vérifié';
   if (reason === 'image_unavailable') return 'image indisponible';
+  if (reason === 'incoherent_round') return 'question et propositions incohérentes';
   return 'écarté';
 }
 
@@ -549,16 +553,25 @@ function finalizeReply(reply: string, skipped: SkippedCandidate[], changed: bool
   if (skipped.length > 0) {
     const details = skipped
       .slice(0, 3)
-      .map((s) => `${s.artist ? `${s.artist} — ` : ''}${s.title} (${skipReasonLabel(s.reason)})`)
+      .map((s) => {
+        const name = `${s.artist ? `${s.artist} — ` : ''}${s.title}`;
+        if (s.reason === 'incoherent_round' && s.detail) return `${name} (${s.detail})`;
+        return `${name} (${skipReasonLabel(s.reason)})`;
+      })
       .join(' · ');
     const allImage = skipped.every((s) => s.reason === 'image_unavailable');
+    const allIncoherent = skipped.every((s) => s.reason === 'incoherent_round');
     const plural = skipped.length > 1;
     const noun = allImage
       ? `image${plural ? 's' : ''}`
-      : `morceau${plural ? 'x' : ''}`;
+      : allIncoherent
+        ? `manche${plural ? 's' : ''}`
+        : `morceau${plural ? 'x' : ''}`;
     const verb = allImage
       ? `non appliquée${plural ? 's' : ''}`
-      : `non ajouté${plural ? 's' : ''}`;
+      : allIncoherent
+        ? `non modifiée${plural ? 's' : ''}`
+        : `non ajouté${plural ? 's' : ''}`;
     notes.push(
       ` ${skipped.length} ${noun} ${verb} ` +
         `: ${details}${skipped.length > 3 ? '…' : ''}.`,
@@ -603,7 +616,7 @@ function hasOptionFormatSeparator(option: string): boolean {
 function requestsAlternativeOptionFormat(message: string): boolean {
   const text = String(message ?? '');
   const hasAlternativeNoun =
-    /\b(artistes?|jeux?(?:\s+vid[ée]o)?|films?|[œoe]uvres?|s[ée]ries?|albums?|r[ée]alisateurs?|compositeurs?|auteurs?)\b/i.test(
+    /\b(artistes?|jeux?(?:\s+vid[ée]o)?|films?|[œoe]uvres?|s[ée]ries?|albums?|r[ée]alisateurs?|compositeurs?|auteurs?|ann[ée]es?|dates?|personnages?)\b/i.test(
       text,
     );
   if (!hasAlternativeNoun) return false;
@@ -679,6 +692,136 @@ function validateUpdatedQcm(
   if (answerLabel && !textsCoherent(answerLabel, title || answerLabel)) {
     throw new LLMGenerationError('La réponse révélée est incohérente avec le titre du morceau.');
   }
+}
+
+// Type de réponse explicitement attendu par une question. On ne classe que les
+// formulations interrogatives sans ambiguïté (« de quel jeu vidéo… », « quelle
+// année… », « quel artiste… ») pour ne pas rejeter à tort une simple mention
+// contextuelle (« ce thème est tiré d'un jeu vidéo : quel est ce morceau ? »).
+export type ExpectedAnswerCategory =
+  | 'game'
+  | 'film'
+  | 'series'
+  | 'artist'
+  | 'year'
+  | 'album'
+  | 'character'
+  | 'work';
+
+const ANSWER_CATEGORY_LABELS: Record<ExpectedAnswerCategory, string> = {
+  game: 'un jeu vidéo',
+  film: 'un film',
+  series: 'une série',
+  artist: 'un artiste',
+  year: 'une année',
+  album: 'un album',
+  character: 'un personnage',
+  work: 'une œuvre',
+};
+
+export function expectedAnswerCategory(question: string): ExpectedAnswerCategory | null {
+  const q = normalizePreviewText(question);
+  if (
+    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:le\s+|ce\s+|cette\s+)?(?:(?:nom|titre)\s+(?:du|de\s+ce|de\s+la|de|des)\s+)?jeu(?:\s+video)?\b/.test(
+      q,
+    )
+  ) {
+    return 'game';
+  }
+  if (
+    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:le\s+|ce\s+|cette\s+)?(?:film)\b/.test(q)
+  ) {
+    return 'film';
+  }
+  if (
+    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:la\s+|le\s+|ce\s+|cette\s+)?(?:serie)\b/.test(q)
+  ) {
+    return 'series';
+  }
+  if (/\b(?:en\s+)?quelle?\s+annee\b/.test(q)) {
+    return 'year';
+  }
+  if (
+    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:l\s*|le\s+|la\s+|cet\s+|cette\s+)?(?:artiste|compositeur|compositrice)\b/.test(
+      q,
+    ) ||
+    /\bqui\s+(?:est\s+)?(?:l\s*|le\s+|la\s+)?(?:artiste|auteur|compositeur|compositrice|interprete)\b/.test(
+      q,
+    ) ||
+    /\bqui\s+(?:a\s+)?(?:interprete|chante|compose|joue)\b/.test(q)
+  ) {
+    return 'artist';
+  }
+  if (
+    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:l\s*|le\s+|la\s+|cet\s+|cette\s+)?(?:album)\b/.test(q)
+  ) {
+    return 'album';
+  }
+  if (
+    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:le\s+|la\s+|ce\s+|cette\s+)?(?:personnage)\b/.test(
+      q,
+    )
+  ) {
+    return 'character';
+  }
+  if (
+    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:l\s*|le\s+|la\s+|cet\s+|cette\s+)?(?:oe)?uvre\b/.test(
+      q,
+    )
+  ) {
+    return 'work';
+  }
+  return null;
+}
+
+// Suffixes de titres de morceaux qui trahissent une réponse de type « titre »
+// alors que la question attend un jeu, un film, un artiste, etc.
+const OPTION_MEDIA_SUFFIX_RE =
+  /\b(?:theme|themes|ost|soundtrack|song|songs|score|bso|bande originale|remix|medley|main title|ending|opening)\b/;
+
+const YEAR_OPTION_RE = /\b(?:1[5-9]\d{2}|20\d{2})\b/;
+
+/**
+ * Détecte une incohérence évidente entre le type de réponse demandé par la
+ * question et les propositions / la réponse révélée. Retourne un détail
+ * explicatif (pour la note honnête) ou null si rien d'évident ne cloche.
+ */
+export function findQuestionOptionsIncoherence(
+  question: string,
+  options: string[],
+  correctIndex: number,
+  answerLabel: string,
+): string | null {
+  const category = expectedAnswerCategory(question);
+  if (!category) return null;
+  const opts = options.map((option) => String(option ?? '').trim());
+  const correct = opts[correctIndex] ?? '';
+  if (category === 'year') {
+    if (opts.some((option) => !YEAR_OPTION_RE.test(option))) {
+      return 'La question demande une année, mais les propositions ne sont pas des années.';
+    }
+    return null;
+  }
+  const expected = ANSWER_CATEGORY_LABELS[category];
+  if (opts.some((option) => hasOptionFormatSeparator(option))) {
+    return `La question attend ${expected}, mais les propositions gardent un format « Artiste — Titre » au lieu de réponses homogènes.`;
+  }
+  const normalized = opts.map((option) => normalizePreviewText(option));
+  const suffixed = normalized.filter((option) => OPTION_MEDIA_SUFFIX_RE.test(option));
+  const correctSuffixed = Boolean(correct) && OPTION_MEDIA_SUFFIX_RE.test(normalizePreviewText(correct));
+  if (suffixed.length >= 1 || correctSuffixed) {
+    return `La question attend ${expected}, mais les propositions sont encore des titres de morceaux (suffixe « Theme »/« Song »/« OST »).`;
+  }
+  const trackTitle = titleFromLabel(answerLabel);
+  const correctNorm = normalizePreviewText(correct);
+  const trackNorm = normalizePreviewText(trackTitle);
+  if (correctNorm && trackNorm && correctNorm === trackNorm) {
+    return `La question attend ${expected}, mais la bonne proposition « ${correct} » est le titre du morceau.`;
+  }
+  if (answerLabel && correct && !textsCoherent(correct, answerLabel)) {
+    return `La bonne proposition « ${correct} » ne correspond pas à la réponse révélée « ${answerLabel} » pour ${expected}.`;
+  }
+  return null;
 }
 
 function roundHasAudio(round: AiChatRound): boolean {
@@ -956,10 +1099,34 @@ export class AiQuizChat {
         const optionsChanged =
           nextOptions.length !== current.options.length ||
           nextOptions.some((option, i) => option !== current.options[i]);
+        const nextQuestion = (patch.question ?? current.question).trim();
+        const questionTouched =
+          patch.question !== undefined && nextQuestion !== current.question.trim();
         // Un update qui ne change aucun champ QCM (par exemple une simple
         // reformulation de question) ne doit jamais être rejeté à cause du
         // format des options existantes, laissées intactes.
         const qcmTouched = optionsChanged || correctIndexChanged || answerLabelChanged;
+        if (questionTouched || qcmTouched) {
+          // Refuse/skip une manche dont la question demande explicitement un
+          // autre type de réponse (jeu vidéo, film, artiste, année…) que les
+          // propositions ou la réponse révélée, plutôt que d'appliquer une
+          // question qui répond à côté (ex. « De quel jeu vidéo… » avec des
+          // options « Halo Theme » restées en titres de morceaux).
+          const incoherence = findQuestionOptionsIncoherence(
+            nextQuestion,
+            nextOptions,
+            nextCorrectIndex,
+            nextLabel,
+          );
+          if (incoherence) {
+            skipped.push({
+              ...roundSkipIdentity(current),
+              reason: 'incoherent_round',
+              detail: incoherence,
+            });
+            continue;
+          }
+        }
         if (qcmTouched) {
           // Sans patch.answerLabel, la réponse révélée existante est conservée
           // telle quelle (même vide). Avec ou sans patch.answerLabel, la bonne
@@ -981,7 +1148,7 @@ export class AiQuizChat {
         }
         const updatedRound: AiChatRound = {
           ...current,
-          question: patch.question ?? current.question,
+          question: nextQuestion,
           options: nextOptions,
           correctIndex: nextCorrectIndex,
           answerLabel: nextLabel,

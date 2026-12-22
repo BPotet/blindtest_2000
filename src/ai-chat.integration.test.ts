@@ -612,6 +612,145 @@ describe('Chat IA — serveur configuré', () => {
   });
 });
 
+describe('Chat IA — serveur configuré (cohérence question/propositions)', () => {
+  let server: BuiltServer;
+  let port: number;
+  let cookie: string;
+  let llmMode: 'game_question_complete' | 'game_question_incoherent';
+  const llmFetch = vi.fn();
+  const previewFetch = vi.fn();
+  const youtubeSearch = vi.fn();
+
+  beforeAll(async () => {
+    previewFetch.mockImplementation(async () => {
+      throw new Error('La preview audio ne doit pas être appelée pour une reformulation.');
+    });
+    youtubeSearch.mockImplementation(async () => []);
+    llmFetch.mockImplementation(async () => {
+      if (llmMode === 'game_question_complete') {
+        return llmReply({
+          reply: "J'ai reformulé les questions en jeu vidéo et adapté les propositions.",
+          operations: [
+            {
+              op: 'update',
+              index: 0,
+              patch: {
+                question: 'De quel jeu vidéo provient ce thème ?',
+                options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+                correctIndex: 0,
+                answerLabel: "Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)",
+              },
+            },
+          ],
+        });
+      }
+      return llmReply({
+        reply: "J'ai reformulé la question.",
+        operations: [
+          {
+            op: 'update',
+            index: 0,
+            patch: { question: 'De quel jeu vidéo provient ce thème ?' },
+          },
+        ],
+      });
+    });
+    const previewService = new PreviewService({
+      fetchFn: previewFetch as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    server = buildServer({
+      authConfig,
+      openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
+      openAiModel: 'gpt-chat-test',
+      openAiBaseUrl: 'https://llm.example/v1',
+      llmFetch: llmFetch as unknown as typeof fetch,
+      youtubeSearch,
+      previewService,
+    });
+    await server.quizRepo.upsertUser('admin', hashPassword('admin'));
+    await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
+    port = (server.httpServer.address() as AddressInfo).port;
+    cookie = await login(port);
+  });
+
+  beforeEach(() => {
+    llmMode = 'game_question_complete';
+    llmFetch.mockClear();
+    previewFetch.mockClear();
+    youtubeSearch.mockClear();
+  });
+
+  afterAll(async () => {
+    server.io.close();
+    await new Promise<void>((resolve) => server.httpServer.close(() => resolve()));
+  });
+
+  const chat = (body: unknown) =>
+    fetch(`http://localhost:${port}/api/quizzes/ai-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify(body),
+    });
+
+  const captureRound = () =>
+    draftRound({
+      previewProviderId: '780',
+      previewTitle: 'Halo Theme Mjolnir Mix',
+      previewArtist: "Martin O'Donnell & Michael Salvatori",
+      answerLabel: "Martin O'Donnell & Michael Salvatori — Halo Theme Mjolnir Mix",
+      options: ['Halo Theme', 'Mass Effect Theme', 'Elder Scrolls Theme', 'Uncharted Theme'],
+      correctIndex: 0,
+    });
+
+  it('applique une reformulation en « de quel jeu vidéo provient ce thème ? » avec options et réponse révélée cohérentes', async () => {
+    const res = await chat({
+      message: 'reformule les questions en : de quel jeu vidéo provient ce thème ?',
+      draft: { title: 'Thèmes de jeux vidéo', theme: 'jeux vidéo', rounds: [captureRound()] },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.changed).toBe(true);
+    expect(body.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(body.skipped).toEqual([]);
+    expect(body.rounds[0]).toMatchObject({
+      question: 'De quel jeu vidéo provient ce thème ?',
+      options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+      correctIndex: 0,
+      answerLabel: "Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)",
+      previewProviderId: '780',
+      previewTitle: 'Halo Theme Mjolnir Mix',
+      previewArtist: "Martin O'Donnell & Michael Salvatori",
+      previewUrl: 'https://audio-ssl.itunes.apple.com/existing.m4a',
+    });
+    expect(body.rounds[0].options.every((option: string) => !/theme/i.test(option))).toBe(true);
+    expect(body.reply).toMatch(/reformulé les questions en jeu vidéo/);
+    expect(body.reply).not.toMatch(/Aucune modification/);
+    expect(previewFetch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+  });
+
+  it('skip honnêtement une question « jeu vidéo » dont les options restent des titres de morceaux', async () => {
+    llmMode = 'game_question_incoherent';
+    const originalRound = captureRound();
+    const res = await chat({
+      message: 'reformule les questions en : de quel jeu vidéo provient ce thème ?',
+      draft: { title: 'Thèmes de jeux vidéo', theme: 'jeux vidéo', rounds: [originalRound] },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.changed).toBe(false);
+    expect(body.applied).toMatchObject({ updated: 0, operations: 1 });
+    expect(body.rounds[0]).toEqual(originalRound);
+    expect(body.skipped).toHaveLength(1);
+    expect(body.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(body.skipped[0].detail).toMatch(/jeu vidéo/i);
+    expect(body.reply).toMatch(/manche non modifiée/);
+    expect(body.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(previewFetch).not.toHaveBeenCalled();
+  });
+});
+
 
 function imageCandidate(overrides: Record<string, unknown> = {}) {
   return {

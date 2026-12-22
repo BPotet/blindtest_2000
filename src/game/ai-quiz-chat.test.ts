@@ -1389,6 +1389,272 @@ describe('AiQuizChat — édition conversationnelle', () => {
     ).rejects.toThrow(/incohérente avec la réponse révélée/);
   });
 
+  it('reproduit le scénario de la capture : question jeu vidéo + 4 noms de jeux + answerLabel cohérents appliqués au brouillon', async () => {
+    const gameOptions = ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'];
+    const captureRounds = [
+      draftRound({
+        previewProviderId: '3001',
+        previewUrl: 'https://audio.test/halo.m4a',
+        previewTitle: 'Halo Theme Mjolnir Mix',
+        previewArtist: "Martin O'Donnell & Michael Salvatori",
+        answerLabel: "Martin O'Donnell & Michael Salvatori — Halo Theme Mjolnir Mix",
+        options: ['Halo Theme', 'Mass Effect Theme', 'Elder Scrolls Theme', 'Uncharted Theme'],
+        correctIndex: 0,
+        question: 'Quel est ce morceau ?',
+      }),
+      draftRound({
+        previewProviderId: '3002',
+        previewUrl: 'https://audio.test/mass-effect.m4a',
+        previewTitle: 'Mass Effect Theme',
+        previewArtist: 'Jack Wall',
+        answerLabel: 'Jack Wall — Mass Effect Theme',
+        options: ['Halo Theme', 'Mass Effect Theme', 'Elder Scrolls Theme', 'Uncharted Theme'],
+        correctIndex: 1,
+        question: 'Quel est ce morceau ?',
+      }),
+    ];
+    const newQuestion = 'De quel jeu vidéo provient ce thème ?';
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai reformulé les questions en demandant le jeu vidéo et adapté les propositions.",
+        operations: [
+          {
+            op: 'update',
+            index: 0,
+            patch: {
+              question: newQuestion,
+              options: gameOptions,
+              correctIndex: 0,
+              answerLabel: "Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)",
+            },
+          },
+          {
+            op: 'update',
+            index: 1,
+            patch: {
+              question: newQuestion,
+              options: gameOptions,
+              correctIndex: 1,
+              answerLabel: 'Mass Effect — Mass Effect Theme (Jack Wall)',
+            },
+          },
+        ],
+      }),
+    );
+    const previewFetchMock = previewFetch({});
+    const previewService = new PreviewService({
+      fetchFn: previewFetchMock as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message: 'reformule les questions en : de quel jeu vidéo provient ce thème ?',
+      draft: emptyDraft(captureRounds, 'Thèmes de jeux vidéo'),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 2, operations: 2 });
+    expect(result.skipped).toEqual([]);
+    expect(result.reply).not.toMatch(/Aucune modification/);
+    expect(result.rounds[0]).toMatchObject({
+      question: newQuestion,
+      options: gameOptions,
+      correctIndex: 0,
+      answerLabel: "Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)",
+      previewProviderId: '3001',
+      previewTitle: 'Halo Theme Mjolnir Mix',
+      previewArtist: "Martin O'Donnell & Michael Salvatori",
+      previewUrl: 'https://audio.test/halo.m4a',
+    });
+    expect(result.rounds[1]).toMatchObject({
+      question: newQuestion,
+      options: gameOptions,
+      correctIndex: 1,
+      answerLabel: 'Mass Effect — Mass Effect Theme (Jack Wall)',
+      previewProviderId: '3002',
+      previewUrl: 'https://audio.test/mass-effect.m4a',
+    });
+    expect(
+      result.rounds.flatMap((round) => round.options).every((option) => !/theme/i.test(option)),
+    ).toBe(true);
+    expect(result.rounds[0].options[result.rounds[0].correctIndex]).toBe('Halo');
+    expect(result.rounds[1].options[result.rounds[1].correctIndex]).toBe('Mass Effect');
+    expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuse/skip une question « jeu vidéo » quand les options restent des titres de morceaux', async () => {
+    const captureRound = draftRound({
+      previewProviderId: '3003',
+      previewUrl: 'https://audio.test/halo.m4a',
+      previewTitle: 'Halo Theme Mjolnir Mix',
+      previewArtist: "Martin O'Donnell & Michael Salvatori",
+      answerLabel: "Martin O'Donnell & Michael Salvatori — Halo Theme Mjolnir Mix",
+      options: ['Halo Theme', 'Mass Effect Theme', 'Elder Scrolls Theme', 'Uncharted Theme'],
+      correctIndex: 0,
+      question: 'Quel est ce morceau ?',
+    });
+    const previewFetchMock = previewFetch({});
+    const previewService = new PreviewService({
+      fetchFn: previewFetchMock as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const run = async (patch: Record<string, unknown>) => {
+      const llmFetch = vi.fn(async () =>
+        llmReply({
+          reply: "J'ai reformulé les questions.",
+          operations: [{ op: 'update', index: 0, patch }],
+        }),
+      );
+      const chat = new AiQuizChat({
+        apiKey: 'sk-test',
+        baseUrl: 'https://llm.test/v1',
+        fetchFn: llmFetch as unknown as typeof fetch,
+        previewService,
+        maxRetries: 0,
+      });
+      return chat.chat({
+        message: 'reformule les questions en : de quel jeu vidéo provient ce thème ?',
+        draft: emptyDraft([captureRound]),
+      });
+    };
+
+    // Cas exact de la capture : seule la question change, les options restent
+    // des titres de morceaux (« Halo Theme »…).
+    const questionOnly = await run({ question: 'De quel jeu vidéo provient ce thème ?' });
+    expect(questionOnly.changed).toBe(false);
+    expect(questionOnly.applied).toMatchObject({ updated: 0, operations: 1 });
+    expect(questionOnly.rounds[0]).toEqual(captureRound);
+    expect(questionOnly.skipped).toHaveLength(1);
+    expect(questionOnly.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(questionOnly.skipped[0].detail).toMatch(/jeu vidéo/i);
+    expect(questionOnly.reply).toMatch(/manche non modifiée/);
+    expect(questionOnly.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+
+    // Options renvoyées mais toujours des titres suffixés « Theme ».
+    const titleOptions = await run({
+      question: 'De quel jeu vidéo provient ce thème ?',
+      options: ['Halo Theme', 'Mass Effect Theme', 'Elder Scrolls Theme', 'Uncharted Theme'],
+      answerLabel: 'Halo — Halo Theme',
+    });
+    expect(titleOptions.changed).toBe(false);
+    expect(titleOptions.rounds[0]).toEqual(captureRound);
+    expect(titleOptions.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(titleOptions.skipped[0].detail).toMatch(/titres de morceaux/i);
+
+    // Bonne proposition restée le titre du morceau malgré le nouveau type.
+    const trackAsAnswer = await run({
+      question: 'De quel jeu vidéo provient ce thème ?',
+      options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+      answerLabel: "Martin O'Donnell & Michael Salvatori — Halo",
+    });
+    expect(trackAsAnswer.changed).toBe(false);
+    expect(trackAsAnswer.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(trackAsAnswer.rounds).toEqual([captureRound]);
+    expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('détecte les incohérences pour d’autres catégories (film, artiste, année) et accepte les mises à jour cohérentes', async () => {
+    const round = draftRound({
+      previewProviderId: '3004',
+      previewTitle: 'Time',
+      previewArtist: 'Hans Zimmer',
+      answerLabel: 'Hans Zimmer — Time',
+      options: ['Time', 'Cornfield Chase', 'Day One', 'Mountains'],
+      correctIndex: 0,
+    });
+    const previewFetchMock = previewFetch({});
+    const previewService = new PreviewService({
+      fetchFn: previewFetchMock as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const run = async (message: string, patch: Record<string, unknown>) => {
+      const llmFetch = vi.fn(async () =>
+        llmReply({
+          reply: 'Questions reformulées.',
+          operations: [{ op: 'update', index: 0, patch }],
+        }),
+      );
+      const chat = new AiQuizChat({
+        apiKey: 'sk-test',
+        baseUrl: 'https://llm.test/v1',
+        fetchFn: llmFetch as unknown as typeof fetch,
+        previewService,
+        maxRetries: 0,
+      });
+      return chat.chat({ message, draft: emptyDraft([round]) });
+    };
+
+    // Film : question seule sans changer les titres de morceaux → skip.
+    const filmSkip = await run('Reformule en : de quel film provient cette musique ?', {
+      question: 'De quel film provient cette musique ?',
+    });
+    expect(filmSkip.changed).toBe(false);
+    expect(filmSkip.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+
+    // Film : options + answerLabel cohérents → appliqué.
+    const filmOk = await run('Reformule en : de quel film provient cette musique ?', {
+      question: 'De quel film provient cette musique ?',
+      options: ['Inception', 'Interstellar', 'Gladiator', 'Titanic'],
+      correctIndex: 0,
+      answerLabel: 'Inception — Time (Hans Zimmer)',
+    });
+    expect(filmOk.changed).toBe(true);
+    expect(filmOk.skipped).toEqual([]);
+    expect(filmOk.rounds[0]).toMatchObject({
+      question: 'De quel film provient cette musique ?',
+      options: ['Inception', 'Interstellar', 'Gladiator', 'Titanic'],
+      correctIndex: 0,
+      answerLabel: 'Inception — Time (Hans Zimmer)',
+      previewTitle: 'Time',
+    });
+
+    // Artiste : les titres de morceaux ne répondent pas à « quel artiste ».
+    const artistSkip = await run('Reformule en : quel artiste interprète ce morceau ?', {
+      question: 'Quel artiste interprète ce morceau ?',
+    });
+    expect(artistSkip.changed).toBe(false);
+    expect(artistSkip.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+
+    const artistOk = await run('Reformule en : quel artiste interprète ce morceau ?', {
+      question: 'Quel artiste interprète ce morceau ?',
+      options: ['Hans Zimmer', 'John Williams', 'Ennio Morricone', 'Howard Shore'],
+      correctIndex: 0,
+      answerLabel: 'Hans Zimmer — Time',
+    });
+    expect(artistOk.changed).toBe(true);
+    expect(artistOk.rounds[0]).toMatchObject({
+      question: 'Quel artiste interprète ce morceau ?',
+      options: ['Hans Zimmer', 'John Williams', 'Ennio Morricone', 'Howard Shore'],
+      correctIndex: 0,
+      answerLabel: 'Hans Zimmer — Time',
+    });
+
+    // Année : les propositions doivent être des années.
+    const yearSkip = await run('Reformule en : en quelle année ce thème est-il sorti ?', {
+      question: 'En quelle année ce thème est-il sorti ?',
+    });
+    expect(yearSkip.changed).toBe(false);
+    expect(yearSkip.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(yearSkip.skipped[0].detail).toMatch(/année/i);
+
+    const yearOk = await run('Reformule en : en quelle année ce thème est-il sorti ?', {
+      question: 'En quelle année ce thème est-il sorti ?',
+      options: ['2010', '2014', '1997', '2001'],
+      correctIndex: 0,
+      answerLabel: '2010 — Time (Hans Zimmer)',
+    });
+    expect(yearOk.changed).toBe(true);
+    expect(yearOk.rounds[0].options).toEqual(['2010', '2014', '1997', '2001']);
+    expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
   it('expose dans le prompt les consignes d’application, de reformulation et de non-divulgation des règles internes', async () => {
     const llmFetch = vi.fn(async () =>
       llmReply({ reply: 'Rien à changer.', operations: [] }),
@@ -1413,6 +1679,11 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(systemPrompt).toMatch(/Ne refuse pas une demande légitime par principe/i);
     expect(systemPrompt).toMatch(/reformuler ou préciser les questions/i);
     expect(systemPrompt).toMatch(/update de `question`/);
+    expect(systemPrompt).toMatch(/COHÉRENCE QUESTION ↔ PROPOSITIONS ↔ RÉPONSE RÉVÉLÉE/);
+    expect(systemPrompt).toMatch(/De quel jeu vidéo provient ce thème \?/);
+    expect(systemPrompt).toMatch(/"options":\["Halo","Mass Effect","The Elder Scrolls","Uncharted"\]/);
+    expect(systemPrompt).toMatch(/Ne laisse JAMAIS une question d'un type/i);
+    expect(systemPrompt).toMatch(/simple reformulation qui ne change pas le type de réponse attendu/i);
     expect(systemPrompt).toMatch(/Ne divulgue ni ne mentionne jamais dans reply/i);
     expect(systemPrompt).not.toMatch(/contrainte technique/i);
     expect(systemPrompt).not.toMatch(/décrit les changements effectués ou les refus/i);

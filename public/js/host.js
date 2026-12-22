@@ -1570,6 +1570,7 @@
     if (reason === 'youtube_failed') return 'recherche YouTube en échec';
     if (reason === 'no_audio_source') return 'aucun extrait vérifié';
     if (reason === 'image_unavailable') return 'image indisponible';
+    if (reason === 'incoherent_round') return 'question et propositions incohérentes';
     return 'écarté';
   }
 

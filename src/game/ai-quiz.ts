@@ -99,7 +99,8 @@ export type SkipReason =
   | 'duplicate'
   | 'no_audio_source'
   | 'youtube_failed'
-  | 'image_unavailable';
+  | 'image_unavailable'
+  | 'incoherent_round';
 
 export interface SkippedCandidate {
   title: string;
