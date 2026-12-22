@@ -1,0 +1,136 @@
+# 🎨 Mémo UI/UX & accessibilité — Blindtest 2000
+
+Ce mémo accompagne la refonte ciblée des écrans **hôte**, **éditeur de quiz**,
+**lobby**, **écran public**, **mobile joueur** et **résultats / fin de partie**.
+Il fixe les principes, les jetons de design et la checklist à respecter avant
+toute contribution d'interface. Aucune dépendance ni changement de palette de
+marque n'est introduit : on s'appuie sur les jetons CSS existants.
+
+## Principes directeurs
+
+1. **Une action principale par écran.** Lobby : `Démarrer la partie` ; manche
+   hôte : `Révéler la réponse` ; éditeur : barre d'enregistrement collante ;
+   fin de partie : `Rejouer ce quiz` / `Accueil` clairement séparés.
+2. **Un état lisible à la fois (mobile joueur).** Attente, décompte, chargement
+   et question ont chacun leur écran dédié. Entre deux manches, les médias,
+   options, minuteur et verrou de la manche précédente sont nettoyés
+   (`resetQuestionVisuals`).
+3. **Le statut est au bon endroit.** Chaque carte de manche affiche sa source,
+   sa durée et une pastille `✓ Prête` ou `⚠ À compléter` ; la barre collante
+   résume la complétude et garde `Enregistrer` à portée de main. Le bouton reste
+   cliquable pour conserver les toasts de validation précis.
+4. **Couleur jamais seule.** Les propositions associent lettre (`A`, `B`…),
+   forme (▲ ◆ ● ■ ★ ✚), couleur et coche `✓` pour le choix actif ; la
+   répartition des réponses ajoute les libellés texte (« bonne réponse »,
+   « ton choix »).
+5. **Cohérence entre les trois vues.** L'écran hôte, l'écran public et le
+   téléphone joueur partagent les mêmes composants (`renderPodium`,
+   `renderAwards`, `renderDistribution`, `renderLeaderboard`) et le même
+   vocabulaire de badges de manche (main la plus rapide, au buzzer, carton
+   plein…).
+6. **Mouvement au service du sens, jamais imposé.** Les confettis et les
+   animations de podium respectent `prefers-reduced-motion: reduce`.
+
+## Jetons de design (variables CSS)
+
+Les jetons sont définis dans `public/css/styles.css` (`:root`, puis surchargés
+dans `:root[data-theme="light"]`). Les composants utilisent les jetons plutôt
+que des couleurs codées en dur, en particulier pour les bordures, surfaces et
+textes colorés.
+
+| Rôle | Sombre | Clair | Usage |
+|---|---|---|---|
+| `--bg` / `--bg-2` | `#0f0a1f` / `#1a1033` | `#f3f0fb` / `#e7e0f5` | Fond de page, dégradé |
+| `--surface` / `--surface-2` | `#241748` / `#2f1e5c` | `#ffffff` / `#f1ecfb` | Cartes, rails, lignes de classement |
+| `--text` / `--text-muted` | `#f5f3ff` / `#b8aede` | `#1c1330` / `#5f5578` | Texte principal / secondaire |
+| `--accent` / `--accent-2` | `#7c3aed` / `#a855f7` | `#7c3aed` / `#9333ea` | Actions, dégradés de marque |
+| `--accent-ink` | `#d8b4fe` | `#6d28d9` | Texte accentué (statuts, gagnants, podium « moi ») |
+| `--success-solid` / `--danger-solid` | `#15803d` / `#dc2626` | `#15803d` / `#b91c1c` | Fonds de boutons pleins (texte blanc) |
+| `--ok-text` / `--warn-ink` | `#86efac` / `#fde68a` | `#166534` / `#92400e` | Pastilles succès / avertissement |
+| `--warning-text` | `#fbbf24` | `#92400e` | Minuteur bas, série, alertes texte |
+| `--danger` | `#f87171` | `#b91c1c` | Texte d'erreur |
+| `--focus-ring` | `#fde047` | `#6d28d9` | Anneau de focus clavier (3 px, offset 2 px) |
+| `--rank-1` / `--rank-2` / `--rank-3` | `#fbbf24` / `#cbd5e1` / `#d97706` | `#92400e` / `#475569` / `#9a3412` | Podiums et classement (top 3) |
+| `--line` / `--line-strong` | blanc 10 % / 20 % | encre 12 % / 24 % | Bordures de cartes, champs, boutons fantômes |
+| `--opt-0` … `--opt-5` | `#e11d48`, `#2563eb`, `#b45309`, `#15803d`, `#9333ea`, `#0e7490` | idem | Propositions, pastilles et barres de répartition |
+
+Les couples texte/fond sont vérifiés par `src/ui-theme.test.ts` (WCAG AA ≥ 4,5:1
+pour tous les textes, AAA ≥ 7:1 pour le texte principal et l'encre d'accent sur
+les surfaces).
+
+## Composants clés
+
+- **Éditeur** : `.editor-head` + `.editor-summary` (compteurs `N manches`,
+  `N prêtes`, `N à compléter`), cartes `.builder-round` avec sections
+  `Source audio`, `Indice visuel`, `Question et propositions`, pastille
+  `.option-swatch` devant chaque proposition, aperçu `.r-img-preview` et barre
+  `.editor-savebar` collante (`position: sticky`) portant `#save-quiz`.
+- **Lobby** : `.lobby-layout` deux colonnes ; à gauche `.lobby-hero` (code en
+  très grand, QR, URL, copie) ; à droite `.lobby-side` (mur des joueurs ou
+  cartes d'équipes, récap des réglages `#lobby-recap`, CTA unique
+  `#start-game`, aide partie auto).
+- **Manche mobile** : `.player-options .option` (≥ 56 px, 68 px sur petit
+  écran), `.option__key` + `.option__shape` + `.option-check`, verrou
+  `.player-lock-btn` pleine largeur, un seul message `#q-status`.
+- **Feedback joueur** : bannière résultat, carte réponse + pochette, carte
+  rang/score (`#feedback-rank`, `#feedback-score`), répartition
+  (`#feedback-correct-count`, `#feedback-distribution`), classement.
+- **Résultats hôte** : héros de révélation, grille répartition/classement,
+  actions (`Manche suivante`, `Terminer`, `Annuler` isolée).
+- **Fin de partie** : podium 3 marches avec avatars, palmarès dédié
+  (`#final-awards` / `#player-awards`), classement complet, méta
+  (`N joueurs · N manches · N récompenses`), actions `Rejouer ce quiz` et
+  `Accueil` côté hôte.
+
+## Microcopie
+
+- Vocabulaire unifié : **« quiz »** (et non « blindtest ») dans l'interface
+  hôte : « Lance un quiz », « Titre du quiz », « le quiz est créé ».
+- Libellés orientés action : `Démarrer la partie`, `Révéler la réponse`,
+  `Rejouer ce quiz`, `Accueil`, `Enregistrer le quiz` / `Mettre à jour`.
+- Ne pas modifier les chaînes contractuelles testées : toasts de validation
+  (`Manche N : …`, `Il faut au moins une manche.`, `💾 Enregistrer le quiz`,
+  `💾 Mettre à jour`, `💾 Enregistrement…`), `🎧 Son du blindtest`, décompte
+  `Prochaine chanson dans N…`, question par défaut `Quel est ce morceau ?`.
+- Messages d'état courts, sans ponctuation superflue, avec un seul message
+  actif à la fois sur le téléphone joueur.
+
+## Checklist accessibilité
+
+- [ ] **Contraste** : tout nouveau couple texte/fond figure dans
+      `src/ui-theme.test.ts` ou réutilise un jeton déjà testé (AA minimum).
+- [ ] **Thème clair** : utiliser `--line` / `--line-strong` / `--surface*`,
+      jamais `rgba(255,255,255,…)` pour les bordures ou textes ; vérifier les
+      états hover/focus dans les deux thèmes.
+- [ ] **Cibles tactiles** : ≥ 44 px pour boutons, liens et contrôles ;
+      options joueur ≥ 56 px de hauteur (68 px sur mobile).
+- [ ] **Focus clavier** : anneau `--focus-ring` visible (3 px, offset 2 px) sur
+      boutons, liens, champs, options ; modales avec focus piégé et Échap.
+- [ ] **Sémantique** : `aria-live="polite"` sur les statuts qui changent,
+      `role="alert"` sur les toasts d'erreur, `role="timer"` sur le minuteur,
+      `aria-pressed` sur les choix, `aria-label` explicites sur les boutons
+      icônes.
+- [ ] **Couleur jamais seule** : lettre + forme + coche sur les options,
+      libellés texte sur les répartitions et pastilles de statut.
+- [ ] **Mouvement** : `prefers-reduced-motion: reduce` coupe confettis
+      (`common.js` + `.confetti-canvas`), animations de podium, flamme de
+      série, spinner et transitions décoratives ; l'information reste visible.
+- [ ] **Responsive** : pas de débordement horizontal à 375 px ni à 1280 px, dans
+      les deux thèmes ; barre d'enregistrement accessible sans scroll infini.
+- [ ] **Nettoyage d'état** : aucune image, options, verrou ou message de la
+      manche précédente ne subsiste sur les écrans attente/décompte/chargement.
+- [ ] **Sans spoiler** : les propositions restent masquées tant que l'extrait
+      n'a pas réellement démarré (hôte/public), la pochette n'apparaît qu'à la
+      révélation.
+
+## Vérifications
+
+```bash
+npm test                                       # unitaires + intégration (dont src/ui-theme.test.ts)
+npm run typecheck
+npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts
+```
+
+Captures de contrôle recommandées (375 px et 1280 px, thème sombre et clair) :
+éditeur, lobby, question mobile, feedback mobile, résultat hôte, fin de partie
+hôte/joueur.

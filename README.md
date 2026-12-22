@@ -371,6 +371,7 @@ public/
   present.html          # écran public à projeter/partager (sans vidéo)
   css/styles.css        # thème + composants
   js/host.js  js/player.js  js/present.js  js/common.js
+docs/ui-ux.md           # mémo UI/UX : principes, jetons, checklist accessibilité
 Dockerfile  render.yaml  # déploiement
 ```
 
