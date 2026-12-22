@@ -41,7 +41,12 @@ export const generateQuizSchema = z.object({
     .trim()
     .min(2, 'Le thème doit faire au moins 2 caractères.')
     .max(300, 'Le thème doit faire au plus 300 caractères.'),
-  count: z.number().int().min(1).max(20).optional(),
+  count: z
+    .number()
+    .int('Le nombre de manches doit être un entier.')
+    .min(1, 'Le nombre de manches doit être compris entre 1 et 30.')
+    .max(30, 'Le nombre de manches doit être compris entre 1 et 30.')
+    .optional(),
   mode: z.enum(['theme', 'song']).optional(),
   durationSeconds: z.number().int().min(5).max(30).optional(),
   title: z.string().trim().max(120).optional(),
