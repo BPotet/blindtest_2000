@@ -2,7 +2,21 @@
 // (Le client vanilla ne l'importe pas directement, mais ces types documentent
 //  la forme exacte des évènements Socket.IO échangés.)
 
-export type ClipSource = 'youtube';
+export type ClipSource = 'youtube' | 'preview';
+
+/** Fournisseur d'extrait officiel de 30 s (iTunes Search API / Deezer). */
+export type PreviewProvider = 'itunes' | 'deezer';
+
+/** Résultat normalisé renvoyé par la recherche d'extraits (éditeur de quiz). */
+export interface PreviewSearchResult {
+  provider: PreviewProvider;
+  providerId: string;
+  title: string;
+  artist: string;
+  artworkUrl?: string;
+  previewUrl: string;
+  duration?: number;
+}
 
 /** Une manche telle que stockée côté serveur (contient la réponse — jamais envoyée aux joueurs). */
 export interface Round {
@@ -11,6 +25,16 @@ export interface Round {
   youtubeId: string;
   /** URL d'une image servant d'indice visuel (alternative à la vidéo). Absent/vide sinon. */
   imageUrl?: string;
+  /** Source audio effective : YouTube (défaut) ou un extrait officiel de 30 s. */
+  audioSource?: ClipSource;
+  /** Fournisseur de l'extrait officiel (requis pour une manche preview). */
+  previewProvider?: PreviewProvider;
+  /** Identifiant du morceau chez le fournisseur (sert à rafraîchir une URL expirée). */
+  previewProviderId?: string;
+  /** URL de l'extrait audio ; pour Deezer elle n'est pas persistée et est résolue par id. */
+  previewUrl?: string;
+  /** Pochette du morceau (révélée au résultat / affichée dans l'éditeur). */
+  artworkUrl?: string;
   /** Seconde de départ de l'extrait dans la vidéo. */
   startSeconds: number;
   /** Durée de l'extrait joué sur l'écran de l'hôte. */
@@ -55,6 +79,11 @@ export interface HostRound extends PublicRound {
   startSeconds: number;
   correctIndex: number;
   answerLabel: string;
+  audioSource?: ClipSource;
+  previewProvider?: PreviewProvider;
+  previewProviderId?: string;
+  previewUrl?: string;
+  artworkUrl?: string;
 }
 
 export type RoomState = 'lobby' | 'playing' | 'roundResult' | 'ended';
