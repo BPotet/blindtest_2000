@@ -44,6 +44,19 @@ de secondes aux joueurs.
 - **THEN** les joueurs patientent pendant le chargement, puis reçoivent la question
   et le minuteur au moment où l'extrait démarre
 
+### Requirement: Manche avec extrait officiel (lecteur audio natif)
+Une manche portant un extrait officiel iTunes/Deezer SHALL être lue sur l'écran de
+l'hôte par un lecteur audio natif (sans YouTube), avec déverrouillage autoplay au
+clic de départ, bouton de secours si `play()` est rejeté, mute global, minuteur
+sur la durée réglée (≤ 30 s), repli YouTube si un lien est fourni ou poursuite
+sans son avec message clair, et pochette révélée au résultat. Détail complet dans
+la spec `audio-previews`.
+
+#### Scenario: Manche preview jouée puis révélée
+- **WHEN** l'hôte démarre une manche avec extrait officiel
+- **THEN** l'audio joue, le minuteur démarre à la durée configurée, et la
+  pochette s'affiche au résultat sur l'hôte, l'écran public et le joueur
+
 ### Requirement: Scoring serveur-autoritaire
 Les points SHALL être calculés **uniquement à partir d'horodatages serveur**
 (base + bonus de vitesse), jamais d'une valeur envoyée par le client.

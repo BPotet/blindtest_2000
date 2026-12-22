@@ -10,6 +10,9 @@ OpenSpec sur la réalité.
   multi-comptes, sessions par cookie signé, isolation des playlists.
 - **quiz-authoring** — création/édition de playlists, manches via lecteur YouTube
   embarqué (pas d'extraction serveur en v1), QCM, aperçu, import de playlist.
+- **audio-previews** — extraits officiels 30 s iTunes/Deezer : recherche dans
+  l'éditeur, écoute native chez l'hôte (déverrouillage autoplay, secours, mute,
+  minuteur), rafraîchissement des URL Deezer, pochette au résultat.
 - **gameplay** — salles, arrivée des joueurs, déroulé de manche, scoring
   serveur-autoritaire, combo, solo/équipes, contrôles hôte, mode automatique, son
   sur les téléphones, écran public, reconnexion.

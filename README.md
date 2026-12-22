@@ -37,6 +37,16 @@ inclus et ce qui viendra ensuite.
   n'est envoyé aux joueurs (pas de spoiler possible).
 - **Aperçu des extraits dans le constructeur** : un bouton **▶️ Aperçu** par
   manche joue l'extrait au bon timestamp, pour se rappeler quel est le morceau.
+- **Extraits officiels 30 s (iTunes / Deezer)** : dans le constructeur, l'hôte
+  peut aussi **rechercher un morceau par titre/artiste**, choisir un extrait
+  officiel, l'écouter directement dans l'éditeur, puis l'enregistrer sur la
+  manche. Pendant la partie, l'hôte lit l'extrait avec un **lecteur audio natif**
+  (sans YouTube) : minuteur sur la durée réglée (≤ 30 s), bouton mute global,
+  bouton de secours si l'autoplay est bloqué, et **pochette** révélée avec la
+  réponse sur l'écran de l'hôte, l'écran public et le téléphone des joueurs. Si
+  l'extrait est indisponible, la manche bascule sur YouTube s'il y a un lien de
+  secours, sinon elle continue sans son avec un message clair. Voir
+  [Extraits officiels 30 s](#-extraits-officiels-30-s-itunes--deezer).
 - **Joueurs** (mobile) : rejoignent avec un code + un pseudo, répondent au QCM (le
   premier tap verrouille la réponse), voient s'ils ont eu bon/faux, les points
   gagnés et leur place au classement.
@@ -201,6 +211,59 @@ seul l'import est masqué.)
 > La playlist doit être **publique ou non répertoriée** (pas privée). L'appel ne
 > fait que **lire la liste des vidéos** : rien n'est téléchargé.
 
+## 🎧 Extraits officiels 30 s (iTunes / Deezer)
+
+En complément de YouTube, chaque manche peut référencer un **extrait officiel de
+30 s** issu des API publiques iTunes Search et Deezer. Le flux est entièrement
+côté serveur + navigateur, sans yt-dlp, ffmpeg ni stockage R2.
+
+- **Recherche** : dans le constructeur, champ « Extrait officiel 30 s » (ou touche
+  Entrée) → `GET /api/previews/search?q=...` (hôte connecté, limité à 30 requêtes
+  / minute / IP). iTunes est interrogé en premier ; Deezer sert de repli si iTunes
+  ne renvoie rien ou échoue. Les versions manifestement non officielles (covers,
+  karaoké, tribute, remix, etc.) sont filtrées ou reléguées, et les résultats sont
+  mis en cache 5 min en mémoire (200 entrées max).
+- **Sélection** : un clic sur un résultat remplit la manche (fournisseur + ID,
+  titre/artiste, pochette, URL d'aperçu) et lance l'écoute dans l'éditeur. La
+  réponse révélée est pré-remplie si elle était vide.
+- **Persistance** : seuls `previewProvider` + `previewProviderId` (et l'URL iTunes
+  + la pochette) sont enregistrés. L'URL Deezer contenant un jeton `hdnea` qui
+  expire en ~900 s n'est **jamais** persistée : elle est rafraîchie par ID au
+  chargement du quiz, à la création de salle, au démarrage et au replay d'une
+  manche. Les URL iTunes manquantes sont rafraîchies de la même façon.
+- **Lecture en partie** : l'hôte utilise `<audio preload="auto" playsinline>`.
+  Un WAV silencieux est joué au clic sur « Démarrer »/« Manche suivante » pour
+  déverrouiller l'autoplay ; si `play()` est malgré tout rejeté, un bouton
+  **« 🔈 Appuie ici pour lancer le son »** apparaît. Le minuteur et le scoring
+  utilisent la durée réglée (20 s par défaut, plafonnée à 30 s pour une manche
+  preview). Le bouton mute global coupe/rouvre le son du lecteur natif.
+- **Secours** : si l'extrait échoue et que la manche a aussi un lien YouTube, le
+  lecteur YouTube prend le relais ; sinon un message clair s'affiche et la manche
+  continue sans son (QCM et score fonctionnent).
+- **Pochette** : au résultat, la pochette remplace la miniature YouTube sur
+  l'écran hôte, l'écran public et le téléphone des joueurs.
+
+**POC mesuré (décembre 2026)** — vérifié avec les vraies API et Chromium headless :
+
+| Point | iTunes Search API | Deezer API |
+|---|---|---|
+| Extrait | M4A/AAC, ~30,0 s | MP3, ~30,0 s |
+| CORS / HTTPS | `access-control-allow-origin: *`, HTTPS, Range supporté | idem |
+| Lecture Chromium | `play()` résolu, `currentTime` avance, `canPlayType` = `probably` | idem |
+| Recherches réelles | Français, Noël, anglais, anime : majoritairement bons résultats ; couvertures/derivatives parfois en tête, souvent corrigés en ajoutant l'artiste | Bons résultats sur les mêmes requêtes |
+| Jeux vidéo | Officiels souvent trouvés avec l'artiste (`Toby Fox Megalovania`, `Persona 5 Last Surprise Lyn`, `Hollow Knight City of Tears Christopher Larkin`, `Minecraft Sweden C418`) ; Nintendo (Zelda/Mario) : surtout covers/arrangements | Repli utile selon les titres |
+| Expiration | URL stable (rafraîchie si absente) | Jeton `hdnea` ~900 s → **rafraîchissement par ID obligatoire** |
+
+**Limites connues** : tous les morceaux ne sont pas disponibles (ayants droit /
+catalogues absents, surtout Nintendo et certaines exclusivités), les API sont
+publiques donc soumises à changement/rate-limit, et la lecture nécessite une
+connexion internet côté navigateur de l'hôte. L'extrait officiel est limité à
+30 s et ne remplace pas l'extraction/upload prévus pour plus tard.
+
+| Variable | Rôle | Défaut |
+|---|---|---|
+| `PREVIEW_COUNTRY` | Code pays ISO pour la recherche iTunes (`fr`, `us`, `gb`, `jp`…) | `fr` |
+
 ## 🧪 Tests
 
 Pyramide de tests (rapide, sans dépendance externe) :
@@ -212,16 +275,22 @@ npm run typecheck # vérification TypeScript
 
 - **Unitaires** : logique de scoring, génération de codes non ambigus, parsing des
   liens YouTube, moteur de partie (lobby, verrouillage au 1er tap, scoring
-  cumulé, reconnexion, isolation des salles).
+  cumulé, reconnexion, isolation des salles), résolveur d'extraits iTunes/Deezer
+  (filtrage des covers, cache, timeouts, erreurs, rafraîchissement Deezer),
+  validation des manches preview et mapping du formulaire.
 - **Intégration** : une partie complète jouée via de vrais clients Socket.IO
   (création de salle, arrivée de 2 joueurs, réponses, scoring serveur, classement,
   isolation de deux salles simultanées), l'authentification hôte et le CRUD des
-  playlists (HTTP).
+  playlists (HTTP), l'endpoint de recherche preview et la persistance/hydratation/
+  rafraîchissement des extraits au démarrage et au replay.
 - **Charge** : `src/load.test.ts` fait jouer **40 joueurs simultanés** sur une
   manche complète et vérifie le classement.
 - **e2e multi-navigateurs** (`e2e/`, Playwright) : une partie complète (login →
   salle → un joueur → réponse → résultat) rejouée sur **Chromium (Chrome/Opera/
-  Edge), Firefox (Gecko) et WebKit (Safari)**. Le serveur est démarré
+  Edge), Firefox (Gecko) et WebKit (Safari)**, plus le parcours des extraits
+  officiels (recherche/écoute/sauvegarde dans l'éditeur, lecture native avec
+  minuteur/mute/pochette, bouton de secours autoplay, extrait indisponible) avec
+  API et médias mockés (aucun appel externe). Le serveur est démarré
   automatiquement et YouTube est neutralisé pour un test déterministe.
 
 ```bash
@@ -255,7 +324,7 @@ suite**. Choix assumés pour y arriver vite et de façon fiable :
 
 | Sujet | Choix v1 | Évolution prévue |
 |---|---|---|
-| **Lecture des extraits** | Lecteur **YouTube embarqué** sur l'écran de l'hôte (seek + play sur l'extrait). Pas d'extraction de fichier audio. | Extraction serveur (yt-dlp/ffmpeg) + stockage R2, en secours l'upload manuel — comme prévu dans les specs. |
+| **Lecture des extraits** | Lecteur **YouTube embarqué** sur l'écran de l'hôte (seek + play sur l'extrait), ou **extrait officiel 30 s iTunes/Deezer** en lecteur audio natif (recherche/édition dans le constructeur). Pas d'extraction de fichier audio. | Extraction serveur (yt-dlp/ffmpeg) + stockage R2, en secours l'upload manuel — comme prévu dans les specs. |
 | **Stockage** | Playlists **persistées dans PostgreSQL** si `DATABASE_URL` est défini (sinon en mémoire). L'état des parties en cours reste en mémoire (une partie est éphémère). | Idem + comptes hôte ; migrations Drizzle. |
 | **Comptes hôte** | **Inscription libre multi-comptes** (chaque hôte crée le sien) + compte `admin` de départ via variables d'env ; mots de passe hachés (scrypt), sessions par cookie signé ; playlists **rattachées à chaque utilisateur**. | Réinitialisation de mot de passe, connexion sociale ; migration vers `better-auth`. |
 | **Serveur** | Node + Express + Socket.IO, un seul service. | Fastify + adaptateur Redis Socket.IO pour le multi-instances. |
@@ -294,6 +363,7 @@ src/
     quizzes.ts          # quiz de démonstration
     store.ts            # stockage en mémoire des quiz
     youtube.ts          # extraction de l'ID vidéo depuis une URL/ID
+    previews.ts         # recherche/cache iTunes+Deezer, filtrage covers, refresh URLs
     youtube-import.ts   # import de playlist YouTube -> brouillon de quiz (QCM auto)
   *.test.ts             # tests unitaires + intégration (vitest)
 public/

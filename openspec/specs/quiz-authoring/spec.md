@@ -61,6 +61,17 @@ constructeur, pour vérifier le morceau avant d'enregistrer.
 - **WHEN** l'hôte clique « Aperçu » sur une manche dont le lien est valide
 - **THEN** un lecteur YouTube embarqué joue l'extrait à partir du départ réglé
 
+### Requirement: Extraits officiels 30 s (iTunes/Deezer)
+En complément de YouTube, l'hôte SHALL pouvoir rechercher un morceau par
+titre/artiste dans le constructeur, sélectionner un extrait officiel de 30 s,
+l'écouter dans l'éditeur et l'enregistrer sur la manche (détail dans la spec
+`audio-previews`).
+
+#### Scenario: Recherche et sélection d'un extrait officiel
+- **WHEN** l'hôte recherche « Queen Bohemian » puis sélectionne un résultat
+- **THEN** la manche mémorise fournisseur/ID/URL/pochette et joue l'extrait dans
+  l'éditeur ; l'enregistrement crée une manche preview (durée ≤ 30 s)
+
 ### Requirement: Import semi-automatique d'une playlist YouTube
 Si une clé `YOUTUBE_API_KEY` est configurée, l'hôte SHALL pouvoir générer une
 playlist à partir d'une playlist YouTube publique : titres récupérés via l'API
