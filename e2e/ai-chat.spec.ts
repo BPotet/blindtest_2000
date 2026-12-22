@@ -485,6 +485,87 @@ test('applique le retrait de l’artiste dans les options du DOM et reste honnê
   );
 });
 
+test('applique immédiatement une reformulation de questions sur plusieurs manches dans le DOM', async ({ page }) => {
+  const chatCalls: any[] = [];
+  const reply =
+    "J'ai précisé dans les questions que ce thème est tiré d'un jeu vidéo, pour les 2 manches.";
+  const newQuestion = "Ce thème est tiré d'un jeu vidéo : quel est ce morceau ?";
+  let savePosts = 0;
+  page.on('request', (req) => {
+    const url = new URL(req.url());
+    if (url.pathname === '/api/quizzes' && req.method() === 'POST') savePosts += 1;
+  });
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    chatCalls.push(route.request().postDataJSON());
+    const rounds = [
+      { ...baseRound, question: newQuestion },
+      {
+        ...baseRound,
+        question: newQuestion,
+        options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+        answerLabel: 'Toby Fox — Megalovania',
+      },
+    ];
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        reply,
+        title: 'Pixel Mélodies',
+        theme: 'jeux vidéo',
+        rounds,
+        count: rounds.length,
+        changed: true,
+        sources: { preview: 0, youtube: 0 },
+        applied: {
+          added: 0, removed: 0, replaced: 0, updated: 2, moved: 0, titleChanged: false, operations: 2,
+        },
+        skipped: [],
+      }),
+    });
+  });
+
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Pixel Mélodies');
+  await page.click('#add-round');
+  await expect(page.locator('.builder-round')).toHaveCount(2);
+  const second = page.locator('.builder-round').nth(1);
+  await second.locator('.r-q').fill('Quel est ce morceau ?');
+  const gameOptions = ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'];
+  for (let i = 0; i < gameOptions.length; i += 1) {
+    await second.locator('.r-opt').nth(i).fill(gameOptions[i]);
+  }
+
+  await page.fill('#ai-chat-input', "Précise dans les questions que ce thème est tiré d'un jeu vidéo");
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toContainText(reply);
+  await expect(page.locator('#ai-chat-status')).toContainText('Brouillon mis à jour');
+  await expect(page.locator('#ai-chat-error')).toHaveText('');
+  expect(chatCalls).toHaveLength(1);
+  expect(chatCalls[0].message).toBe("Précise dans les questions que ce thème est tiré d'un jeu vidéo");
+  expect(chatCalls[0].draft.rounds.map((r: any) => r.question)).toEqual([
+    'Quel est ce morceau ?',
+    'Quel est ce morceau ?',
+  ]);
+  expect(chatCalls[0].draft.rounds[1].options).toEqual(gameOptions);
+
+  await expect(page.locator('.builder-round')).toHaveCount(2);
+  const updated = page.locator('.builder-round');
+  await expect(updated.nth(0).locator('.r-q')).toHaveValue(newQuestion);
+  await expect(updated.nth(1).locator('.r-q')).toHaveValue(newQuestion);
+  const firstOptions = await updated.nth(0).locator('.r-opt').evaluateAll((els) =>
+    els.map((el) => (el as HTMLInputElement).value),
+  );
+  expect(firstOptions).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta']);
+  const secondOptions = await updated.nth(1).locator('.r-opt').evaluateAll((els) =>
+    els.map((el) => (el as HTMLInputElement).value),
+  );
+  expect(secondOptions).toEqual(gameOptions);
+  await expect(updated.nth(1).locator('.r-answer')).toHaveValue('Toby Fox — Megalovania');
+  await expect(page.locator('#quiz-title')).toHaveValue('Pixel Mélodies');
+  expect(savePosts).toBe(0);
+});
+
 test('le chat reste lisible sans débordement horizontal à 1280×720 et 375×812, mouvement réduit respecté', async ({ page }) => {
   await page.route('**/api/quizzes/ai-chat', async (route) => {
     await route.fulfill({
