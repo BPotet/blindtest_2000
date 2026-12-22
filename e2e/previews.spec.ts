@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, request as playwrightRequest, type BrowserContext, type Page } from '@playwright/test';
 
 // Parcours « extraits officiels 30 s » (iTunes/Deezer) : recherche + écoute dans
 // l'éditeur, lecture native chez l'hôte (minuteur, mute, révélation avec
@@ -33,6 +33,19 @@ function makeWav(seconds = 3, rate = 8000): Buffer {
 }
 
 const WAV = makeWav();
+
+// Un seul login pour tout le fichier : le limiteur de /api/login (10/min/IP)
+// est partagé avec les autres specs e2e et ne doit pas être saturé.
+let hostCookies: Awaited<ReturnType<BrowserContext['cookies']>> = [];
+test.beforeAll(async () => {
+  const port = process.env.E2E_PORT || '3210';
+  const ctx = await playwrightRequest.newContext({ baseURL: `http://localhost:${port}` });
+  const res = await ctx.post('/api/login', { data: { username: 'admin', password: 'admin' } });
+  expect(res.ok()).toBeTruthy();
+  const state = await ctx.storageState();
+  hostCookies = state.cookies;
+  await ctx.dispose();
+});
 
 async function blockYouTube(page: Page): Promise<void> {
   await page.route(/youtube\.com|googlevideo\.com|ytimg\.com/, (r) => r.abort());
@@ -80,10 +93,8 @@ async function mockPreviewAssets(page: Page, broken = false): Promise<void> {
 
 async function loginHost(page: Page): Promise<void> {
   await blockYouTube(page);
+  await page.context().addCookies(hostCookies);
   await page.goto('/');
-  await page.fill('#login-username', 'admin');
-  await page.fill('#login-password', 'admin');
-  await page.click('#login-btn');
   await expect(page.locator('#screen-home')).toHaveClass(/screen--active/);
 }
 
