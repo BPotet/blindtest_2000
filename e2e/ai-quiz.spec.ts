@@ -337,8 +337,8 @@ test('affiche les erreurs de génération sans modifier le constructeur et réin
 });
 
 
-test('propose jusqu à 30 manches et envoie count=30 pour remplir le brouillon', async ({ page }) => {
-  const manyRounds = Array.from({ length: 30 }, (_, idx) => {
+test('propose jusqu à 50 manches et envoie count=50 pour remplir le brouillon', async ({ page }) => {
+  const manyRounds = Array.from({ length: 50 }, (_, idx) => {
     const i = idx + 1;
     return {
       youtube: `vid${String(i).padStart(8, '0')}`,
@@ -358,12 +358,12 @@ test('propose jusqu à 30 manches et envoie count=30 pour remplir le brouillon',
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        title: 'Quiz IA 30 manches',
+        title: 'Quiz IA 50 manches',
         theme: 'Tubes pop',
         mode: 'theme',
-        requestedCount: 30,
-        count: 30,
-        sources: { preview: 0, youtube: 30 },
+        requestedCount: 50,
+        count: 50,
+        sources: { preview: 0, youtube: 50 },
         skipped: [],
         rounds: manyRounds,
       }),
@@ -375,30 +375,30 @@ test('propose jusqu à 30 manches et envoie count=30 pour remplir le brouillon',
   await expect(page.locator('#ai-count')).toBeVisible();
   await expect(page.locator('#ai-count')).toHaveValue('10');
   await expect(page.locator('#ai-count')).toHaveAttribute('aria-describedby', 'ai-count-hint');
-  await expect(page.locator('#ai-count-hint')).toContainText('30');
+  await expect(page.locator('#ai-count-hint')).toContainText('50');
   const options = await page
     .locator('#ai-count option')
     .evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
-  expect(options).toEqual(['5', '10', '15', '20', '25', '30']);
+  expect(options).toEqual(['5', '10', '15', '20', '25', '30', '35', '40', '45', '50']);
 
-  await page.selectOption('#ai-count', '30');
+  await page.selectOption('#ai-count', '50');
   await page.fill('#ai-theme', 'Tubes pop');
   await page.click('#run-ai-generate');
   await expect.poll(() => capturedPayload).not.toBeNull();
-  expect(capturedPayload).toMatchObject({ theme: 'Tubes pop', count: 30 });
-  await expect(page.locator('#ai-result')).toContainText('30 manches générées');
+  expect(capturedPayload).toMatchObject({ theme: 'Tubes pop', count: 50 });
+  await expect(page.locator('#ai-result')).toContainText('50 manches générées');
   await expect(page.locator('#builder')).toBeVisible();
-  await expect(page.locator('#quiz-title')).toHaveValue('Quiz IA 30 manches');
-  await expect(page.locator('.builder-round')).toHaveCount(30);
-  await expect(page.locator('#builder-draft-note')).toContainText('30 manches générées');
+  await expect(page.locator('#quiz-title')).toHaveValue('Quiz IA 50 manches');
+  await expect(page.locator('.builder-round')).toHaveCount(50);
+  await expect(page.locator('#builder-draft-note')).toContainText('50 manches générées');
 });
 
-test('le sélecteur 30 manches tient sans débordement horizontal à 1280×720 et 375×812', async ({ page }) => {
+test('le sélecteur 50 manches tient sans débordement horizontal à 1280×720 et 375×812', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await loginHost(page, true);
   await page.click('#toggle-ai');
   await expect(page.locator('#ai-panel')).toBeVisible();
-  await page.selectOption('#ai-count', '30');
+  await page.selectOption('#ai-count', '50');
 
   for (const viewport of [
     { width: 1280, height: 720 },

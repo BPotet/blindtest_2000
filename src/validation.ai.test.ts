@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generateQuizSchema } from './validation';
+import { aiChatSchema, generateQuizSchema } from './validation';
 
 describe('generateQuizSchema', () => {
   it('accepte un thème seul et applique les défauts côté générateur', () => {
@@ -27,6 +27,7 @@ describe('generateQuizSchema', () => {
     });
     expect(generateQuizSchema.parse({ theme: 'ok', count: 1, durationSeconds: 5 }).count).toBe(1);
     expect(generateQuizSchema.parse({ theme: 'ok', count: 30 }).count).toBe(30);
+    expect(generateQuizSchema.parse({ theme: 'ok', count: 50 }).count).toBe(50);
   });
 
   it('refuse un thème vide, trop court ou trop long', () => {
@@ -38,10 +39,10 @@ describe('generateQuizSchema', () => {
 
   it('refuse des bornes hors limites ou des types inattendus', () => {
     expect(generateQuizSchema.safeParse({ theme: 'ok', count: 0 }).success).toBe(false);
-    const tooMany = generateQuizSchema.safeParse({ theme: 'ok', count: 31 });
+    const tooMany = generateQuizSchema.safeParse({ theme: 'ok', count: 51 });
     expect(tooMany.success).toBe(false);
     if (!tooMany.success) {
-      expect(tooMany.error.issues[0]?.message).toContain('entre 1 et 30');
+      expect(tooMany.error.issues[0]?.message).toContain('entre 1 et 50');
     }
     expect(generateQuizSchema.safeParse({ theme: 'ok', count: 2.5 }).success).toBe(false);
     expect(generateQuizSchema.safeParse({ theme: 'ok', durationSeconds: 4 }).success).toBe(false);
@@ -49,5 +50,31 @@ describe('generateQuizSchema', () => {
     expect(generateQuizSchema.safeParse({ theme: 'ok', mode: 'artist' }).success).toBe(false);
     expect(generateQuizSchema.safeParse({ theme: 'ok', title: 'x'.repeat(121) }).success).toBe(false);
     expect(generateQuizSchema.safeParse({}).success).toBe(false);
+  });
+});
+
+describe('aiChatSchema', () => {
+  const draftRound = (i: number) => ({
+    previewProvider: 'itunes',
+    previewProviderId: String(i),
+    previewTitle: `Titre ${i}`,
+    previewArtist: `Artiste ${i}`,
+    answerLabel: `Artiste ${i} — Titre ${i}`,
+    options: [`Titre ${i}`, 'A', 'B', 'C'],
+    correctIndex: 0,
+  });
+
+  it('accepte un brouillon jusqu à 50 manches et refuse 51', () => {
+    const fifty = Array.from({ length: 50 }, (_, i) => draftRound(i));
+    expect(
+      aiChatSchema.safeParse({ message: 'Ajoute une manche', draft: { title: 'Quiz', rounds: fifty } })
+        .success,
+    ).toBe(true);
+    expect(
+      aiChatSchema.safeParse({
+        message: 'Ajoute une manche',
+        draft: { title: 'Quiz', rounds: [...fifty, draftRound(51)] },
+      }).success,
+    ).toBe(false);
   });
 });

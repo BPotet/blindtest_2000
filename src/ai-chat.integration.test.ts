@@ -284,7 +284,7 @@ describe('Chat IA — serveur configuré', () => {
       message: 'Bonjour',
       draft: {
         title: 'Quiz',
-        rounds: Array.from({ length: 31 }, (_, i) =>
+        rounds: Array.from({ length: 51 }, (_, i) =>
           draftRound({ previewProviderId: String(i + 1), previewTitle: `T${i}`, answerLabel: `A — T${i}` }),
         ),
       },

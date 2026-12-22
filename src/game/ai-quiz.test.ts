@@ -150,7 +150,7 @@ function cataloguePreviewFetch(indices: number[]) {
 function makeCatalogueGenerator(
   llmFetch: ReturnType<typeof vi.fn>,
   indices: number[],
-  opts: { maxLlmCalls?: number } = {},
+  opts: { maxLlmCalls?: number; timeoutMs?: number } = {},
 ) {
   const previewService = new PreviewService({
     fetchFn: cataloguePreviewFetch(indices) as unknown as typeof fetch,
@@ -165,7 +165,7 @@ function makeCatalogueGenerator(
     maxLlmCalls: opts.maxLlmCalls,
     maxRetries: 0,
     retryDelayMs: 0,
-    timeoutMs: 5000,
+    timeoutMs: opts.timeoutMs ?? 5000,
   });
 }
 
@@ -561,9 +561,9 @@ describe('QuizGenerator — dédoublonnage et remplacement borné', () => {
   });
 });
 
-describe('QuizGenerator — génération de 20 à 30 manches par lots', () => {
-  it('expose une limite de 30 manches et des lots LLM bornés', () => {
-    expect(AI_QUIZ_MAX_ROUNDS).toBe(30);
+describe('QuizGenerator — génération de 20 à 50 manches par lots', () => {
+  it('expose une limite de 50 manches et des lots LLM bornés', () => {
+    expect(AI_QUIZ_MAX_ROUNDS).toBe(50);
     expect(AI_MAX_CANDIDATES).toBeLessThanOrEqual(15);
   });
 
@@ -614,6 +614,79 @@ describe('QuizGenerator — génération de 20 à 30 manches par lots', () => {
     // Tous les morceaux déjà tentés (au-delà de 25) figurent dans avoid.
     expect(prompts[2]).toContain('Artiste 30 — Titre 30');
     expect(prompts[2]).toContain('Artiste 14 — Inconnu 14');
+  });
+
+  it('génère 50 manches en lots successifs avec avoid complet, déduplication et marge', async () => {
+    const allIndices = Array.from({ length: 60 }, (_, idx) => idx + 1);
+    const firstBatch = Array.from({ length: 15 }, (_, idx) => batchCandidate(idx + 1));
+    const secondBatch = Array.from({ length: 15 }, (_, idx) => batchCandidate(idx + 16));
+    const thirdBatch = [
+      batchCandidate(1),
+      ...Array.from({ length: 14 }, (_, idx) => batchCandidate(idx + 31)),
+    ];
+    const fourthBatch = Array.from({ length: 8 }, (_, idx) => batchCandidate(idx + 45));
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(llmReply(envelope(firstBatch, 'Quiz 50')))
+      .mockResolvedValueOnce(llmReply(envelope(secondBatch, 'Quiz 50')))
+      .mockResolvedValueOnce(llmReply(envelope(thirdBatch, 'Quiz 50')))
+      .mockResolvedValueOnce(llmReply(envelope(fourthBatch, 'Quiz 50')));
+    const generator = makeCatalogueGenerator(llmFetch, allIndices);
+
+    const result = await generator.generate({ theme: 'Mix', count: 50 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(4);
+    expect(result.requestedCount).toBe(50);
+    expect(result.count).toBe(50);
+    expect(result.rounds).toHaveLength(50);
+    expect(result.sources).toEqual({ preview: 50, youtube: 0 });
+    expect(result.skipped.map((s) => s.reason)).toEqual(['duplicate']);
+    expect(new Set(result.rounds.map((r) => r.answerLabel)).size).toBe(50);
+
+    const prompts = llmFetch.mock.calls.map((call) =>
+      String(JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).messages[1].content),
+    );
+    expect(prompts[0]).toContain('Il reste 50 manches');
+    expect(prompts[0]).toContain('Propose 15 candidats');
+    expect(prompts[1]).toContain('Propose 15 candidats');
+    expect(prompts[1]).toContain('Artiste 15 — Titre 15');
+    expect(prompts[2]).toContain('Propose 15 candidats');
+    expect(prompts[2]).toContain('Artiste 30 — Titre 30');
+    expect(prompts[2]).toContain('Artiste 1 — Titre 1');
+    // Dernier lot : 6 manches manquantes + marge de 2 candidats.
+    expect(prompts[3]).toContain('Il reste 6 manches');
+    expect(prompts[3]).toContain('Propose 8 candidats');
+    expect(prompts[3]).toContain('Artiste 44 — Titre 44');
+    expect(prompts[3]).toContain('Artiste 1 — Titre 1');
+  });
+
+  it('conserve les manches déjà résolues si un lot ultérieur dépasse le timeout à 50 manches', async () => {
+    const allIndices = Array.from({ length: 60 }, (_, idx) => idx + 1);
+    const batch = (from: number) =>
+      Array.from({ length: 15 }, (_, idx) => batchCandidate(from + idx));
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(llmReply(envelope(batch(1), 'Quiz 50')))
+      .mockResolvedValueOnce(llmReply(envelope(batch(16), 'Quiz 50')))
+      .mockResolvedValueOnce(llmReply(envelope(batch(31), 'Quiz 50')))
+      .mockImplementationOnce(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              const err = new Error('aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          }),
+      );
+    const generator = makeCatalogueGenerator(llmFetch, allIndices, { timeoutMs: 20 });
+
+    const result = await generator.generate({ theme: 'Mix', count: 50 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(4);
+    expect(result.requestedCount).toBe(50);
+    expect(result.count).toBe(45);
+    expect(result.rounds).toHaveLength(45);
   });
 
   it('génère 20 manches en deux lots et s arrête dès que le compte est atteint', async () => {
@@ -674,6 +747,9 @@ describe('QuizGenerator — génération de 20 à 30 manches par lots', () => {
       [15, 2],
       [20, 3],
       [30, 3],
+      [40, 4],
+      [45, 4],
+      [50, 5],
     ] as const) {
       const llmFetch = vi.fn(async () => llmReply(envelope([unknown])));
       const generator = makeGenerator(llmFetch, { previews: {}, maxLlmCalls: undefined });
@@ -684,7 +760,7 @@ describe('QuizGenerator — génération de 20 à 30 manches par lots', () => {
     }
   });
 
-  it('respecte une borne explicite d appels LLM même pour 30 manches', async () => {
+  it('respecte une borne explicite d appels LLM même pour 50 manches', async () => {
     const unknown = candidate({
       title: 'Inconnu',
       artist: 'Nobody',
@@ -693,7 +769,7 @@ describe('QuizGenerator — génération de 20 à 30 manches par lots', () => {
     });
     const llmFetch = vi.fn(async () => llmReply(envelope([unknown])));
     const generator = makeGenerator(llmFetch, { previews: {}, maxLlmCalls: 2 });
-    await expect(generator.generate({ theme: 'Mix', count: 30 })).rejects.toBeInstanceOf(
+    await expect(generator.generate({ theme: 'Mix', count: 50 })).rejects.toBeInstanceOf(
       NoRoundsGeneratedError,
     );
     expect(llmFetch).toHaveBeenCalledTimes(2);
