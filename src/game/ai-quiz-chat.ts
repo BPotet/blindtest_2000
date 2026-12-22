@@ -19,7 +19,7 @@ import {
   type YouTubeSearcher,
 } from './ai-quiz';
 import { ImageResolver } from './images';
-import type { YouTubeValidator } from './youtube-availability';
+import { YouTubeAvailabilityValidator, type YouTubeValidator } from './youtube-availability';
 import { PreviewService, normalizePreviewText } from './previews';
 import { parseYouTubeId } from './youtube';
 import type { PreviewProvider } from '../types';
@@ -130,7 +130,7 @@ export interface AiQuizChatOptions {
   previewService: PreviewService;
   youtubeSearch?: YouTubeSearcher | null;
   /** Vérificateur de disponibilité/audio YouTube (injectable pour les tests). */
-  youtubeValidator: YouTubeValidator;
+  youtubeValidator?: YouTubeValidator;
   timeoutMs?: number;
   maxRetries?: number;
   retryDelayMs?: number;
@@ -866,7 +866,7 @@ export class AiQuizChat {
   constructor(opts: AiQuizChatOptions) {
     this.previewService = opts.previewService;
     this.youtubeSearch = opts.youtubeSearch ?? null;
-    this.youtubeValidator = opts.youtubeValidator;
+    this.youtubeValidator = opts.youtubeValidator ?? new YouTubeAvailabilityValidator();
     this.imageResolver = opts.imageResolver ?? new ImageResolver();
     this.client = new OpenAiCompatibleClient({
       apiKey: opts.apiKey,
