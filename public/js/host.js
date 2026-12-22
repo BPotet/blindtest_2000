@@ -35,6 +35,7 @@
     playerAudio: false, // son joué sur le téléphone des joueurs
     manualReveal: false, // révélation manuelle : la manche attend l'hôte en fin de minuteur
     youtubeImport: false, // import de playlist YouTube disponible (clé API côté serveur)
+    aiGeneration: false, // génération de quiz par IA disponible (OPENAI_API_KEY côté serveur)
     roomCombo: true, // combo de la salle en cours (récapitulatif lobby)
     roomPlayerAudio: false, // son sur les téléphones de la salle en cours
     totalRounds: null, // nombre de manches du quiz en cours (méta fin de partie)
@@ -583,17 +584,23 @@
   async function checkAuth() {
     try {
       const res = await fetch('/api/me');
-      if (res.ok) { const me = await res.json().catch(() => ({})); onAuthed(me.username, me.youtubeImport); return; }
+      if (res.ok) {
+        const me = await res.json().catch(() => ({}));
+        onAuthed(me.username, me.youtubeImport, me.aiGeneration);
+        return;
+      }
     } catch (_) { /* réseau : on montre le login */ }
     show('screen-login');
   }
 
-  function onAuthed(username, youtubeImport) {
+  function onAuthed(username, youtubeImport, aiGeneration) {
     state.authed = true;
     state.youtubeImport = !!youtubeImport;
+    state.aiGeneration = !!aiGeneration;
     $('#logout-btn').style.display = '';
     $('#open-present').style.display = '';
     $('#toggle-import').style.display = state.youtubeImport ? '' : 'none';
+    applyAiAvailability();
     const label = $('#host-user');
     if (username) { label.textContent = `👤 ${username}`; label.style.display = ''; }
     show('screen-home');
@@ -632,7 +639,7 @@
       const body = await res.json().catch(() => ({}));
       $('#login-password').value = '';
       $('#login-confirm').value = '';
-      onAuthed(body.username || username, body.youtubeImport);
+      onAuthed(body.username || username, body.youtubeImport, body.aiGeneration);
     } catch (_) {
       $('#login-error').textContent = 'Erreur réseau.';
     } finally {
@@ -659,6 +666,8 @@
     const block = document.createElement('div');
     block.className = 'builder-round';
     block.dataset.round = String(n);
+    if (d?.previewTitle) block.dataset.previewTitle = d.previewTitle;
+    if (d?.previewArtist) block.dataset.previewArtist = d.previewArtist;
     block.innerHTML =
       `<div class="builder-round__head">` +
       `<div class="builder-round__heading">` +
@@ -1199,6 +1208,7 @@
     addRoundBlock();
     $('#save-quiz').textContent = '💾 Enregistrer le quiz';
     $('#builder-heading').textContent = 'Nouveau quiz';
+    setDraftNote('');
     stopEditorPreview();
     refreshBuilderSummary();
   }
@@ -1212,6 +1222,7 @@
       setBuilderOpen(true);
       $('#builder-heading').textContent = `Modifier « ${quiz.title} »`;
       $('#quiz-title').value = quiz.title;
+      setDraftNote('');
       $('#builder-rounds').innerHTML = '';
       roundCount = 0;
       quiz.rounds.forEach((r) => addRoundBlock(BT_quizForm.fromApiRound(r)));
@@ -1219,6 +1230,160 @@
       refreshBuilderSummary();
       $('#builder').scrollIntoView({ behavior: 'smooth' });
     } catch (_) { toast('Erreur réseau.', 'error'); }
+  }
+
+  // --- Génération de quiz par IA -----------------------------------------
+  function setDraftNote(text) {
+    const note = $('#builder-draft-note');
+    if (!note) return;
+    note.textContent = text || '';
+    note.hidden = !text;
+  }
+
+  function applyAiAvailability() {
+    const available = !!state.aiGeneration;
+    const panel = $('#ai-panel');
+    if (panel) panel.classList.toggle('ai-panel--unavailable', !available);
+    const unavailable = $('#ai-unavailable');
+    if (unavailable) unavailable.hidden = available;
+    const fields = $('#ai-fields');
+    if (fields) fields.hidden = !available;
+    ['#ai-theme', '#ai-mode', '#ai-count', '#ai-duration', '#run-ai-generate'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.disabled = !available;
+    });
+    if (!available) {
+      const err = $('#ai-error');
+      if (err) err.textContent = '';
+      const status = $('#ai-status');
+      if (status) status.textContent = '';
+      const result = $('#ai-result');
+      if (result) { result.hidden = true; result.textContent = ''; }
+    }
+  }
+
+  function setAiOpen(open) {
+    const panel = $('#ai-panel');
+    if (panel) panel.style.display = open ? 'block' : 'none';
+    const btn = $('#toggle-ai');
+    if (btn) {
+      btn.textContent = open ? '✖️ Fermer la génération IA' : '🤖 Générer un quiz par IA';
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+  }
+
+  function syncAiModeFields() {
+    const song = $('#ai-mode').value === 'song';
+    const label = $('#ai-theme-label');
+    if (label) label.textContent = song ? 'Chanson de référence' : 'Thème du quiz';
+    const input = $('#ai-theme');
+    if (input) {
+      input.placeholder = song
+        ? 'Ex. Bohemian Rhapsody — Queen'
+        : 'Ex. Tubes pop des années 80';
+    }
+  }
+
+  function skipReasonLabel(reason) {
+    if (reason === 'invalid_llm_round') return 'proposition IA invalide';
+    if (reason === 'duplicate') return 'doublon';
+    if (reason === 'youtube_failed') return 'recherche YouTube en échec';
+    if (reason === 'no_audio_source') return 'aucun extrait vérifié';
+    return 'écarté';
+  }
+
+  function formatAiSummary(body) {
+    const preview = Number(body?.sources?.preview) || 0;
+    const youtube = Number(body?.sources?.youtube) || 0;
+    const count = Number(body?.count) || (Array.isArray(body?.rounds) ? body.rounds.length : 0);
+    const parts = [`${count} manche${count > 1 ? 's' : ''} générée${count > 1 ? 's' : ''}`];
+    const sources = [];
+    if (preview > 0) {
+      sources.push(`${preview} extrait${preview > 1 ? 's' : ''} officiel${preview > 1 ? 's' : ''}`);
+    }
+    if (youtube > 0) sources.push(`${youtube} via YouTube`);
+    if (sources.length) parts.push(sources.join(', '));
+    if (body?.requestedCount && count < body.requestedCount) {
+      parts.push(`${body.requestedCount} demandée${body.requestedCount > 1 ? 's' : ''}`);
+    }
+    const skipped = Array.isArray(body?.skipped) ? body.skipped : [];
+    if (skipped.length) {
+      const details = skipped.slice(0, 3).map((s) => {
+        const name = [s?.title, s?.artist].filter(Boolean).join(' — ') || 'morceau';
+        return `${name} (${skipReasonLabel(s?.reason)})`;
+      }).join(' · ');
+      parts.push(`${skipped.length} écarté${skipped.length > 1 ? 's' : ''} : ${details}${skipped.length > 3 ? '…' : ''}`);
+    }
+    return parts.join(' — ');
+  }
+
+  async function doGenerateAi() {
+    const errEl = $('#ai-error');
+    const statusEl = $('#ai-status');
+    const resultEl = $('#ai-result');
+    if (errEl) errEl.textContent = '';
+    if (resultEl) { resultEl.hidden = true; resultEl.textContent = ''; }
+    if (!state.aiGeneration) {
+      if (errEl) errEl.textContent = "La génération de quiz par IA n'est pas configurée sur ce serveur.";
+      return;
+    }
+    const theme = ($('#ai-theme')?.value || '').trim();
+    const mode = $('#ai-mode')?.value === 'song' ? 'song' : 'theme';
+    const count = Number($('#ai-count')?.value) || 10;
+    const rawDuration = Number($('#ai-duration')?.value);
+    const durationSeconds = Number.isFinite(rawDuration) ? Math.round(rawDuration) : NaN;
+    if (theme.length < 2) {
+      if (errEl) errEl.textContent = 'Saisis un thème ou une chanson de référence (2 caractères minimum).';
+      return;
+    }
+    if (theme.length > 300) {
+      if (errEl) errEl.textContent = 'Le thème doit faire au plus 300 caractères.';
+      return;
+    }
+    if (!Number.isInteger(durationSeconds) || durationSeconds < 5 || durationSeconds > 30) {
+      if (errEl) errEl.textContent = 'La durée des extraits doit être comprise entre 5 et 30 secondes.';
+      return;
+    }
+    const btn = $('#run-ai-generate');
+    const prevLabel = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Génération…'; }
+    if (statusEl) {
+      statusEl.textContent = "Génération en cours… l'IA propose les morceaux, puis chaque extrait est vérifié.";
+    }
+    try {
+      const res = await fetch('/api/quizzes/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ theme, mode, count, durationSeconds }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (errEl) errEl.textContent = body.message || 'La génération par IA a échoué.';
+        return;
+      }
+      const rounds = Array.isArray(body.rounds) ? body.rounds : [];
+      const summary = formatAiSummary(body);
+      fillBuilderFromDraft(body.title, rounds, {
+        heading: 'Nouveau quiz généré par IA — à relire',
+        note: `🤖 ${summary}`,
+      });
+      if (resultEl) {
+        resultEl.textContent = `✅ ${summary}`;
+        resultEl.hidden = false;
+      }
+      toast(
+        `✅ Quiz généré (${rounds.length} manche${rounds.length > 1 ? 's' : ''}) — relis et enregistre.`,
+        'success',
+      );
+    } catch (_) {
+      if (errEl) errEl.textContent = 'Erreur réseau pendant la génération.';
+    } finally {
+      if (statusEl) statusEl.textContent = '';
+      if (btn) {
+        btn.disabled = !state.aiGeneration;
+        btn.textContent = prevLabel;
+      }
+    }
   }
 
   // Import depuis une playlist YouTube.
@@ -1268,16 +1433,28 @@
     }
   }
 
-  // Charge un brouillon importé dans le constructeur (nouveau quiz, non enregistré).
-  function fillBuilderFromDraft(title, rounds) {
+  // Charge un brouillon (import YouTube ou génération IA) dans le constructeur
+  // — nouveau quiz, jamais enregistré automatiquement. Conserve les champs
+  // preview/YouTube pour que les extraits soient visibles et écoutables.
+  function fillBuilderFromDraft(title, rounds, opts) {
+    const options = opts || {};
     state.editingQuizId = null;
     setBuilderOpen(true);
-    $('#builder-heading').textContent = 'Nouveau quiz (importé) — à relire';
+    $('#builder-heading').textContent = options.heading || 'Nouveau quiz (importé) — à relire';
     $('#quiz-title').value = title || '';
+    setDraftNote(options.note || '');
     $('#builder-rounds').innerHTML = '';
     roundCount = 0;
     (rounds || []).forEach((r) => addRoundBlock({
-      youtube: r.youtube,
+      youtube: r.youtube ?? r.youtubeId ?? '',
+      imageUrl: r.imageUrl ?? r.image ?? '',
+      audioSource: r.audioSource ?? '',
+      previewProvider: r.previewProvider ?? '',
+      previewProviderId: r.previewProviderId ?? '',
+      previewUrl: r.previewUrl ?? '',
+      artworkUrl: r.artworkUrl ?? '',
+      previewTitle: r.previewTitle ?? '',
+      previewArtist: r.previewArtist ?? '',
       startSeconds: r.startSeconds,
       durationSeconds: r.durationSeconds,
       question: r.question,
@@ -2097,6 +2274,25 @@
     setImportOpen(opening);
     if (opening) { $('#import-error').textContent = ''; $('#import-url').focus(); }
   };
+  $('#toggle-ai').onclick = () => {
+    const p = $('#ai-panel');
+    const opening = p.style.display === 'none' || p.style.display === '';
+    setAiOpen(opening);
+    if (opening) {
+      $('#ai-error').textContent = '';
+      if (state.aiGeneration) $('#ai-theme').focus();
+    }
+  };
+  $('#run-ai-generate').onclick = doGenerateAi;
+  $('#ai-mode').addEventListener('change', syncAiModeFields);
+  $('#ai-theme').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); doGenerateAi(); }
+  });
+  ['#ai-theme', '#ai-duration', '#ai-mode', '#ai-count'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.addEventListener('input', () => { $('#ai-error').textContent = ''; });
+  });
+  syncAiModeFields();
   $('#run-import-blind').onclick = () => doImport(true);
   $('#run-import-review').onclick = () => doImport(false);
   $('#import-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') doImport(true); });

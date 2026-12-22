@@ -1,0 +1,337 @@
+import { test, expect, request as playwrightRequest, type BrowserContext, type Page } from '@playwright/test';
+
+// Parcours « génération de quiz par IA » : panneau dans l'accueil, appel mocké
+// de /api/quizzes/generate, brouillon éditable avec extraits officiels/YouTube
+// visibles et jouables, enregistrement via le flux existant, erreurs et état
+// indisponible. Aucun appel réseau externe (ni LLM, ni médias).
+
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+);
+
+function makeWav(seconds = 3, rate = 8000): Buffer {
+  const dataSize = seconds * rate * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataSize, 40);
+  return buf;
+}
+
+const WAV = makeWav();
+
+let hostCookies: Awaited<ReturnType<BrowserContext['cookies']>> = [];
+test.beforeAll(async () => {
+  const port = process.env.E2E_PORT || '3210';
+  const ctx = await playwrightRequest.newContext({ baseURL: `http://localhost:${port}` });
+  const res = await ctx.post('/api/login', { data: { username: 'admin', password: 'admin' } });
+  expect(res.ok()).toBeTruthy();
+  const state = await ctx.storageState();
+  hostCookies = state.cookies;
+  await ctx.dispose();
+});
+
+async function mockPreviewAssets(page: Page): Promise<void> {
+  await page.route('https://preview.test/**', async (route) => {
+    const url = route.request().url();
+    if (url.endsWith('.png')) {
+      await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
+      return;
+    }
+    if (url.endsWith('.wav')) {
+      const range = route.request().headers()['range'];
+      if (range) {
+        const m = /bytes=(\d*)-(\d*)/.exec(range);
+        const start = m && m[1] ? Number(m[1]) : 0;
+        const end = m && m[2] ? Math.min(Number(m[2]), WAV.length - 1) : WAV.length - 1;
+        const chunk = WAV.subarray(start, end + 1);
+        await route.fulfill({
+          status: 206,
+          contentType: 'audio/wav',
+          headers: {
+            'Accept-Ranges': 'bytes',
+            'Content-Range': `bytes ${start}-${end}/${WAV.length}`,
+            'Content-Length': String(chunk.length),
+          },
+          body: chunk,
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'audio/wav',
+        headers: { 'Accept-Ranges': 'bytes', 'Content-Length': String(WAV.length) },
+        body: WAV,
+      });
+      return;
+    }
+    await route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' });
+  });
+}
+
+async function routeMe(page: Page, aiGeneration: boolean): Promise<void> {
+  await page.route('**/api/me', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', youtubeImport: false, aiGeneration }),
+    }),
+  );
+}
+
+async function loginHost(page: Page, aiGeneration: boolean): Promise<void> {
+  await page.route(/youtube\.com|googlevideo\.com|ytimg\.com/, (r) => r.abort());
+  await routeMe(page, aiGeneration);
+  await page.context().addCookies(hostCookies);
+  await page.goto('/');
+  await expect(page.locator('#screen-home')).toHaveClass(/screen--active/);
+}
+
+const draftResponse = {
+  title: 'Quiz IA années 80',
+  theme: 'Take On Me — a-ha',
+  mode: 'song',
+  requestedCount: 3,
+  count: 2,
+  sources: { preview: 1, youtube: 1 },
+  skipped: [
+    {
+      title: 'Morceau X',
+      artist: 'Artiste Y',
+      reason: 'no_audio_source',
+      detail: 'Aucun extrait officiel ni vidéo YouTube fiable trouvé.',
+    },
+  ],
+  rounds: [
+    {
+      youtube: '',
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '111',
+      previewUrl: 'https://preview.test/tone.wav',
+      artworkUrl: 'https://preview.test/art.png',
+      previewTitle: 'Bohemian Rhapsody',
+      previewArtist: 'Queen',
+      startSeconds: 0,
+      durationSeconds: 15,
+      question: 'Quel est ce morceau ?',
+      options: ['Queen — Bohemian Rhapsody', 'ABBA', 'Toto', 'Europe'],
+      correctIndex: 0,
+      answerLabel: 'Queen — Bohemian Rhapsody',
+    },
+    {
+      youtube: 'djV11Xbc914',
+      audioSource: 'youtube',
+      startSeconds: 0,
+      durationSeconds: 15,
+      question: 'Quel est ce morceau ?',
+      options: ['a-ha — Take On Me', 'ABBA', 'Toto', 'Europe'],
+      correctIndex: 0,
+      answerLabel: 'a-ha — Take On Me',
+    },
+  ],
+};
+
+test('génère un brouillon IA éditable (preview + YouTube), l écoute et l enregistre', async ({ page }) => {
+  await mockPreviewAssets(page);
+
+  let capturedPayload: Record<string, unknown> | null = null;
+  let releaseGenerate: (() => void) | null = null;
+  const generateGate = new Promise<void>((resolve) => {
+    releaseGenerate = resolve;
+  });
+  await page.route('**/api/quizzes/generate', async (route) => {
+    capturedPayload = route.request().postDataJSON() as Record<string, unknown>;
+    await generateGate;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(draftResponse),
+    });
+  });
+
+  await loginHost(page, true);
+  await expect(page.locator('#toggle-ai')).toBeVisible();
+  await page.click('#toggle-ai');
+  await expect(page.locator('#ai-panel')).toBeVisible();
+  await expect(page.locator('#toggle-ai')).toHaveAttribute('aria-expanded', 'true');
+
+  // Validation cliente : thème vide => message, pas d'appel réseau ni de constructeur.
+  await page.click('#run-ai-generate');
+  await expect(page.locator('#ai-error')).toContainText('2 caractères minimum');
+  expect(capturedPayload).toBeNull();
+  await expect(page.locator('#builder')).toBeHidden();
+
+  // Mode « chanson de référence » : libellé et placeholder adaptés.
+  await page.selectOption('#ai-mode', 'song');
+  await expect(page.locator('#ai-theme-label')).toHaveText('Chanson de référence');
+  await expect(page.locator('#ai-theme')).toHaveAttribute('placeholder', /Bohemian Rhapsody/);
+  await page.fill('#ai-theme', 'Take On Me — a-ha');
+  await page.selectOption('#ai-count', '5');
+  await page.fill('#ai-duration', '15');
+
+  await page.click('#run-ai-generate');
+  // État de chargement visible tant que le serveur n'a pas répondu.
+  await expect(page.locator('#run-ai-generate')).toBeDisabled();
+  await expect(page.locator('#run-ai-generate')).toContainText('Génération…');
+  await expect(page.locator('#ai-status')).toContainText('Génération en cours');
+  await expect.poll(() => capturedPayload).not.toBeNull();
+  expect(capturedPayload).toEqual({
+    theme: 'Take On Me — a-ha',
+    mode: 'song',
+    count: 5,
+    durationSeconds: 15,
+  });
+
+  releaseGenerate!();
+
+  await expect(page.locator('#ai-result')).toBeVisible();
+  await expect(page.locator('#ai-result')).toContainText('2 manches générées');
+  await expect(page.locator('#ai-result')).toContainText('1 extrait officiel');
+  await expect(page.locator('#ai-result')).toContainText('1 via YouTube');
+  await expect(page.locator('#ai-result')).toContainText('Morceau X — Artiste Y (aucun extrait vérifié)');
+  await expect(page.locator('#run-ai-generate')).toBeEnabled();
+  await expect(page.locator('#run-ai-generate')).toHaveText('✨ Générer le quiz');
+  await expect(page.locator('#ai-status')).toHaveText('');
+
+  // Le brouillon pré-remplit le constructeur sans enregistrer automatiquement.
+  await expect(page.locator('#builder')).toBeVisible();
+  await expect(page.locator('#builder-heading')).toContainText('généré par IA');
+  await expect(page.locator('#quiz-title')).toHaveValue('Quiz IA années 80');
+  await expect(page.locator('#builder-draft-note')).toBeVisible();
+  await expect(page.locator('#builder-draft-note')).toContainText('1 extrait officiel');
+  await expect(page.locator('#builder-draft-note')).toContainText('1 via YouTube');
+  await expect(page.locator('#builder-draft-note')).toContainText('aucun extrait vérifié');
+
+  const rounds = page.locator('.builder-round');
+  await expect(rounds).toHaveCount(2);
+
+  const previewRound = rounds.nth(0);
+  await expect(previewRound.locator('.builder-round__meta')).toContainText('Extrait iTunes');
+  await expect(previewRound.locator('.r-audio-source')).toHaveValue('preview');
+  await expect(previewRound.locator('.r-preview-provider')).toHaveValue('itunes');
+  await expect(previewRound.locator('.r-preview-provider-id')).toHaveValue('111');
+  await expect(previewRound.locator('.r-preview-url')).toHaveValue('https://preview.test/tone.wav');
+  await expect(previewRound.locator('.r-artwork-url')).toHaveValue('https://preview.test/art.png');
+  await expect(previewRound.locator('.r-dur')).toHaveValue('15');
+  await expect(previewRound.locator('.r-answer')).toHaveValue('Queen — Bohemian Rhapsody');
+  await expect(previewRound.locator('.r-preview-selected')).toBeVisible();
+  await expect(previewRound.locator('.r-preview-selected')).toContainText('Bohemian Rhapsody');
+  await expect(previewRound.locator('.r-preview-selected')).toContainText('Queen · iTunes');
+  await expect(previewRound.locator('.r-preview-selected img')).toHaveAttribute('src', 'https://preview.test/art.png');
+
+  const youtubeRound = rounds.nth(1);
+  await expect(youtubeRound.locator('.builder-round__meta')).toContainText('YouTube');
+  await expect(youtubeRound.locator('.r-yt')).toHaveValue('djV11Xbc914');
+  await expect(youtubeRound.locator('.r-preview-provider')).toHaveValue('');
+  await expect(youtubeRound.locator('.r-answer')).toHaveValue('a-ha — Take On Me');
+  await expect(youtubeRound.locator('.r-dur')).toHaveValue('15');
+
+  // Extrait officiel jouable dans l'éditeur.
+  await previewRound.locator('.r-preview-play').click();
+  await expect(page.locator('#editor-preview-audio')).toHaveAttribute('src', 'https://preview.test/tone.wav');
+  await expect.poll(
+    () => page.evaluate(() => {
+      const a = document.querySelector('#editor-preview-audio') as HTMLAudioElement | null;
+      return a ? a.currentTime : 0;
+    }),
+  ).toBeGreaterThan(0.05);
+
+  // Enregistrement via le flux existant : preview et YouTube sont persistés.
+  const posted = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === '/api/quizzes' && r.request().method() === 'POST',
+  );
+  await page.click('#save-quiz');
+  const res = await posted;
+  expect(res.status()).toBe(201);
+  const { id } = (await res.json()) as { id: string };
+  await expect(page.locator('#toast')).toHaveClass(/toast--success/);
+
+  const saved = (await (await page.request.get(`/api/quizzes/${id}`)).json()) as {
+    title: string;
+    rounds: Array<Record<string, unknown>>;
+  };
+  expect(saved.title).toBe('Quiz IA années 80');
+  expect(saved.rounds[0]).toMatchObject({
+    audioSource: 'preview',
+    previewProvider: 'itunes',
+    previewProviderId: '111',
+    previewUrl: 'https://preview.test/tone.wav',
+    artworkUrl: 'https://preview.test/art.png',
+    durationSeconds: 15,
+    answerLabel: 'Queen — Bohemian Rhapsody',
+  });
+  expect(saved.rounds[1]).toMatchObject({
+    youtubeId: 'djV11Xbc914',
+    durationSeconds: 15,
+    answerLabel: 'a-ha — Take On Me',
+  });
+  expect(saved.rounds[1].previewProvider).toBeUndefined();
+});
+
+test('désactive la génération IA avec un message explicite quand la clé manque', async ({ page }) => {
+  await loginHost(page, false);
+  await expect(page.locator('#toggle-ai')).toBeVisible();
+  await page.click('#toggle-ai');
+  await expect(page.locator('#ai-panel')).toBeVisible();
+  await expect(page.locator('#ai-unavailable')).toBeVisible();
+  await expect(page.locator('#ai-unavailable')).toContainText('OPENAI_API_KEY');
+  await expect(page.locator('#ai-fields')).toBeHidden();
+  await expect(page.locator('#run-ai-generate')).toBeDisabled();
+  await expect(page.locator('#builder')).toBeHidden();
+});
+
+test('affiche les erreurs de génération sans modifier le constructeur et réinitialise le chargement', async ({ page }) => {
+  let mode: '422' | '502' | 'network' = '422';
+  await page.route('**/api/quizzes/generate', async (route) => {
+    if (mode === 'network') {
+      await route.abort('failed');
+      return;
+    }
+    const status = mode === '422' ? 422 : 502;
+    const body = mode === '422'
+      ? {
+          error: 'no_rounds_generated',
+          message: "Aucun morceau n'a pu être associé à un extrait audio vérifié.",
+          skipped: [],
+        }
+      : { error: 'ai_generation_failed', message: "Le service d'IA est indisponible pour le moment." };
+    await route.fulfill({
+      status,
+      contentType: 'application/json',
+      body: JSON.stringify(body),
+    });
+  });
+
+  await loginHost(page, true);
+  await page.click('#toggle-ai');
+  await page.fill('#ai-theme', 'Thème sans résultat');
+
+  const scenarios: Array<{ mode: typeof mode; message: string | RegExp }> = [
+    { mode: '422', message: "Aucun morceau n'a pu être associé" },
+    { mode: '502', message: "Le service d'IA est indisponible" },
+    { mode: 'network', message: 'Erreur réseau pendant la génération.' },
+  ];
+  for (const scenario of scenarios) {
+    mode = scenario.mode;
+    await page.fill('#ai-theme', `Thème ${scenario.mode}`);
+    await page.click('#run-ai-generate');
+    await expect(page.locator('#ai-error')).toContainText(scenario.message);
+    await expect(page.locator('#ai-error')).toBeVisible();
+    await expect(page.locator('#run-ai-generate')).toBeEnabled();
+    await expect(page.locator('#run-ai-generate')).toHaveText('✨ Générer le quiz');
+    await expect(page.locator('#ai-status')).toHaveText('');
+    await expect(page.locator('#builder')).toBeHidden();
+  }
+});
