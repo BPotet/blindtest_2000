@@ -191,8 +191,9 @@ function playabilityFailure(
   const s = String(status ?? '').toUpperCase();
   const r = String(reason ?? '').toLowerCase();
 
-  // Mur anti-bot / vérification d'âge générique sans preuve de disponibilité.
-  if (/not a bot|confirm you.?re not a bot|cookies/.test(r)) {
+  // Mur anti-bot (souvent localisé : « Connectez-vous pour confirmer que vous
+  // n'êtes pas un robot » sur les IP de datacenter) sans preuve de disponibilité.
+  if (/not a bot|not a robot|confirm (?:you.?re|that you.?re) not|confirmer que vous n.êtes pas un robot|pas un robot|vérifier que vous n.êtes pas un robot|verify you.?re not a robot|cookies/.test(r)) {
     return {
       ok: false,
       verified: false,

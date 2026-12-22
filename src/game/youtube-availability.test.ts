@@ -177,6 +177,17 @@ describe('YouTubeAvailabilityValidator', () => {
     expect(res).toMatchObject({ ok: false, verified: true, code: 'live' });
   });
 
+  it('marque non vérifiable un mur anti-bot localisé en français', async () => {
+    const html = playerPage({
+      status: 'LOGIN_REQUIRED',
+      reason: "Connectez-vous pour confirmer que vous n'êtes pas un robot",
+    });
+    const validator = makeValidator(vi.fn(async () => htmlResponse(html)));
+    const res = await validator.validate(ID);
+    expect(res).toMatchObject({ ok: false, verified: false, code: 'unverifiable' });
+    expect(res.message).toMatch(/anti-bot/i);
+  });
+
   it('marque non vérifiable un mur anti-bot (sans rejeter à tort comme privé)', async () => {
     const html = playerPage({
       status: 'LOGIN_REQUIRED',
