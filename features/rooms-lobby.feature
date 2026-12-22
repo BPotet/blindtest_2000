@@ -58,3 +58,53 @@ Feature: Salles de jeu et lobby des joueurs
     Then le serveur sert le HTML avec Cache-Control no-cache
     And le jeton __ASSET_VERSION__ est remplacé par une version dans les liens CSS et JS
     And /present ne contient ni lecteur vidéo YouTube ni iframe_api
+
+  Scenario: Options par défaut et payload de création invalide
+    Given un hôte authentifié
+    When il envoie host:createRoom avec seulement un quizId accessible
+    Then la salle est créée en mode solo, combo activé, playerAudio désactivé et révélation manuelle désactivée par défaut
+    And host:roomCreated expose le code, le hostToken, le titre, le total de manches, le mode, combo, playerAudio, les joueurs et les équipes
+    And un payload sans quizId, avec un quizId trop long ou un mode inconnu reçoit host:error "Requête invalide." sans fatal
+
+  Scenario: Exclusion d'un joueur par l'hôte
+    Given une salle avec Alice et Bob, Alice ayant répondu ou voté en mode équipes
+    When l'hôte envoie host:kickPlayer avec l'identifiant d'Alice
+    Then Alice reçoit player:kicked, est retirée de la salle, de ses réponses et de ses votes d'équipe
+    And room:players est diffusé avec Bob uniquement
+    And un payload d'exclusion invalide est ignoré et exclure un identifiant inconnu ne change rien
+    And un non-hôte qui tente host:kickPlayer reçoit "Action réservée à l'hôte."
+
+  Scenario: Normalisation des codes, pseudos et équipes à l'arrivée
+    Given une salle au lobby au code ABCDE
+    When un joueur rejoint avec le code "abcde", un pseudo entouré d'espaces et en mode équipes un nom d'équipe entouré d'espaces
+    Then le code est reconnu sans tenir compte de la casse
+    And le pseudo et le nom d'équipe sont nettoyés puis tronqués à 24 caractères
+    And les doublons de pseudo ou d'équipe sont détectés sans tenir compte de la casse
+
+  Scenario Outline: Messages d'erreur précis à l'arrivée d'un joueur
+    Given une salle au lobby avec le pseudo "Alice" déjà présent
+    When un joueur envoie player:join avec <cas>
+    Then il reçoit player:error avec le message <message> et fatal <fatal>
+
+    Examples:
+      | cas | message | fatal |
+      | un payload sans pseudo ou un code de moins de 3 caractères | "Code ou pseudo invalide." | non |
+      | un code de salle inexistant | "Cette salle n'existe pas." | oui |
+      | le pseudo "alice" déjà pris | "Ce pseudo est déjà pris dans cette salle." | non |
+      | un pseudo composé d'espaces | "Choisis un pseudo." | non |
+      | une salle en équipes sans nom d'équipe | "Choisis ou crée une équipe." | non |
+      | une salle dont la partie a commencé | "La partie a déjà commencé." | non |
+
+  Scenario: Health check et URL de connexion du QR code
+    Given une salle existante au code ABCDE
+    When un client appelle GET /api/health
+    Then la réponse contient status "ok", le nombre de salles et l'uptime du processus
+    And l'URL du QR code utilise PUBLIC_BASE_URL en priorité, sinon RENDER_EXTERNAL_URL, sinon les en-têtes x-forwarded-proto et x-forwarded-host, sinon le Host de la requête
+    And les barres obliques finales de la base d'URL sont retirées avant d'ajouter /join?code=ABCDE
+
+  Scenario: Bouton de démarrage et liste des joueurs du lobby hôte
+    Given le lobby de l'hôte sans joueur
+    When un joueur rejoint la salle
+    Then le bouton "Démarrer la partie" passe de désactivé à activé
+    And le compteur de joueurs et les pastilles des joueurs se mettent à jour, avec l'état hors ligne pour un joueur déconnecté
+    And l'écran public au lobby reçoit les mises à jour des joueurs et des équipes

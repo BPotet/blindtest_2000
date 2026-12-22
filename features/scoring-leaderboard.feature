@@ -65,3 +65,49 @@ Feature: Scoring, combo, classement et récompenses
     Then des titres sont décernés parmi L'Éclair, Le Tranquille, Meilleure série (minimum 2), Sniper et Remontada
     And un titre n'est omis que si aucun gagnant ne remplit sa condition
     And la Remontada récompense la meilleure progression entre le rang de la première manche notée et le rang final
+
+  Scenario Outline: Bornes, arrondis et cas limites du calcul des points
+    Given une fenêtre de réponse de <fenetre> ms
+    When un joueur répond <correct> en <ecoule> ms
+    Then le score de la réponse est <points> points
+
+    Examples:
+      | correct | ecoule | fenetre | points |
+      | juste | -500   | 20000   | 2000   |
+      | juste | 5000   | 0       | 2000   |
+      | juste | 12345  | 20000   | 1383   |
+
+  Scenario: Répartition en direct réservée à l'hôte
+    Given une manche ouverte avec des réponses ou des votes d'équipe
+    When des joueurs répondent ou verrouillent une équipe
+    Then seul le socket hôte reçoit host:answerUpdate avec answered, playerCount et distribution
+    And en solo answered compte les joueurs ayant répondu et distribution compte chaque réponse
+    And en équipes answered et distribution ne comptent que les équipes verrouillées, tandis que playerCount vaut le nombre d'équipes
+    And les joueurs ne reçoivent jamais cette répartition en direct
+
+  Scenario: Invariants de la répartition et de l'effectif à la révélation
+    Given une manche à N propositions avec des réponses et des non-répondants
+    When la manche est révélée
+    Then la longueur de distribution vaut le nombre de propositions et la somme de distribution vaut answeredCount
+    And answeredCount est inférieur ou égal à totalPlayers et totalPlayers vaut le nombre d'unités répondantes de la salle
+    And correctCount correspond au nombre d'unités ayant choisi correctIndex
+
+  Scenario: Égalités à score nul et ordre déterministe du classement
+    Given trois joueurs sans point nommés "Zoé", "Éric" et "Anne"
+    When le classement est calculé
+    Then les trois partagent le rang 1 et restent ordonnés de façon déterministe selon la locale française des pseudos
+
+  Scenario: Bonus de série partagé et réinitialisé en mode équipes
+    Given deux équipes avec le combo activé
+    When une équipe enchaîne deux bonnes réponses puis échoue à la troisième, tandis que l'autre enchaîne six bonnes réponses
+    Then l'équipe victorieuse reçoit le bonus de série partagé sur son score d'équipe, plafonné à +500
+    And l'échec réinitialise la série de son équipe
+    And avec le combo désactivé la série d'équipe est mise à jour sans aucun bonus appliqué
+
+  Scenario: Seuils précis du palmarès
+    Given une partie avec des statistiques cumulées
+    When le palmarès est calculé
+    Then la Meilleure série n'est décernée qu'à partir d'une série maximale de 2
+    And la Remontada n'est décernée que si firstRank moins lastRank est strictement positif, avec un détail "+N place(s)"
+    And les titres L'Éclair, Le Tranquille et Sniper exigent au moins une occurrence
+    And sans statistique ou sans seuil atteint le palmarès est vide

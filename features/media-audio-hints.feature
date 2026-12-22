@@ -54,3 +54,38 @@ Feature: Médias, son sur les téléphones et indices visuels
     Given un navigateur qui ne supporte pas BroadcastChannel
     When l'écran public /present est ouvert
     Then il affiche un message d'incompatibilité au lieu de rester bloqué
+
+  Scenario: Cycle de vie et repli du son sur téléphone
+    Given une manche avec audioYoutubeId reçue par un joueur
+    When la manche s'ouvre
+    Then le bloc audio est affiché, le libellé revient à "🎧 Son du blindtest" et la lecture est tentée automatiquement
+    And si rien ne joue après 1,5 seconde, le bouton "🔊 Appuie pour lancer le son" apparaît
+    And quand le lecteur passe à l'état PLAYING le libellé affiche "🎧 Son en cours…" et le bouton de secours disparaît
+    And un clic sur le bouton de secours relance la lecture de l'extrait à la seconde prévue
+    And au chargement suivant, au skip, à l'annulation, à l'exclusion, au résultat ou à la fin, la lecture est arrêtée et le bouton de secours masqué
+
+  Scenario: Aucun bloc audio pour une manche sans vidéo
+    Given une salle avec playerAudio: true contenant une manche sans identifiant YouTube
+    When la manche publique est envoyée aux joueurs
+    Then la manche publique ne contient ni audioYoutubeId ni audioStartSeconds
+    And le bloc audio du joueur est masqué même si l'option de son sur téléphone est active
+
+  Scenario: Resynchronisation de l'écran public et messages invalides
+    Given un écran public qui vient de s'ouvrir et poste ready sur BroadcastChannel
+    When l'hôte reçoit ce message
+    Then l'hôte renvoie la scène courante avec ses données
+    And si la scène est une manche, il renvoie aussi le minuteur courant, le compteur de réponses et l'état de pause actifs
+    And un message public sans type, avec un type non chaîne ou un type inconnu est ignoré sans erreur
+
+  Scenario: Affichage d'une manche passée sur les écrans joueur et public
+    Given une manche passée diffusée par l'hôte
+    When le joueur et l'écran public reçoivent round:skipped ou le message de résultat skipped
+    Then le joueur voit "⏭️ Manche passée" avec les points, la série, la réponse et la répartition vidés, mais le classement à jour
+    And l'écran public affiche "⏭️ Manche passée" sans miniature, sans badges et sans carte de répartition
+    And l'écran public conserve le classement mis à jour
+
+  Scenario: Révélation manuelle et pause sur l'écran public
+    Given une manche en révélation manuelle sur l'écran public
+    When le minuteur expire puis l'hôte met en pause ou reprend
+    Then le message timeUp affiche "⏱️ Temps écoulé — en attente de la révélation…" avec le minuteur à ⏱️ et la barre à 0 %
+    And le message paused bascule le libellé entre "⏸️ En pause…" et "🎵 À l'écoute…"

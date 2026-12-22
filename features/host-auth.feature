@@ -62,3 +62,36 @@ Feature: Comptes hôte et authentification
     When le serveur démarre
     Then un compte portant ADMIN_USERNAME existe avec le mot de passe ADMIN_PASSWORD haché
     And sans ADMIN_PASSWORD le compte par défaut "admin"/"admin" est créé avec un avertissement dans les logs
+
+  Scenario: Routes protégées refusées sans session ou avec session invalide
+    Given un client sans cookie bt_session valide
+    When il appelle GET /api/me, GET /api/quizzes, POST /api/quizzes, GET, PUT ou DELETE /api/quizzes/:id, POST /api/quizzes/:id/duplicate ou POST /api/import/youtube
+    Then chaque route répond HTTP 401 avec l'erreur "unauthenticated"
+    And un cookie absent, mal formé, avec une signature modifiée ou pointant vers un compte supprimé est traité comme non authentifié
+
+  Scenario: Attributs du cookie de session et nettoyage à la déconnexion
+    When un hôte s'inscrit ou se connecte
+    Then le cookie bt_session porte HttpOnly, SameSite=Lax, Path=/ et Max-Age=604800
+    And il porte l'attribut Secure lorsque NODE_ENV vaut production
+    And POST /api/logout répond { ok: true } et renvoie bt_session vide avec Max-Age=0
+
+  Scenario: Limitation des inscriptions par IP
+    Given la même adresse IP
+    When elle envoie plus de 10 requêtes POST /api/register en moins de 60 secondes
+    Then les 10 premières requêtes sont traitées
+    And les suivantes reçoivent HTTP 429 "too_many_requests" avec un message de réessai dans une minute
+
+  Scenario: Identifiants inconnus ou incomplets à la connexion
+    Given aucun compte ne s'appelle "fantome"
+    When un client envoie POST /api/login avec "fantome" ou un corps sans mot de passe
+    Then le serveur répond HTTP 401 avec l'erreur "invalid_credentials" sans révéler si le compte existe
+
+  Scenario: Normalisation et bornes des identifiants
+    When un visiteur s'inscrit avec un identifiant entouré d'espaces, entre 3 et 40 caractères autorisés et un mot de passe de 6 à 200 caractères
+    Then l'identifiant est stocké sans ses espaces de bordure et la connexion fonctionne avec cet identifiant
+    And un identifiant de plus de 40 caractères, un mot de passe de plus de 200 caractères ou un identifiant contenant un espace ou un caractère spécial sont refusés avec "invalid_input"
+
+  Scenario: Empreinte scrypt et rejet d'une empreinte corrompue
+    When un mot de passe est haché
+    Then l'empreinte suit le format scrypt$sel_hex$hash_hex avec un sel aléatoire distinct à chaque hachage
+    And une empreinte stockée mal formée ou non scrypt fait échouer la vérification sans exception

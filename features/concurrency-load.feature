@@ -47,3 +47,29 @@ Feature: Concurrence et charge
     Given une manche clôturée via host:endRound
     When un joueur envoie une réponse après la clôture
     Then il reçoit player:answerRejected avec un motif et sa réponse n'apparaît pas dans le résultat
+
+  Scenario: Inscriptions simultanées avec le même identifiant
+    Given deux visiteurs envoient POST /api/register au même instant avec le même identifiant
+    When les deux requêtes sont traitées
+    Then une seule réponse est HTTP 201 et l'autre est HTTP 409 "username_taken"
+    And un seul compte existe pour cet identifiant, avec le hash du gagnant
+
+  Scenario: Verrouillage d'équipe concurrent aux votes et à la révélation
+    Given une équipe dont plusieurs membres votent simultanément puis un membre verrouille
+    When des votes ou un second verrouillage arrivent après le verrouillage
+    Then la réponse verrouillée est figée sur la majorité au moment du verrouillage
+    And tout vote ultérieur reçoit "Ton équipe a déjà validé sa réponse." et tout verrouillage ultérieur reçoit "Déjà verrouillé."
+    And le score et la distribution de la manche sont calculés à partir de cette réponse verrouillée à la révélation
+    And un verrouillage émis avant tout vote est refusé avec "Votez avant de verrouiller."
+
+  Scenario: Création concurrente de plusieurs salles
+    Given plusieurs hôtes authentifiés créent des salles en parallèle pour des quiz accessibles
+    When le gestionnaire de salles attribue les codes
+    Then chaque salle reçoit un code distinct et aucune salle n'écrase une autre
+    And chaque hôte ne reçoit que les événements de sa salle et les joueurs restent isolés par code
+
+  Scenario: Arrivées simultanées avec le même pseudo
+    Given une salle au lobby
+    When deux joueurs distincts envoient player:join au même instant avec des pseudos équivalents sans tenir compte de la casse
+    Then un joueur est accepté et l'autre reçoit "Ce pseudo est déjà pris dans cette salle."
+    And la salle ne contient qu'un seul joueur avec ce pseudo

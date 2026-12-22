@@ -59,3 +59,50 @@ Feature: Mode équipes
     Then le serveur ignore l'événement et le moteur refuse le verrouillage avec le motif "Pas en mode équipes."
     And en mode équipes, verrouiller sans manche en cours ou sans vote est refusé avec un motif
     And un joueur sans équipe ne peut pas voter
+
+  Scenario: Nom d'équipe nettoyé, tronqué et comparé sans casse
+    Given une salle en mode équipes au lobby
+    When des joueurs rejoignent avec un nom d'équipe entouré d'espaces, de plus de 24 caractères, ou avec des variantes de casse
+    Then le nom est nettoyé et tronqué à 24 caractères
+    And les variantes de casse rejoignent la même équipe
+    And un nom vide ou composé d'espaces est refusé avec "Choisis ou crée une équipe."
+    And un nom de plus de 40 caractères est refusé par la validation du payload avec "Code ou pseudo invalide."
+
+  Scenario: Observateur du choix d'équipe isolé des événements de jeu
+    Given un joueur qui n'a pas encore rejoint et envoie player:watchRoom pour une salle en équipes
+    When un joueur rejoint la salle puis la manche démarre
+    Then l'observateur reçoit room:teams à son arrivée et à chaque création ou mise à jour d'équipe
+    And il ne reçoit aucun événement player:roundLoading, player:roundStarted ou room:players
+    And après son propre player:join il quitte la room d'observation et ne reçoit plus room:teams réservés aux observateurs
+    And un payload player:watchRoom invalide ou visant une salle inconnue est ignoré
+
+  Scenario: Déconnexion et reconnexion d'un membre d'équipe
+    Given une équipe avec Alice et Bob, Alice ayant voté puis perdu sa connexion
+    When Alice se reconnecte avec player:reconnect
+    Then son vote est conservé, son identité et son équipe sont inchangées et connected repasse à vrai
+    And l'état d'équipe décompte les votants et les membres connectés séparément
+    And la reconnexion ne crée pas de doublon de joueur
+
+  Scenario: Révélation d'une équipe sans aucun vote
+    Given une équipe Rouge sans aucun vote à la fin de la manche
+    When la manche est révélée
+    Then Rouge n'est pas comptée dans answeredCount ni dans la distribution
+    And Rouge obtient 0 point, correct faux, sa série est remise à zéro et aucun bonus n'est versé
+    And ses membres reçoivent quand même leur résultat de manche
+
+  Scenario: Départage d'un vote d'équipe par le vote le plus précoce
+    Given deux coéquipiers dont l'un vote l'option 1 avant l'autre qui vote l'option 0, sans verrouillage
+    When la manche est révélée
+    Then l'option 1 l'emporte à égalité grâce à son vote plus précoce
+    And le même départage s'applique au moment de verrouiller la réponse d'équipe
+
+  Scenario: Unicité des pseudos entre équipes
+    Given une salle en mode équipes au lobby avec "Alice" dans l'équipe Rouge
+    When un joueur tente de rejoindre l'équipe Bleue avec le pseudo "alice"
+    Then il est refusé avec "Ce pseudo est déjà pris dans cette salle."
+
+  Scenario: Limite connue du verrouillage d'équipe
+    Given une équipe ayant déjà voté puis une manche mise en pause ou des réponses closes en révélation manuelle
+    When un membre envoie player:teamLock
+    Then le verrouillage peut encore réussir car lockTeam ne vérifie ni la pause, ni answersClosed, ni clipStarted
+    And aucun vote supplémentaire n'est accepté pendant la pause ou après clôture

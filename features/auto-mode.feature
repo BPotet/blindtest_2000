@@ -49,3 +49,46 @@ Feature: Mode automatique et écran hôte
     Then l'écran public montre la réponse, la miniature, les badges, la répartition et le classement
     And à la fin de la partie il affiche le podium, le classement restant et le palmarès
     And il n'affiche jamais de lecteur vidéo
+
+  Scenario Outline: Bornage exact du délai automatique
+    Given le délai automatique saisi vaut <saisie>
+    When le client le borne
+    Then la valeur retenue est <valeur> secondes
+
+    Examples:
+      | saisie | valeur |
+      | 0 | 6 |
+      | "" | 6 |
+      | "abc" | 6 |
+      | 1 | 2 |
+      | 5.6 | 6 |
+      | 30 | 30 |
+      | 99 | 30 |
+
+  Scenario: Persistance et restauration de la salle hôte dans localStorage
+    Given un hôte authentifié qui vient de créer une salle
+    When host:roomCreated est reçu
+    Then bt_host contient le code, le hostToken, autoplay et le délai automatique borné
+    And au rechargement, après authentification et connexion du socket, le client envoie host:reconnect avec le code et le hostToken et restaure autoplay et le délai borné
+    And un contenu JSON corrompu dans bt_host est supprimé silencieusement
+    And bt_host est supprimé à la fin de partie, à la déconnexion, sur host:error fatal et à la déconnexion de l'hôte
+
+  Scenario: Manche passée en mode automatique
+    Given une partie automatique sur une manche en cours
+    When l'hôte envoie host:skipRound
+    Then l'hôte et les joueurs affichent "Manche passée" sans points ni série
+    And la distribution, les badges et le compteur de bonnes réponses sont masqués ou vidés
+    And en mode automatique le décompte vers la manche suivante ou la fin de partie démarre immédiatement
+
+  Scenario: Contraintes et diffusion du décompte automatique
+    Given un hôte propriétaire d'une salle
+    When il envoie host:autoNext avec seconds à 60 et isLast à vrai
+    Then les joueurs reçoivent round:autoNext avec seconds 60 et isLast vrai
+    And un seconds non entier, inférieur à 1 ou supérieur à 60 est ignoré
+    And un isLast absent est transmis comme faux
+
+  Scenario: Dévoilement anticipé conditionné à l'état de la manche
+    Given une manche automatique avec playerCount unités
+    When les réponses atteignent playerCount alors que la manche est en pause, ou que playerCount vaut 0
+    Then aucun dévoilement anticipé n'est programmé
+    And si le dévoilement est déjà programmé, l'arrivée d'un round:result, d'un skip ou d'une annulation l'annule

@@ -63,3 +63,72 @@ Feature: Expérience utilisateur et aide à l'onboarding
     When elles se chargent
     Then elles proposent le même bouton de thème et le bouton de son si présent
     And /present signale à la fenêtre hôte qu'il est prêt via BroadcastChannel pour recevoir l'état courant
+
+  Scenario: Validation client de la connexion et de l'inscription
+    Given l'écran de connexion ou d'inscription de l'hôte
+    When l'hôte soumet un formulaire incomplet, un mot de passe d'inscription trop court, une confirmation différente ou de mauvais identifiants
+    Then les messages affichés sont respectivement "Identifiant et mot de passe requis.", "Mot de passe : 6 caractères minimum.", "Les mots de passe ne correspondent pas." et "Identifiant ou mot de passe incorrect."
+    And une erreur d'inscription affiche le message du serveur ou "Inscription impossible." et une panne réseau affiche "Erreur réseau."
+    And une connexion réussie vide les champs mot de passe, affiche le nom d'utilisateur et n'affiche la déconnexion, l'écran public et l'import que selon l'état authentifié et youtubeImport
+
+  Scenario: Interface d'import YouTube côté hôte
+    Given le panneau d'import ouvert par l'hôte
+    When l'hôte lance un import sans URL, puis avec une URL et les options par défaut ou personnalisées
+    Then une URL vide affiche "Colle le lien de la playlist YouTube." dans le panneau
+    And les paramètres par défaut envoyés sont maxRounds 15, startSeconds 0, durationSeconds 30 et le titre nettoyé
+    And pendant la requête les boutons sont désactivés et le bouton actif affiche "⏳ Génération…" puis son libellé d'origine
+    And un échec serveur affiche son message ou "Échec de l'import." et une erreur réseau affiche "Erreur réseau."
+    And le mode surprise masque le panneau, vide l'URL, recharge la liste et affiche un toast de création sans révéler les morceaux
+    And le mode relecture charge un brouillon intitulé "Nouveau quiz (importé) — à relire" avec le bouton "💾 Enregistrer le quiz" et un toast invitant à relire, et Entrée dans le champ URL lance le mode surprise
+
+  Scenario: Constructeur de quiz — ajout, réordonnancement, suppression et édition
+    Given le constructeur de quiz de l'hôte
+    When l'hôte ajoute, monte, descend ou supprime des manches puis ouvre une playlist à modifier
+    Then chaque nouvelle manche a par défaut la question "Quel est ce morceau ?", un départ à 0, une durée de 20 secondes et quatre propositions vides
+    And les titres sont renumérotés "Manche N" et les flèches montante et descendante sont désactivées respectivement en première et dernière position
+    And supprimer la seule manche restante affiche "Il faut au moins une manche."
+    And l'édition remplit les champs de la playlist, affiche "Modifier « titre »" et remplace le bouton par "💾 Mettre à jour"
+    And l'URL d'image n'est pas réinjectée dans le formulaire d'édition (limite connue du client)
+
+  Scenario: Enregistrement du constructeur et messages d'erreur précis
+    Given le constructeur de quiz avec des saisies invalides
+    When l'hôte tente d'enregistrer
+    Then les toasts produits sont "Donne un titre au quiz.", "Ajoute au moins une manche.", "Manche N : lien YouTube invalide (laisse vide pour une question sans musique).", "Manche N : URL d'image invalide (doit commencer par http:// ou https://).", "Manche N : ajoute au moins 2 propositions." ou "Manche N : écris la question posée." selon le premier défaut rencontré
+    And une réponse HTTP d'erreur affiche "Quiz invalide : vérifie les liens, propositions et réponses." et une erreur réseau "Erreur réseau."
+    And un enregistrement réussi affiche "Quiz enregistré !" ou "Playlist mise à jour !", masque et réinitialise le constructeur, puis recharge la liste
+
+  Scenario: Retours d'erreur des actions sur les playlists
+    Given la liste des playlists de l'hôte
+    When une suppression échoue, une duplication échoue, le chargement de la liste échoue ou le chargement d'une playlist à éditer échoue
+    Then les toasts ou messages correspondants sont "Suppression impossible.", "Duplication impossible.", "Impossible de charger les quiz." et "Impossible de charger la playlist."
+    And une suppression confirmée réussit avec "Playlist supprimée." et une duplication réussie avec "Copie créée — tu peux l'éditer."
+    And annuler la confirmation de suppression ne supprime rien
+
+  Scenario: Écrans du joueur pendant le chargement, la pause, le skip et la fin
+    Given un joueur dans une salle
+    When la manche se charge, se met en pause, reprend, est passée ou se termine
+    Then au chargement il voit "🎵 Prépare-toi…" sans propositions ni minuteur actif, et le décompte affiche "🎧 Écoute !" sauf si la manche s'est déjà ouverte
+    And en pause les options sont désactivées avec "⏸️ En pause…", puis la reprise relance un minuteur d'au moins 1 seconde et réactive les options si le joueur n'a pas déjà répondu ou verrouillé
+    And une manche passée affiche "⏭️ Manche passée" sans points ni détail ; à la fin il voit son rang, son score, le podium, le classement restant et le palmarès avec confettis et fanfare
+    And au temps écoulé les options sont désactivées avec "⏱️ Temps écoulé !"
+
+  Scenario: Libellés d'accessibilité, thème, son et toasts
+    Given les boutons de thème, de son et les toasts des interfaces
+    When le thème est sombre, clair ou le son coupé
+    Then l'aria-label du thème vaut "Passer en thème clair" en sombre et "Passer en thème sombre" en clair
+    And le bouton de son affiche 🔊 ou 🔇 et bt_muted vaut "0" ou "1" selon l'état
+    And un toast reste visible 3,2 secondes puis se masque
+    And les pages hôte, joueur et publique appliquent le thème stocké avant le rendu du corps
+
+  Scenario: Échappement HTML des données joueurs et contenus
+    Given des pseudos, équipes, titres de quiz, propositions et récompenses contenant des caractères HTML dangereux
+    When ils sont rendus dans les listes, classements, podiums, options, pastilles ou palmarès
+    Then les caractères & < > " ' sont échappés avant insertion et aucun HTML arbitraire n'est interprété
+    And les questions et libellés simples passent par textContent lorsqu'ils sont affichés comme texte
+
+  Scenario: Modale de configuration de salle et récapitulatif
+    Given l'hôte ouvre la configuration d'un quiz
+    When il active ou désactive le mode équipes, le combo, le son sur téléphone, la révélation manuelle et le mode automatique
+    Then le récapitulatif reflète les choix et n'affiche la révélation manuelle que hors mode automatique
+    And le champ de délai automatique n'est visible qu'en mode automatique et est borné à la modification
+    And confirmer envoie manualReveal faux lorsque le mode automatique est actif, et cliquer sur le fond ou Annuler ferme la modale sans créer de salle
