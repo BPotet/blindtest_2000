@@ -21,9 +21,17 @@ import {
   watchRoomSchema,
   credentialsSchema,
   importYoutubeSchema,
+  previewSearchSchema,
   createQuizSchema,
   type CreateQuizInput,
 } from './validation';
+import {
+  PreviewService,
+  PreviewUnavailableError,
+  hydrateQuizPreviews,
+  refreshRoundPreview,
+  isPreviewRound,
+} from './game/previews';
 import {
   parseYouTubePlaylistId,
   buildRoundsFromVideos,
@@ -97,6 +105,7 @@ export function buildServer(
     authConfig?: AuthConfig;
     youtubeApiKey?: string;
     youtubeFetcher?: (playlistId: string) => Promise<PlaylistVideo[]>;
+    previewService?: PreviewService;
   } = {},
 ): BuiltServer {
   const app = express();
@@ -115,6 +124,7 @@ export function buildServer(
     // aléatoire là-dedans et les mauvaises réponses viennent de toute la playlist.
     (youtubeApiKey ? (id: string) => fetchPlaylistVideos(id, youtubeApiKey, undefined, 200) : null);
   const youtubeImportEnabled = Boolean(youtubeFetcher);
+  const previewService = opts.previewService ?? new PreviewService();
 
   const sessionUserId = (req: Request): string | null => {
     const cookies = parseCookies(req.headers.cookie);
@@ -134,6 +144,7 @@ export function buildServer(
   // Anti-abus : brute-force de connexion et spam d'inscriptions (par IP).
   const loginLimiter = createRateLimiter(10, 60_000);
   const registerLimiter = createRateLimiter(10, 60_000);
+  const previewSearchLimiter = createRateLimiter(30, 60_000);
   const tooMany = (res: import('express').Response): void => {
     res.status(429).json({ error: 'too_many_requests', message: 'Trop de tentatives, réessaie dans une minute.' });
   };
@@ -266,6 +277,27 @@ export function buildServer(
     }
   });
 
+  // Recherche d'extraits officiels de 30 s pour le constructeur de quiz.
+  // iTunes en primaire, Deezer en repli (voir src/game/previews.ts).
+  app.get('/api/previews/search', requireAuth, async (req, res) => {
+    if (!previewSearchLimiter(req)) { tooMany(res); return; }
+    const parsed = previewSearchSchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'invalid_input', message: 'Recherche invalide (2 caractères minimum).' });
+      return;
+    }
+    try {
+      const results = await previewService.search(parsed.data.q);
+      res.json({ results });
+    } catch (err) {
+      if (err instanceof PreviewUnavailableError) {
+        res.status(502).json({ error: 'preview_unavailable', message: err.message });
+        return;
+      }
+      res.status(502).json({ error: 'preview_unavailable', message: 'Recherche audio indisponible.' });
+    }
+  });
+
   app.get('/api/quizzes', requireAuth, async (_req, res) => {
     try {
       res.json({ quizzes: await quizRepo.list(res.locals.userId as string) });
@@ -298,7 +330,13 @@ export function buildServer(
       res.status(404).json({ error: 'not_found' });
       return;
     }
-    res.json(quiz);
+    // Les URLs Deezer expirent (~900 s) : on renvoie une copie hydratée avec
+    // des URLs fraîches sans réécrire le stockage.
+    try {
+      res.json(await hydrateQuizPreviews(quiz, previewService));
+    } catch {
+      res.json(quiz);
+    }
   });
 
   app.put('/api/quizzes/:id', requireAuth, async (req, res) => {
@@ -398,7 +436,7 @@ export function buildServer(
   const httpServer = createServer(app);
   const io = new IOServer(httpServer);
 
-  wireSockets(io, quizRepo, roomManager, authConfig);
+  wireSockets(io, quizRepo, roomManager, authConfig, previewService);
 
   // Nettoyage périodique des salles inactives/terminées.
   const pruneTimer = setInterval(() => roomManager.pruneStale(ROOM_IDLE_MS), 15 * 60 * 1000);
@@ -408,17 +446,31 @@ export function buildServer(
 }
 
 function mapValidatedRounds(rounds: CreateQuizInput['rounds']) {
-  return rounds.map((r) => ({
-    youtubeId: r.youtube,
-    imageUrl: r.image,
-    startSeconds: r.startSeconds,
-    durationSeconds: r.durationSeconds,
-    question: r.question,
-    options: r.options,
-    correctIndex: r.correctIndex,
-    // Réponse révélée facultative : par défaut, la bonne proposition.
-    answerLabel: r.answerLabel?.trim() || r.options[r.correctIndex],
-  }));
+  return rounds.map((r) => {
+    const isPreview = r.audioSource === 'preview' || Boolean(r.previewProvider && r.previewProviderId);
+    const base = {
+      youtubeId: r.youtube,
+      imageUrl: r.image,
+      startSeconds: r.startSeconds,
+      durationSeconds: r.durationSeconds,
+      question: r.question,
+      options: r.options,
+      correctIndex: r.correctIndex,
+      // Réponse révélée facultative : par défaut, la bonne proposition.
+      answerLabel: r.answerLabel?.trim() || r.options[r.correctIndex],
+    };
+    if (!isPreview || !r.previewProvider || !r.previewProviderId) return base;
+    // Deezer : on ne persiste jamais l'URL signée (jeton ~900 s), seulement
+    // fournisseur + id ; iTunes peut conserver son URL (rafraîchie si absente).
+    return {
+      ...base,
+      audioSource: 'preview' as const,
+      previewProvider: r.previewProvider,
+      previewProviderId: r.previewProviderId,
+      ...(r.previewProvider !== 'deezer' && r.previewUrl ? { previewUrl: r.previewUrl } : {}),
+      ...(r.artworkUrl ? { artworkUrl: r.artworkUrl } : {}),
+    };
+  });
 }
 
 function buildJoinUrl(
@@ -444,13 +496,14 @@ function toPublicRound(room: Room): PublicRound | null {
     durationSeconds: round.durationSeconds,
   };
   // Son sur les téléphones (opt-in) : on transmet de quoi jouer l'audio.
-  if (room.playerAudio && round.youtubeId) {
+  // Les manches preview sont jouées par l'hôte (pas de lecteur YouTube requis).
+  if (room.playerAudio && round.youtubeId && !isPreviewRound(round)) {
     pr.audioYoutubeId = round.youtubeId;
     pr.audioStartSeconds = round.startSeconds;
   }
   // Image = indice visuel, UNIQUEMENT pour une manche sans audio (le blindtest
   // audio et le quiz image sont exclusifs : une manche est audio, OU image, OU texte).
-  if (round.imageUrl && !round.youtubeId) pr.imageUrl = round.imageUrl;
+  if (round.imageUrl && !round.youtubeId && !isPreviewRound(round)) pr.imageUrl = round.imageUrl;
   return pr;
 }
 
@@ -489,6 +542,7 @@ function emitRoundResult(io: IOServer, room: Room): boolean {
     options: result.options,
     // Payoff : la miniature/le morceau ne sont dévoilés qu'au résultat (pas de spoiler).
     youtubeId: result.youtubeId,
+    artworkUrl: result.artworkUrl,
     distribution: result.distribution,
     answeredCount: result.answeredCount,
     correctCount: result.correctCount,
@@ -518,6 +572,7 @@ function wireSockets(
   quizRepo: QuizRepository,
   roomManager: RoomManager,
   authConfig: AuthConfig,
+  previewService: PreviewService,
 ): void {
   // Minuteur serveur-autoritaire par salle : garantit qu'une manche se termine
   // même si le navigateur de l'hôte se ferme/gèle en plein milieu.
@@ -585,8 +640,10 @@ function wireSockets(
         return;
       }
       data.userId = uid;
+      // Hydrate les URLs d'extraits (Deezer) à l'ouverture de la salle.
+      const hydratedQuiz = await hydrateQuizPreviews(quiz, previewService);
       const room = roomManager.create(
-        quiz,
+        hydratedQuiz,
         parsed.data.mode ?? 'solo',
         parsed.data.combo ?? true,
         parsed.data.playerAudio ?? false,
@@ -638,10 +695,15 @@ function wireSockets(
       });
     });
 
-    socket.on(EVENTS.HOST_START_ROUND, () => {
+    onSafe(EVENTS.HOST_START_ROUND, async () => {
       const room = getHostRoom(socket, roomManager);
       if (!room) return;
       clearRoundTimer(room.code);
+      const state = room.getState();
+      if (state === 'lobby' || state === 'roundResult') {
+        const nextRound = room.quiz.rounds[room.getCurrentRoundIndex() + 1];
+        if (nextRound) await refreshRoundPreview(nextRound, previewService);
+      }
       const started = room.startNextRound();
       if (!started) {
         socket.emit(EVENTS.HOST_ERROR, { message: 'Plus de manche à lancer.' });
@@ -662,10 +724,12 @@ function wireSockets(
 
     // « Rejouer » : on refait la manche EN COURS — réponses effacées, minuteur
     // remis à zéro, tout le monde répond à nouveau. Même flux qu'un démarrage.
-    socket.on(EVENTS.HOST_REPLAY_ROUND, () => {
+    onSafe(EVENTS.HOST_REPLAY_ROUND, async () => {
       const room = getHostRoom(socket, roomManager);
       if (!room) return;
       clearRoundTimer(room.code);
+      const currentRound = room.quiz.rounds[room.getCurrentRoundIndex()];
+      if (currentRound) await refreshRoundPreview(currentRound, previewService);
       const started = room.replayRound();
       if (!started) {
         socket.emit(EVENTS.HOST_ERROR, { message: 'Aucune manche à rejouer.' });

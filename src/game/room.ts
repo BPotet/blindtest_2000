@@ -11,6 +11,7 @@ import type {
 } from '../types';
 import { computeScore, rankPlayers, streakBonus } from './scoring';
 import { generateRoomCode, generateId } from './codes';
+import { isPreviewRound } from './previews';
 
 export const MAX_PSEUDO_LENGTH = 24;
 
@@ -421,6 +422,13 @@ export class Room {
       correctIndex: round.correctIndex,
       answerLabel: round.answerLabel,
     };
+    if (isPreviewRound(round)) {
+      hostRound.audioSource = 'preview';
+      hostRound.previewProvider = round.previewProvider;
+      hostRound.previewProviderId = round.previewProviderId;
+      if (round.previewUrl) hostRound.previewUrl = round.previewUrl;
+      if (round.artworkUrl) hostRound.artworkUrl = round.artworkUrl;
+    }
     return { hostRound, publicRound };
   }
 
@@ -573,6 +581,8 @@ export class Room {
     options: string[];
     /** ID vidéo YouTube de la manche — dévoilé au résultat (payoff : miniature). */
     youtubeId: string;
+    /** Pochette de l'extrait officiel — dévoilée au résultat (payoff). */
+    artworkUrl?: string;
     /** Nombre de réponses reçues par proposition (index = proposition). */
     distribution: number[];
     answeredCount: number;
@@ -768,6 +778,7 @@ export class Room {
       answerLabel: round.answerLabel,
       options: [...round.options],
       youtubeId: round.youtubeId,
+      artworkUrl: round.artworkUrl,
       distribution,
       answeredCount,
       correctCount,

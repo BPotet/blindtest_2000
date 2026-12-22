@@ -15,6 +15,11 @@ export const createRoomSchema = z.object({
   manualReveal: z.boolean().optional(),
 });
 
+// Recherche d'extraits officiels de 30 s (iTunes/Deezer) pour l'éditeur.
+export const previewSearchSchema = z.object({
+  q: z.string().trim().min(2).max(120),
+});
+
 // Import d'un blindtest depuis une playlist YouTube.
 // `save: true` = mode « surprise » : le serveur crée directement le quiz sans
 // jamais renvoyer les morceaux à l'hôte (il ne connaît pas les réponses).
@@ -108,6 +113,37 @@ const roundInputSchema = z.object({
       }
       return v;
     }),
+  // Extrait audio officiel de 30 s (alternative/complément à YouTube).
+  audioSource: z.enum(['youtube', 'preview']).optional(),
+  previewProvider: z.enum(['itunes', 'deezer']).optional(),
+  previewProviderId: z
+    .string()
+    .optional()
+    .transform((value) => (value ?? '').trim() || undefined),
+  previewUrl: z
+    .string()
+    .optional()
+    .transform((value, ctx) => {
+      const v = (value ?? '').trim();
+      if (!v) return undefined;
+      if (v.length > 500 || !/^https?:\/\/.+/i.test(v)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "URL d'extrait invalide (http(s) attendu)." });
+        return z.NEVER;
+      }
+      return v;
+    }),
+  artworkUrl: z
+    .string()
+    .optional()
+    .transform((value, ctx) => {
+      const v = (value ?? '').trim();
+      if (!v) return undefined;
+      if (v.length > 500 || !/^https?:\/\/.+/i.test(v)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'URL de pochette invalide (http(s) attendu).' });
+        return z.NEVER;
+      }
+      return v;
+    }),
   startSeconds: z.number().int().min(0).max(36000),
   durationSeconds: z.number().int().min(5).max(60),
   question: z.string().min(1).max(200),
@@ -130,6 +166,23 @@ export const createQuizSchema = z
           path: ['rounds', index, 'correctIndex'],
           message: 'La bonne réponse doit désigner une proposition existante.',
         });
+      }
+      const isPreview = round.audioSource === 'preview' || Boolean(round.previewProvider || round.previewProviderId);
+      if (isPreview) {
+        if (!round.previewProvider || !round.previewProviderId) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['rounds', index, 'previewProvider'],
+            message: "Fournisseur et identifiant d'extrait requis pour une manche preview.",
+          });
+        }
+        if (round.durationSeconds > 30) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['rounds', index, 'durationSeconds'],
+            message: 'Un extrait officiel est limité à 30 secondes.',
+          });
+        }
       }
     });
   });
