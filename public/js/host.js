@@ -96,6 +96,7 @@
     const r = state.round;
     clearInterval(state.timer);
     $('#round-timer').textContent = '…';
+    $('#round-timer').classList.remove('timer--low');
     $('#round-bar').style.width = '100%';
     if (!r.youtubeId) {
       // Manche « quiz pur » (sans lien YouTube) : pas d'extrait, on ouvre la manche tout de suite.
@@ -185,6 +186,7 @@
     clearTimeout(state.clipStopTimer);
     try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
     $('#round-timer').textContent = '⏱️';
+    $('#round-timer').classList.remove('timer--low');
     $('#round-bar').style.width = '0%';
     const status = $('#round-status');
     if (status) status.textContent = '⏱️ Temps écoulé — rejoue l\'extrait ou révèle la réponse.';
@@ -230,7 +232,10 @@
   }
 
   function updateTimer(remaining, total) {
-    $('#round-timer').textContent = Math.max(0, remaining);
+    const t = Math.max(0, remaining);
+    const timerEl = $('#round-timer');
+    timerEl.textContent = t;
+    timerEl.classList.toggle('timer--low', t > 0 && t <= 5);
     $('#round-bar').style.width = `${Math.max(0, (remaining / total) * 100)}%`;
     window.App.applyClueBlur($('#round-image'), remaining, total);
     presentTimer(remaining, total);

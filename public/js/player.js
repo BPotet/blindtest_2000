@@ -128,8 +128,12 @@
     }, 1000);
   }
   function updateTimer(remaining, total) {
+    const secs = Math.max(0, remaining);
     const t = $('#q-timer');
-    if (t) t.textContent = Math.max(0, remaining);
+    if (t) {
+      t.textContent = secs;
+      t.classList.toggle('timer--low', secs > 0 && secs <= 5);
+    }
     const bar = $('#q-bar');
     if (bar) bar.style.width = `${Math.max(0, (remaining / total) * 100)}%`;
     window.App.applyClueBlur($('#q-image'), remaining, total);
@@ -147,6 +151,8 @@
   // Masque les éléments de la manche précédente (image, audio, verrouillage)
   // pendant l'écran d'attente « Prépare-toi… » ou le décompte.
   function resetQuestionVisuals() {
+    const timerEl = $('#q-timer');
+    if (timerEl) timerEl.classList.remove('timer--low');
     const qImg = $('#q-image');
     if (qImg) { qImg.onerror = null; qImg.hidden = true; qImg.removeAttribute('src'); }
     const audioSection = $('#player-audio-section');

@@ -65,7 +65,9 @@
 
   function updateTimer(remaining, total) {
     const t = Math.max(0, remaining);
-    $('#p-round-timer').textContent = t;
+    const timerEl = $('#p-round-timer');
+    timerEl.textContent = t;
+    timerEl.classList.toggle('timer--low', t > 0 && t <= 5);
     if (total > 0) $('#p-round-bar').style.width = `${Math.max(0, (t / total) * 100)}%`;
     window.App.applyClueBlur($('#p-round-image'), remaining, total);
   }
@@ -104,6 +106,7 @@
       $('#p-round-question').textContent = m.question || '';
       $('#p-answer-count').textContent = `0 / ${m.playerCount}`;
       $('#p-round-timer').textContent = '…';
+      $('#p-round-timer').classList.remove('timer--low');
       $('#p-round-bar').style.width = '100%';
       lastRoundOptions = m.options || [];
       roundHasClip = m.hasClip !== false;
@@ -136,6 +139,7 @@
     // Révélation manuelle : temps écoulé, réponses closes, en attente de l'hôte.
     timeUp() {
       $('#p-round-timer').textContent = '⏱️';
+      $('#p-round-timer').classList.remove('timer--low');
       $('#p-round-bar').style.width = '0%';
       $('#p-audio-label').textContent = '⏱️ Temps écoulé — en attente de la révélation…';
     },

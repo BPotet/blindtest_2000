@@ -294,6 +294,7 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
   font-size: clamp(28px, 6vw, 44px); font-weight: 900; font-variant-numeric: tabular-nums;
   min-width: 2ch; text-align: center;
 }
+.timer--low { color: var(--warning-text); }
 .yt-wrap { position: relative; border-radius: var(--radius); overflow: hidden; background: #000; aspect-ratio: 16 / 9; }
 .yt-wrap iframe, .yt-wrap > div { position: absolute; inset: 0; width: 100%; height: 100%; }
 .progress { height: 10px; background: var(--surface-2); border-radius: 999px; overflow: hidden; margin: 16px 0; }
