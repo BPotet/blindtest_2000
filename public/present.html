@@ -46,59 +46,95 @@
       </div>
     </section>
 
-    <!-- Manche en cours : PAS de vidéo, un visualiseur audio à la place -->
-    <section id="present-round" class="screen">
-      <div class="card">
-        <div class="round-head">
-          <h2 id="p-round-progress">Manche</h2>
-          <div class="timer" id="p-round-timer">--</div>
-        </div>
-        <img id="p-round-image" class="round-media-img" alt="Indice visuel" hidden />
-        <div class="audio-stage" id="p-audio-stage">
-          <div class="eq" aria-hidden="true">
-            <span></span><span></span><span></span><span></span><span></span>
-            <span></span><span></span><span></span><span></span><span></span>
+    <!-- État 1 — Écoute : scène 16:9, question et options XXL. PAS de vidéo. -->
+    <section id="present-round" class="screen present-screen">
+      <div class="present-scene" id="present-scene">
+        <div class="present-topline">
+          <div class="present-meta">
+            <span class="pill" id="p-round-progress">Manche</span>
+            <span class="pill pill--green" id="p-round-state">Prépare-toi…</span>
           </div>
-          <p class="audio-stage__label" id="p-audio-label">🎵 À l'écoute…</p>
+          <div class="present-timer-block">
+            <span class="present-low" id="p-round-low" hidden>⚠ Dernières secondes</span>
+            <div class="timer" id="p-round-timer" role="timer">--</div>
+          </div>
         </div>
-        <div class="progress"><div class="progress__bar" id="p-round-bar"></div></div>
-        <h2 id="p-round-question" class="center"></h2>
-        <div class="options" id="p-round-options"></div>
-        <p class="center" style="margin-top:16px;">
-          Réponses reçues : <span class="count-pill" id="p-answer-count">0 / 0</span>
-        </p>
+        <div class="progress present-progress"><div class="progress__bar" id="p-round-bar"></div></div>
+        <div class="present-scene__media">
+          <img id="p-round-image" class="round-media-img present-clue" alt="Indice visuel" hidden />
+          <div class="audio-stage present-audio" id="p-audio-stage">
+            <div class="eq" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <p class="audio-stage__label" id="p-audio-label">🎵 À l'écoute…</p>
+          </div>
+        </div>
+        <h2 id="p-round-question" class="present-question center"></h2>
+        <div class="options present-options" id="p-round-options"></div>
+        <div class="present-bottomline">
+          <span class="present-bottom-label">Réponses reçues</span>
+          <span class="pill pill--green" id="p-answer-count">0 / 0</span>
+        </div>
       </div>
     </section>
 
-    <!-- Résultat de manche -->
-    <section id="present-result" class="screen">
-      <div class="card center reveal-card">
-        <img id="p-result-thumb" class="reveal-thumb" alt="" hidden decoding="async" fetchpriority="high" />
-        <p class="muted">La réponse était</p>
-        <h1 id="p-result-answer"></h1>
-        <div id="p-result-fastest" class="result-badges" hidden></div>
-      </div>
-      <div class="card" id="p-result-dist-card">
-        <div class="round-head">
-          <h2>Réponses des joueurs</h2>
-          <span class="count-pill" id="p-result-correct-count">0 / 0</span>
+    <!-- État 2 — Révélation : même scène, réponse géante + distribution + classement -->
+    <section id="present-result" class="screen present-screen">
+      <div class="present-scene present-scene--reveal">
+        <div class="present-topline">
+          <div class="present-meta">
+            <span class="pill" id="p-result-progress">Manche</span>
+            <span class="pill pill--warn" id="p-result-pill">Révélation</span>
+          </div>
+          <span class="pill pill--green" id="p-result-correct-count">0 / 0</span>
         </div>
-        <div class="dist" id="p-result-distribution"></div>
-      </div>
-      <div class="card">
-        <h2>Classement</h2>
-        <div class="leaderboard" id="p-result-leaderboard"></div>
+        <div class="present-reveal-grid">
+          <div class="present-answer-panel">
+            <img id="p-result-thumb" class="reveal-thumb present-thumb" alt="" hidden decoding="async" fetchpriority="high" />
+            <p class="present-kicker">La réponse était</p>
+            <h1 id="p-result-answer" class="present-answer"></h1>
+            <div id="p-result-fastest" class="result-badges" hidden></div>
+          </div>
+          <div class="present-side-panels">
+            <div class="present-panel" id="p-result-dist-card">
+              <h2 class="present-panel__title">Réponses des joueurs</h2>
+              <div class="dist present-dist" id="p-result-distribution"></div>
+            </div>
+            <div class="present-panel">
+              <h2 class="present-panel__title">Classement</h2>
+              <div class="leaderboard present-board" id="p-result-leaderboard"></div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
-    <!-- Fin de partie -->
-    <section id="present-ended" class="screen">
-      <div class="card center">
-        <h1>🏆 Partie terminée !</h1>
-        <div id="p-final-podium"></div>
-        <div class="leaderboard" id="p-final-leaderboard" style="margin-top:16px;"></div>
+    <!-- État 3 — Podium : même scène, podium scénographié + palmarès + classement -->
+    <section id="present-ended" class="screen present-screen">
+      <div class="present-scene present-scene--podium">
+        <div class="present-topline">
+          <div class="present-meta">
+            <span class="pill pill--accent">★ Partie terminée</span>
+            <span class="pill pill--green">Bravo à tous !</span>
+          </div>
+        </div>
+        <div class="present-podium-grid">
+          <div class="present-podium-main">
+            <div id="p-final-podium"></div>
+          </div>
+          <aside class="present-podium-side">
+            <div class="present-panel" id="p-final-awards-wrap">
+              <div class="awards" id="p-final-awards"></div>
+            </div>
+            <div class="present-panel" id="p-final-rankings">
+              <h2 class="present-panel__title">Classement</h2>
+              <div class="leaderboard present-board" id="p-final-leaderboard"></div>
+            </div>
+          </aside>
+        </div>
+        <p class="present-footnote" id="p-final-meta"></p>
       </div>
-      <div class="card awards" id="p-final-awards"></div>
     </section>
   </div>
 

@@ -89,15 +89,30 @@
     state.ytReady = true;
   };
 
+  // Remet l'affichage du minuteur à zéro (avant le vrai départ de l'extrait).
+  function resetTimerDisplay() {
+    const timerEl = $('#round-timer');
+    if (timerEl) {
+      timerEl.textContent = '…';
+      timerEl.classList.remove('timer--low');
+    }
+    const bar = $('#round-bar');
+    if (bar) {
+      bar.style.width = '100%';
+      const wrap = bar.closest('.progress');
+      if (wrap) wrap.classList.remove('progress--warn');
+    }
+    const lowEl = $('#round-low');
+    if (lowEl) lowEl.hidden = true;
+  }
+
   // Lance la lecture de l'extrait (logique éprouvée : loadVideoById + playVideo).
   // Le minuteur ne partira qu'au vrai début de lecture (onClipStarted, via
   // l'événement PLAYING), pour ne pas voler de secondes aux joueurs.
   function loadClip() {
     const r = state.round;
     clearInterval(state.timer);
-    $('#round-timer').textContent = '…';
-    $('#round-timer').classList.remove('timer--low');
-    $('#round-bar').style.width = '100%';
+    resetTimerDisplay();
     if (!r.youtubeId) {
       // Manche « quiz pur » (sans lien YouTube) : pas d'extrait, on ouvre la manche tout de suite.
       onClipStarted();
@@ -188,6 +203,10 @@
     $('#round-timer').textContent = '⏱️';
     $('#round-timer').classList.remove('timer--low');
     $('#round-bar').style.width = '0%';
+    const barWrap = $('#round-bar').closest('.progress');
+    if (barWrap) barWrap.classList.remove('progress--warn');
+    const lowEl = $('#round-low');
+    if (lowEl) lowEl.hidden = true;
     const status = $('#round-status');
     if (status) status.textContent = '⏱️ Temps écoulé — rejoue l\'extrait ou révèle la réponse.';
     const pause = $('#pause-round');
@@ -206,19 +225,25 @@
   }
 
   function togglePause() {
+    const pauseBtn = $('#pause-round');
+    const status = $('#round-status');
     if (state.paused) {
       state.paused = false;
       try { if (state.yt) state.yt.playVideo(); } catch (_) {}
       runCountdown();
       socket.emit(BT_EVENTS.HOST_RESUME_ROUND, { remainingSeconds: state.remaining });
-      $('#pause-round').textContent = '⏸️ Pause';
+      pauseBtn.textContent = '⏸ Pause';
+      pauseBtn.setAttribute('aria-pressed', 'false');
+      if (status) status.textContent = '';
       presentPaused(false);
     } else {
       state.paused = true;
       clearInterval(state.timer);
       try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
       socket.emit(BT_EVENTS.HOST_PAUSE_ROUND);
-      $('#pause-round').textContent = '▶️ Reprendre';
+      pauseBtn.textContent = '▶ Reprendre';
+      pauseBtn.setAttribute('aria-pressed', 'true');
+      if (status) status.textContent = '⏸ En pause — reprends quand tu veux.';
       presentPaused(true);
     }
   }
@@ -234,9 +259,14 @@
   function updateTimer(remaining, total) {
     const t = Math.max(0, remaining);
     const timerEl = $('#round-timer');
+    const low = t > 0 && t <= 5;
     timerEl.textContent = t;
-    timerEl.classList.toggle('timer--low', t > 0 && t <= 5);
+    timerEl.classList.toggle('timer--low', low);
     $('#round-bar').style.width = `${Math.max(0, (remaining / total) * 100)}%`;
+    const barWrap = $('#round-bar').closest('.progress');
+    if (barWrap) barWrap.classList.toggle('progress--warn', low);
+    const lowEl = $('#round-low');
+    if (lowEl) lowEl.hidden = !low;
     window.App.applyClueBlur($('#round-image'), remaining, total);
     presentTimer(remaining, total);
   }
@@ -726,6 +756,39 @@
     });
   }
 
+  // Répartition compacte des réponses en direct dans le rail de l'hôte.
+  // Lettre + barre + effectif : l'information ne repose jamais sur la couleur seule.
+  function renderLiveDistribution(options, distribution, answered, playerCount) {
+    const box = $('#round-live-dist');
+    if (!box) return;
+    box.innerHTML = '';
+    const counts = distribution || [];
+    const max = Math.max(1, Number(answered) || 0, ...counts.map((n) => Number(n) || 0));
+    (options || []).forEach((opt, i) => {
+      const count = Number(counts[i]) || 0;
+      const letter = String.fromCharCode(65 + (i % 26));
+      const row = document.createElement('div');
+      row.className = 'live-dist-row';
+      row.setAttribute('role', 'listitem');
+      row.setAttribute('aria-label', `${letter} · ${opt} : ${count} réponse${count > 1 ? 's' : ''}`);
+      row.innerHTML =
+        `<span class="live-dist-letter" data-c="${i % 6}" aria-hidden="true">${letter}</span>` +
+        `<span class="live-dist-track" aria-hidden="true"><span class="live-dist-bar" data-c="${i % 6}" style="width:${(count / max) * 100}%"></span></span>` +
+        `<span class="live-dist-val" aria-hidden="true">${count}</span>`;
+      box.appendChild(row);
+    });
+    const pending = $('#round-pending');
+    if (pending) {
+      if (!options || !options.length || !playerCount) {
+        pending.textContent = '';
+      } else {
+        const left = Math.max(0, playerCount - (Number(answered) || 0));
+        if (left === 0) pending.textContent = 'Tout le monde a répondu.';
+        else pending.textContent = `${left} joueur${left > 1 ? 's' : ''} n'${left > 1 ? 'ont' : 'a'} pas encore répondu.`;
+      }
+    }
+  }
+
   // --- Événements Socket --------------------------------------------------
   socket.on(BT_EVENTS.HOST_ROOM_CREATED, (p) => {
     state.code = p.code;
@@ -770,10 +833,13 @@
     state.round = p.hostRound;
     state.clipStarted = false;
     state.paused = false;
-    $('#pause-round').textContent = '⏸️ Pause';
+    $('#pause-round').textContent = '⏸ Pause';
+    $('#pause-round').setAttribute('aria-pressed', 'false');
     $('#pause-round').disabled = false;
     $('#round-status').textContent = '';
+    $('#round-pending').textContent = '';
     $('#round-live-dist').innerHTML = '';
+    resetTimerDisplay();
     show('screen-round');
     // Manche « quiz pur » (sans lien YouTube) : aucune zone vidéo.
     const hasClip = !!p.hostRound.youtubeId;
@@ -796,11 +862,14 @@
     $('#yt-cover').style.display = state.autoplay && hasClip ? 'flex' : 'none';
     $('#manual-controls').style.display = state.autoplay ? 'none' : '';
     $('#reveal-answer').style.display = state.autoplay ? 'none' : '';
+    const actionCard = $('#round-action-card');
+    if (actionCard) actionCard.style.display = state.autoplay ? 'none' : '';
     $('#round-progress').textContent = `Manche ${p.hostRound.roundIndex + 1} / ${p.hostRound.totalRounds}`;
     $('#round-question').textContent = p.hostRound.question;
     $('#answer-count').textContent = `0 / ${p.playerCount}`;
     $('#reveal-answer').disabled = false;
     renderHostOptions(p.hostRound.options);
+    renderLiveDistribution(p.hostRound.options, null, 0, p.playerCount);
     presentScene('round', {
       roundIndex: p.hostRound.roundIndex,
       totalRounds: p.hostRound.totalRounds,
@@ -827,12 +896,8 @@
     presentAnswers(p.answered, p.playerCount);
     maybeAutoSkip(p.answered, p.playerCount);
     // Votes en direct sur l'écran de l'hôte (pour voir si les joueurs galèrent).
-    if (p.distribution && state.round) {
-      window.App.renderDistribution($('#round-live-dist'), {
-        options: state.round.options,
-        distribution: p.distribution,
-        correctIndex: state.round.correctIndex,
-      });
+    if (state.round) {
+      renderLiveDistribution(state.round.options, p.distribution, p.answered, p.playerCount);
     }
   });
 
@@ -878,6 +943,8 @@
       if (state.autoplay) startAutoNext(p.isLastRound);
       presentScene('result', {
         skipped: false,
+        roundIndex: state.round ? state.round.roundIndex : undefined,
+        totalRounds: state.round ? state.round.totalRounds : undefined,
         answerLabel: p.answerLabel,
         options: p.options,
         distribution: p.distribution,
@@ -909,7 +976,13 @@
     renderLeaderboard($('#result-leaderboard'), p.leaderboard, null);
     $('#next-round').style.display = state.autoplay || p.isLastRound ? 'none' : '';
     if (state.autoplay) startAutoNext(p.isLastRound);
-    presentScene('result', { skipped: true, leaderboard: p.leaderboard, mode: state.roomMode });
+    presentScene('result', {
+      skipped: true,
+      roundIndex: state.round ? state.round.roundIndex : undefined,
+      totalRounds: state.round ? state.round.totalRounds : undefined,
+      leaderboard: p.leaderboard,
+      mode: state.roomMode,
+    });
   });
 
   // Mode auto : enchaîne seul la manche suivante (ou termine) après un court délai.
@@ -953,7 +1026,11 @@
     window.App.renderAwards($('#final-awards'), p.awards);
     window.App.confetti();
     window.App.Sound.fanfare();
-    presentScene('ended', { leaderboard: p.leaderboard, awards: p.awards });
+    presentScene('ended', {
+      leaderboard: p.leaderboard,
+      awards: p.awards,
+      totalRounds: state.round ? state.round.totalRounds : undefined,
+    });
     localStorage.removeItem('bt_host');
   });
 

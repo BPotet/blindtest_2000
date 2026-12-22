@@ -15,6 +15,32 @@
   let mode = 'solo';
   let lastRoundOptions = []; // propositions de la manche, dévoilées seulement au vrai départ
   let roundHasClip = true; // manche avec extrait audio, ou question « quiz pur »
+  let lastRoundIndex = null;
+  let lastTotalRounds = null;
+
+  // Pastille d'état de la scène : neutre (préparation), bonne (écoute) ou alerte.
+  function setRoundState(label, tone) {
+    const el = $('#p-round-state');
+    if (!el) return;
+    el.textContent = label;
+    el.classList.toggle('pill--green', tone === 'good');
+    el.classList.toggle('pill--warn', tone === 'warn');
+  }
+
+  function resetLowTimer() {
+    const timerEl = $('#p-round-timer');
+    if (timerEl) {
+      timerEl.textContent = '…';
+      timerEl.classList.remove('timer--low');
+    }
+    const lowEl = $('#p-round-low');
+    if (lowEl) lowEl.hidden = true;
+    const bar = $('#p-round-bar');
+    if (bar) {
+      const wrap = bar.closest('.progress');
+      if (wrap) wrap.classList.remove('progress--warn');
+    }
+  }
 
   function renderPlayers(players, teams) {
     const box = $('#p-lobby-players');
@@ -65,17 +91,25 @@
 
   function updateTimer(remaining, total) {
     const t = Math.max(0, remaining);
+    const low = t > 0 && t <= 5;
     const timerEl = $('#p-round-timer');
     timerEl.textContent = t;
-    timerEl.classList.toggle('timer--low', t > 0 && t <= 5);
-    if (total > 0) $('#p-round-bar').style.width = `${Math.max(0, (t / total) * 100)}%`;
+    timerEl.classList.toggle('timer--low', low);
+    const bar = $('#p-round-bar');
+    if (total > 0) bar.style.width = `${Math.max(0, (t / total) * 100)}%`;
+    const barWrap = bar.closest('.progress');
+    if (barWrap) barWrap.classList.toggle('progress--warn', low);
+    const lowEl = $('#p-round-low');
+    if (lowEl) lowEl.hidden = !low;
     window.App.applyClueBlur($('#p-round-image'), remaining, total);
   }
 
   function setPaused(paused) {
     const stage = $('#p-audio-stage');
     stage.classList.toggle('paused', !!paused);
-    $('#p-audio-label').textContent = paused ? '⏸️ En pause…' : '🎵 À l\'écoute…';
+    $('#p-audio-label').textContent = paused ? '⏸️ En pause…' : (roundHasClip ? '🎵 À l\'écoute…' : '❓ À vous de jouer !');
+    if (paused) setRoundState('En pause', 'warn');
+    else setRoundState(roundHasClip ? "♪ À l'écoute" : 'À vous de jouer !', 'good');
   }
 
   const handlers = {
@@ -101,15 +135,19 @@
     round(m) {
       mode = m.mode || 'solo';
       show('present-round');
-      setPaused(false);
+      $('#p-audio-stage').classList.remove('paused');
       $('#p-round-progress').textContent = `Manche ${m.roundIndex + 1} / ${m.totalRounds}`;
       $('#p-round-question').textContent = m.question || '';
       $('#p-answer-count').textContent = `0 / ${m.playerCount}`;
-      $('#p-round-timer').textContent = '…';
-      $('#p-round-timer').classList.remove('timer--low');
+      resetLowTimer();
       $('#p-round-bar').style.width = '100%';
+      lastRoundIndex = m.roundIndex;
+      lastTotalRounds = m.totalRounds;
       lastRoundOptions = m.options || [];
       roundHasClip = m.hasClip !== false;
+      // Le morceau n'a pas encore démarré : on ne dévoile PAS les propositions.
+      $('#p-round-options').innerHTML = '';
+      setRoundState('Prépare-toi…', 'neutral');
       // Indice visuel : on affiche l'image et on masque le visualiseur audio.
       // Une image cassée (URL morte) ne doit jamais montrer le placeholder alt :
       // on la masque et on rebascule sur la scène « à vous de jouer ».
@@ -128,25 +166,31 @@
       }
       if (m.started) {
         $('#p-audio-label').textContent = roundHasClip ? '🎵 À l\'écoute…' : '❓ À vous de jouer !';
+        setPaused(false);
         renderOptions(lastRoundOptions);
       } else {
-        // Le morceau n'a pas encore démarré : on ne dévoile PAS les propositions.
         $('#p-audio-label').textContent = roundHasClip ? '🎧 Prépare-toi…' : '❓ Prépare-toi…';
-        $('#p-round-options').innerHTML = '';
+        setRoundState('Prépare-toi…', 'neutral');
       }
     },
 
     // Révélation manuelle : temps écoulé, réponses closes, en attente de l'hôte.
     timeUp() {
-      $('#p-round-timer').textContent = '⏱️';
+      $('#p-round-timer').textContent = '⏱';
       $('#p-round-timer').classList.remove('timer--low');
+      const barWrap = $('#p-round-bar').closest('.progress');
+      if (barWrap) barWrap.classList.remove('progress--warn');
+      const lowEl = $('#p-round-low');
+      if (lowEl) lowEl.hidden = true;
       $('#p-round-bar').style.width = '0%';
-      $('#p-audio-label').textContent = '⏱️ Temps écoulé — en attente de la révélation…';
+      $('#p-audio-label').textContent = '⏱ Temps écoulé — en attente de la révélation…';
+      setRoundState('Temps écoulé', 'warn');
     },
 
     // Le morceau démarre réellement : on dévoile les propositions.
     roundGo(m) {
       $('#p-audio-label').textContent = roundHasClip ? '🎵 À l\'écoute…' : '❓ À vous de jouer !';
+      setRoundState(roundHasClip ? "♪ À l'écoute" : 'À vous de jouer !', 'good');
       renderOptions(lastRoundOptions);
       // Précharge la miniature du payoff (cache chaud) pour qu'elle s'affiche
       // instantanément à la révélation. Non affichée ici : aucun spoiler.
@@ -165,7 +209,14 @@
     result(m) {
       mode = m.mode || mode;
       show('present-result');
-      $('#p-result-answer').textContent = m.skipped ? (m.title || '⏭️ Manche passée') : m.answerLabel;
+      if (m.roundIndex != null) lastRoundIndex = m.roundIndex;
+      if (m.totalRounds != null) lastTotalRounds = m.totalRounds;
+      const progress = (lastRoundIndex != null && lastTotalRounds != null)
+        ? `Manche ${lastRoundIndex + 1} / ${lastTotalRounds}`
+        : 'Révélation';
+      $('#p-result-progress').textContent = progress;
+      $('#p-result-pill').textContent = m.skipped ? 'Manche passée' : 'Révélation';
+      $('#p-result-answer').textContent = m.skipped ? (m.title || '⏭ Manche passée') : m.answerLabel;
       // Payoff : miniature du morceau dévoilée seulement maintenant (pas de spoiler avant).
       const thumb = $('#p-result-thumb');
       if (!m.skipped && m.youtubeId) {
@@ -198,34 +249,61 @@
           fast.hidden = true;
         }
       }
+      const correctPill = $('#p-result-correct-count');
       if (m.skipped) {
         $('#p-result-dist-card').style.display = 'none';
+        correctPill.hidden = true;
       } else {
         $('#p-result-dist-card').style.display = '';
+        correctPill.hidden = false;
         renderDistribution($('#p-result-distribution'), {
           options: m.options,
           distribution: m.distribution,
           correctIndex: m.correctIndex,
         });
         const unit = mode === 'teams' ? 'équipes ont trouvé' : 'ont trouvé';
-        $('#p-result-correct-count').textContent = `${m.correctCount} / ${m.totalPlayers} ${unit}`;
+        correctPill.textContent = `${m.correctCount} / ${m.totalPlayers} ${unit}`;
       }
-      renderLeaderboard($('#p-result-leaderboard'), m.leaderboard || [], null);
+      // Mini-classement : le top 5 suffit pour la scène, le classement complet est au podium.
+      renderLeaderboard($('#p-result-leaderboard'), (m.leaderboard || []).slice(0, 5), null);
     },
 
     ended(m) {
       show('present-ended');
       // Le podium se révèle 3 → 2 → 1 (animation CSS par rang) ; les confettis
       // partent quand la 1re place apparaît, pour le payoff.
-      renderPodium($('#p-final-podium'), m.leaderboard || [], null);
-      const rest = (m.leaderboard || []).slice(3);
-      if (rest.length) renderLeaderboard($('#p-final-leaderboard'), rest, null);
-      else $('#p-final-leaderboard').innerHTML = '';
+      const board = m.leaderboard || [];
+      renderPodium($('#p-final-podium'), board, null);
+      const rest = board.slice(3);
+      const rankings = $('#p-final-rankings');
+      if (rest.length) {
+        renderLeaderboard($('#p-final-leaderboard'), rest, null);
+        if (rankings) rankings.hidden = false;
+      } else {
+        $('#p-final-leaderboard').innerHTML = '';
+        if (rankings) rankings.hidden = true;
+      }
+      const awards = m.awards || [];
+      const meta = $('#p-final-meta');
+      if (meta) {
+        const bits = [`${board.length} joueur${board.length > 1 ? 's' : ''}`];
+        const rounds = m.totalRounds != null ? m.totalRounds : lastTotalRounds;
+        if (rounds) bits.push(`${rounds} manche${rounds > 1 ? 's' : ''}`);
+        if (awards.length) bits.push(`${awards.length} récompense${awards.length > 1 ? 's' : ''}`);
+        meta.textContent = bits.join(' · ');
+      }
       setTimeout(() => window.App.confetti(), 1400);
       // Le palmarès se dévoile après l'animation du podium.
       const awardsBox = $('#p-final-awards');
+      const awardsWrap = $('#p-final-awards-wrap');
       awardsBox.innerHTML = '';
-      setTimeout(() => renderAwards(awardsBox, m.awards), 2000);
+      if (awardsWrap) awardsWrap.hidden = true;
+      if (awards.length) {
+        setTimeout(() => {
+          renderAwards(awardsBox, awards);
+          if (awardsWrap) awardsWrap.hidden = false;
+        }, 2000);
+      }
     },
   };
 

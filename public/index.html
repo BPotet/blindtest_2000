@@ -130,45 +130,64 @@
       </div>
     </section>
 
-    <!-- Manche en cours -->
+    <!-- Manche en cours : scène dominante + rail réponses/action -->
     <section id="screen-round" class="screen">
-      <div class="card">
-        <div class="round-head">
-          <h2 id="round-progress">Manche</h2>
-          <div class="timer" id="round-timer">--</div>
-        </div>
-        <img id="round-image" class="round-media-img" alt="Indice visuel" hidden />
-        <div class="yt-wrap" id="round-yt-wrap">
-          <div id="yt-player"></div>
-          <!-- Mode auto : masque la vidéo (l'écran est projeté et l'hôte joue), l'audio continue. -->
-          <div id="yt-cover" class="yt-cover" style="display:none;" aria-hidden="true">
-            <div class="eq">
-              <span></span><span></span><span></span><span></span><span></span>
-              <span></span><span></span><span></span><span></span><span></span>
-            </div>
-            <p class="audio-stage__label">🎧 À l'écoute… l'hôte joue aussi</p>
+      <div class="host-round">
+        <div class="card host-stage">
+          <div class="round-topline">
+            <span class="pill" id="round-progress">Manche</span>
+            <span class="pill pill--green"><span class="live-dot" aria-hidden="true"></span>En direct</span>
           </div>
+          <img id="round-image" class="round-media-img" alt="Indice visuel" hidden />
+          <div class="yt-wrap" id="round-yt-wrap">
+            <div id="yt-player"></div>
+            <!-- Mode auto : masque la vidéo (l'écran est projeté et l'hôte joue), l'audio continue. -->
+            <div id="yt-cover" class="yt-cover" style="display:none;" aria-hidden="true">
+              <div class="eq">
+                <span></span><span></span><span></span><span></span><span></span>
+                <span></span><span></span><span></span><span></span><span></span>
+              </div>
+              <p class="audio-stage__label">🎧 À l'écoute… l'hôte joue aussi</p>
+            </div>
+          </div>
+          <div class="progress host-progress"><div class="progress__bar" id="round-bar"></div></div>
+          <h2 id="round-question" class="host-question center"></h2>
+          <p class="stage-hint center muted">Les joueurs répondent sur leur téléphone</p>
+          <div class="options host-options" id="round-options"></div>
         </div>
-        <div class="progress"><div class="progress__bar" id="round-bar"></div></div>
-        <h2 id="round-question" class="center"></h2>
-        <div class="options" id="round-options"></div>
-        <p class="center" style="margin-top:16px;">
-          Réponses reçues : <span class="count-pill" id="answer-count">0 / 0</span>
-        </p>
-        <p class="center" id="round-status" aria-live="polite" style="margin-top:8px; font-weight:700; color:var(--accent-2);"></p>
-        <!-- Votes en direct (écran de l'hôte uniquement) : où penchent les joueurs. -->
-        <div class="dist live-dist" id="round-live-dist" style="margin-top:8px;"></div>
-        <div class="btn-row" id="manual-controls" style="margin-top:16px;">
-          <button id="replay-clip" class="btn btn--ghost">🔁 Rejouer la manche</button>
-          <button id="pause-round" class="btn btn--ghost">⏸️ Pause</button>
-          <button id="skip-round" class="btn btn--ghost">⏭️ Passer</button>
-        </div>
-        <div class="btn-row" style="margin-top:12px;">
-          <button id="reveal-answer" class="btn btn--lg">🔎 Révéler la réponse</button>
-        </div>
-        <div class="btn-row" style="margin-top:12px;">
-          <button id="cancel-game" class="btn btn--danger btn--sm">✖️ Annuler la partie (retour au lobby)</button>
-        </div>
+
+        <aside class="host-rail" aria-label="Contrôle de la manche">
+          <div class="rail-card">
+            <div class="rail-row">
+              <span class="rail-kicker">Temps restant</span>
+              <div class="timer" id="round-timer" role="timer">--</div>
+            </div>
+            <p class="rail-warn" id="round-low" hidden>⚠ Dernières secondes</p>
+          </div>
+
+          <div class="rail-card">
+            <div class="rail-row">
+              <span class="rail-kicker">Réponses</span>
+              <strong class="rail-count" id="answer-count">0 / 0</strong>
+            </div>
+            <!-- Votes en direct (écran de l'hôte uniquement) : où penchent les joueurs. -->
+            <div class="dist live-dist live-dist--compact" id="round-live-dist" role="list" aria-label="Répartition des réponses en direct"></div>
+            <p class="rail-note" id="round-pending"></p>
+            <p class="rail-status center" id="round-status" aria-live="polite"></p>
+          </div>
+
+          <div class="rail-card rail-card--action" id="round-action-card">
+            <span class="rail-kicker">Prochaine action</span>
+            <button id="reveal-answer" class="btn btn--lg rail-primary">🔎 Révéler la réponse</button>
+            <div class="btn-row rail-controls" id="manual-controls">
+              <button id="replay-clip" class="btn btn--ghost btn--sm">↻ Rejouer</button>
+              <button id="pause-round" class="btn btn--ghost btn--sm" aria-pressed="false">⏸ Pause</button>
+              <button id="skip-round" class="btn btn--ghost btn--sm">⏭ Passer</button>
+            </div>
+          </div>
+
+          <button id="cancel-game" class="rail-link">✖ Annuler la partie (retour au lobby)</button>
+        </aside>
       </div>
     </section>
 
