@@ -91,14 +91,26 @@ vérifiée ne SHALL être ajoutée. Un remplacement non résolvable SHALL laisse
 la manche existante intacte.
 
 La playlist résultante SHALL être dédupliquée en préservant l'ordre (première
-occurrence conservée), contenir entre 1 et 30 manches, et les mises à jour QCM
-SHALL rester cohérentes (options distinctes, bonne réponse existante et
-cohérente avec `answerLabel`, canonisation de la bonne proposition). Si la
-playlist résultante est vide, l'endpoint SHALL répondre 422
-`no_rounds_generated`. La réponse 200 SHALL contenir `reply`, `title`, `theme`,
-`rounds`, `count`, `changed`, `sources: { preview, youtube }`, `applied`
-(`added`, `removed`, `replaced`, `updated`, `moved`, `titleChanged`,
-`operations`) et `skipped`.
+occurrence conservée) et contenir entre 1 et 30 manches. Les mises à jour QCM
+(`update`) SHALL rester cohérentes : 4 options non vides et distinctes,
+`correctIndex` valide, bonne proposition cohérente avec le titre du morceau
+(titre dérivé de `previewTitle` s'il est renseigné, sinon du titre de
+`answerLabel`, sinon de l'ancienne bonne proposition) et `answerLabel` cohérent
+avec ce titre. Un `update` fournissant `options` sans `answerLabel` SHALL
+conserver la proposition correcte telle que proposée par le LLM (par exemple
+le titre seul sans l'artiste) sans la réécrire avec l'ancien `answerLabel`, et
+laisser `answerLabel` ainsi que les métadonnées audio/preview inchangés. Si
+`patch.answerLabel` est fourni, il remplace la réponse révélée (et vérifie sa
+cohérence avec le titre) ; lorsque `options` est aussi fourni, la bonne
+proposition reprend ce libellé comme auparavant. Si la playlist résultante est
+vide, l'endpoint SHALL répondre 422 `no_rounds_generated`. La réponse 200 SHALL
+contenir `reply`, `title`, `theme`, `rounds`, `count`, `changed`, `sources:
+{ preview, youtube }`, `applied` (`added`, `removed`, `replaced`, `updated`,
+`moved`, `titleChanged`, `operations`) et `skipped`. Quand `changed` vaut
+`false`, `reply` SHALL recevoir une note explicite indiquant qu'aucune
+modification effective n'a été appliquée au brouillon, même si le texte brut du
+LLM affirmait le contraire, et les compteurs `updated`, `moved` et
+`titleChanged` ne SHALL compter que les effets réels.
 
 #### Scenario: Ajout résolu par extrait officiel
 - **WHEN** le LLM ajoute un morceau correspondant à un extrait iTunes/Deezer
@@ -122,9 +134,30 @@ playlist résultante est vide, l'endpoint SHALL répondre 422
   `no_rounds_generated`
 
 #### Scenario: Aucun changement
-- **WHEN** le LLM renvoie `operations: []`
+- **WHEN** le LLM renvoie `operations: []`, une opération sans effet (mise à
+  jour identique, déplacement sur place) ou des modifications toutes annulées
+  (doublon ou remplacement introuvable)
 - **THEN** le brouillon et le titre sont renvoyés à l'identique avec
-  `changed: false` et `applied.operations: 0`
+  `changed: false`, `applied.operations` égal au nombre d'opérations reçues (0
+  si absent) et les compteurs d'effets à zéro ; `reply` contient la note
+  honnête « Aucune modification effective n'a été appliquée au brouillon. »
+  sans jamais laisser croire à une modification
+
+#### Scenario: Retrait de l'artiste des propositions
+- **WHEN** le LLM envoie un `update` avec `options` sans `answerLabel` (par
+  exemple la bonne proposition « La vie en rose » au lieu de « Édith Piaf —
+  La vie en rose »)
+- **THEN** les 4 options sont appliquées telles quelles, la bonne proposition
+  reste à l'index correct sans être réécrite, `answerLabel`, `question` et les
+  métadonnées audio/preview restent inchangés, et `changed: true` avec
+  `applied.updated` incrémenté
+
+#### Scenario: Réponse révélée modifiée ou incohérente
+- **WHEN** le LLM fournit `patch.answerLabel` cohérent avec le titre, ou au
+  contraire une bonne proposition / `answerLabel` incohérent avec le titre
+- **THEN** le cas cohérent est appliqué (avec canonisation de la bonne
+  proposition si `options` est aussi fourni) et le cas incohérent est rejeté
+  en 502 `ai_chat_failed` sans modifier le brouillon
 
 ### Requirement: Assistant conversationnel dans le constructeur, sauvegarde manuelle
 Le constructeur SHALL afficher une section « Assistant IA » comprenant des
@@ -142,7 +175,11 @@ L'application de la réponse SHALL préserver l'état d'édition en cours
 d'enregistrement) et les champs des manches non modifiés. Un no-op (`changed:
 false`) ou une erreur (HTTP, réseau ou réponse malformée) ne SHALL jamais
 corrompre la playlist : en cas d'échec, la bulle optimiste est retirée, la
-demande est restaurée dans le champ et l'alerte est affichée. Aucun
+demande est restaurée dans le champ et l'alerte est affichée. Le statut UI
+SHALL correspondre exactement à `changed` : « Brouillon mis à jour » si
+`changed: true`, « Aucune modification appliquée au brouillon. » sinon ; quand
+`changed: false`, la réponse assistant affichée SHALL contenir la note honnête
+(même si un texte LLM prétendait avoir modifié le brouillon). Aucun
 enregistrement automatique n'a lieu : la sauvegarde reste déclenchée
 manuellement via le flux `POST /api/quizzes` ou `PUT /api/quizzes/:id`.
 
@@ -168,8 +205,18 @@ sur desktop avec la sidebar hôte.
 
 #### Scenario: No-op
 - **WHEN** l'assistant répond `changed: false`
-- **THEN** sa réponse est affichée dans la conversation mais le titre et les
-  manches du constructeur ne sont pas modifiés
+- **THEN** sa réponse honnête (aucune modification effective) est affichée dans
+  la conversation, le statut indique « Aucune modification appliquée au
+  brouillon. » et le titre comme les manches du constructeur ne sont pas
+  modifiés
+
+#### Scenario: Retrait d'artiste affiché dans le constructeur
+- **WHEN** l'assistant renvoie `changed: true` avec les options sans artiste et
+  `answerLabel` inchangé
+- **THEN** les champs de propositions du DOM affichent les options sans
+  artiste, la radio de la bonne réponse reste cochée au même index, la réponse
+  révélée et les métadonnées preview sont conservées, et le statut indique
+  « Brouillon mis à jour »
 
 #### Scenario: Sauvegarde manuelle après édition
 - **WHEN** l'hôte clique sur « Enregistrer le quiz » après une édition

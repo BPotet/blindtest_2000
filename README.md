@@ -316,15 +316,27 @@ par la conversation :
   existantes non touchées sont conservées telles quelles sans appel réseau
   supplémentaire. Les candidats introuvables ou en doublon sont écartés et
   expliqués ; aucune manche sans audio vérifié n'est ajoutée ; la playlist
-  finale est dédupliquée en préservant l'ordre (1 à 30 manches).
+  finale est dédupliquée en préservant l'ordre (1 à 30 manches). Pour un
+  `update`, la bonne proposition et `answerLabel` doivent rester cohérents
+  avec le titre du morceau ; un `update` qui fournit `options` sans
+  `answerLabel` conserve la proposition correcte du LLM telle quelle (par
+  exemple le titre seul sans l'artiste) sans la réécrire, et laisse
+  `answerLabel` et les métadonnées audio/preview inchangés. Si
+  `patch.answerLabel` est fourni, il remplace la réponse révélée (et canonise
+  la bonne proposition lorsque `options` est aussi fourni). Quand aucune
+  modification effective n'est appliquée (`changed: false`), la réponse reçoit
+  une note honnête côté serveur et côté UI afin de ne jamais laisser croire
+  que le brouillon a changé.
 - **Interface** : bulles utilisateur/assistant avec horodatage, champ étiqueté
   et bouton `Envoyer`, états de chargement/désactivation, conversation
   conservée pendant la session d'édition (20 derniers messages envoyés),
   bouton pour l'effacer, messages d'erreur en `role="alert"`, régions live.
   Sans clé, la section reste visible avec un badge `Indisponible` et aucun
   appel réseau. Un no-op ou une erreur ne modifie jamais la playlist et
-  restaure la demande ; les champs des manches intactes, la note de brouillon
-  et l'état d'édition sont préservés.
+  restaure la demande ; le statut UI correspond exactement à `changed`
+  (« Brouillon mis à jour » sinon « Aucune modification appliquée au
+  brouillon. ») ; les champs des manches intactes, la note de brouillon et
+  l'état d'édition sont préservés.
 - **Sauvegarde manuelle** : l'assistant ne fait qu'un brouillon local. Rien
   n'est écrit en base avant le clic sur « Enregistrer le quiz » / « Mettre à
   jour » (flux `POST /api/quizzes` ou `PUT /api/quizzes/:id` existant).
