@@ -60,6 +60,28 @@ les surfaces).
 
 ## Composants clés
 
+- **Accueil hôte** : en-tête `.host-header` avec identité, `.host-tools`
+  (boutons icônes 44 px + libellés visibles `.header-tool__label` Son / Thème /
+  Aide), `#open-present` et `#host-account` (avatar + `#host-user` +
+  déconnexion). `.home-layout` en deux colonnes : liste des quiz à gauche
+  (`.quiz-group--personal` « Mes quiz » puis `.quiz-group--demo` « Démo », avec
+  compteurs), bloc `.home-create-card#new-quiz` à droite. Chaque `.quiz-item`
+  porte un titre, une pastille `.quiz-kind--personal` / `--demo`, un badge de
+  manches, un CTA `.quiz-item__open` de largeur uniforme et un menu secondaire
+  `<details class="quiz-menu">` (`Éditer`, `Dupliquer`, `Supprimer` ; démo :
+  `Dupliquer` seul). États dédiés : `.home-state--loading`, `.home-state--error`
+  (+ `#quiz-retry`) et `.home-empty-state` (+ `#empty-create-btn`) quand « Mes
+  quiz » est vide.
+- **Nouveau quiz** : `.creation-grid` avec trois `.creation-option` —
+  `#toggle-builder` (primaire « Créer de zéro »), `#toggle-ai` (badge
+  `Indisponible` si `OPENAI_API_KEY` manque, panneau toujours consultable) et
+  `#toggle-import` (désactivé avec description explicite si la clé API YouTube
+  manque). Les panneaux `#ai-panel`, `#import-panel` et `#builder` sont des
+  `.creation-panel` en accordéon ; `.home--panel-open` masque la liste et passe
+  les options sur une ligne (constructeur amené en haut du viewport pour que la
+  barre d'enregistrement collante ne recouvre pas son titre). Un brouillon
+  généré par IA laisse le panneau et son résumé visibles au-dessus du
+  constructeur pré-rempli (`#builder-draft-note`).
 - **Éditeur** : `.editor-head` + `.editor-summary` (compteurs `N manches`,
   `N prêtes`, `N à compléter`), cartes `.builder-round` avec sections
   `Source audio`, `Indice visuel`, `Question et propositions`, pastille
@@ -88,6 +110,12 @@ les surfaces).
   hôte : « Lance un quiz », « Titre du quiz », « le quiz est créé ».
 - Libellés orientés action : `Démarrer la partie`, `Révéler la réponse`,
   `Rejouer ce quiz`, `Accueil`, `Enregistrer le quiz` / `Mettre à jour`.
+- Accueil hôte : `Ouvrir une salle`, `Créer de zéro` / `Ouvrir le constructeur`,
+  `Générer avec l'IA` (ou badge `Indisponible` + notice `OPENAI_API_KEY`),
+  `Importer une playlist YouTube` (ou `Indisponible` si le serveur n'a pas de
+  clé API), `Aucun quiz perso pour l'instant`, `Impossible de charger les
+  quiz.` + `Réessayer`. Le menu « ⋯ » reste le seul point d'accès aux actions
+  secondaires (contrat : premier bouton de la rangée = ouverture de salle).
 - Ne pas modifier les chaînes contractuelles testées : toasts de validation
   (`Manche N : …`, `Il faut au moins une manche.`, `💾 Enregistrer le quiz`,
   `💾 Mettre à jour`, `💾 Enregistrement…`), `🎧 Son du blindtest`, décompte
@@ -132,5 +160,6 @@ npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts
 ```
 
 Captures de contrôle recommandées (375 px et 1280 px, thème sombre et clair) :
+accueil hôte (liste vide, liste avec quiz perso + démos, constructeur ouvert),
 éditeur, lobby, question mobile, feedback mobile, résultat hôte, fin de partie
 hôte/joueur.
