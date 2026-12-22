@@ -101,5 +101,6 @@ test('affiche un toast d\'erreur distinct quand le quiz est incomplet', async ({
   const toast = page.locator('#toast');
   await expect(toast).toBeVisible();
   await expect(toast).toHaveClass(/toast--error/);
+  await expect(toast).toHaveAttribute('role', 'alert');
   await expect(toast).toContainText('titre');
 });

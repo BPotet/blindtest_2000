@@ -135,7 +135,11 @@
       t.classList.toggle('timer--low', secs > 0 && secs <= 5);
     }
     const bar = $('#q-bar');
-    if (bar) bar.style.width = `${Math.max(0, (remaining / total) * 100)}%`;
+    if (bar) {
+      bar.style.width = `${Math.max(0, (remaining / total) * 100)}%`;
+      const wrap = bar.closest('.progress');
+      if (wrap) wrap.classList.toggle('progress--warn', secs > 0 && secs <= 5);
+    }
     window.App.applyClueBlur($('#q-image'), remaining, total);
   }
   function stopTimer() { clearInterval(state.timer); }
@@ -153,6 +157,8 @@
   function resetQuestionVisuals() {
     const timerEl = $('#q-timer');
     if (timerEl) timerEl.classList.remove('timer--low');
+    const barWrap = $('#q-bar') && $('#q-bar').closest('.progress');
+    if (barWrap) barWrap.classList.remove('progress--warn');
     const qImg = $('#q-image');
     if (qImg) { qImg.onerror = null; qImg.hidden = true; qImg.removeAttribute('src'); }
     const audioSection = $('#player-audio-section');

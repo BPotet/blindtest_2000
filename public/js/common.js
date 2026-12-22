@@ -30,6 +30,10 @@
       document.body.appendChild(el);
     }
     el.className = 'toast' + (type === 'success' ? ' toast--success' : type === 'error' ? ' toast--error' : '');
+    // Une erreur est annoncée immédiatement (role=alert), un succès poliment.
+    const isError = type === 'error';
+    el.setAttribute('role', isError ? 'alert' : 'status');
+    el.setAttribute('aria-live', isError ? 'assertive' : 'polite');
     el.textContent = message;
     el.style.display = 'block';
     clearTimeout(toastTimer);
