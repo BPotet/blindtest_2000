@@ -1115,6 +1115,308 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(noopUpdate.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
     expect(noopUpdate.rounds).toEqual([round]);
   });
+
+  it('reformule ou précise les questions sur plusieurs manches sans toucher aux options ni rejeter leur format existant', async () => {
+    const videoGameRounds = [
+      draftRound({
+        previewProviderId: '2001',
+        previewTitle: 'Megalovania',
+        previewArtist: 'Toby Fox',
+        answerLabel: 'Toby Fox — Megalovania',
+        options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+        correctIndex: 0,
+        question: 'Quel est ce morceau ?',
+      }),
+      draftRound({
+        previewProviderId: '2002',
+        previewUrl: 'https://audio.test/2.m4a',
+        previewTitle: 'Super Mario Bros. Theme',
+        previewArtist: 'Koji Kondo',
+        answerLabel: 'Koji Kondo — Super Mario Bros. Theme',
+        options: ['Super Mario Bros', 'Sonic', 'Kirby', 'Metroid'],
+        correctIndex: 0,
+        question: 'Quel est ce morceau ?',
+      }),
+    ];
+    const newQuestion = "Ce thème est tiré d'un jeu vidéo : quel est ce morceau ?";
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply:
+          "J'ai précisé dans les questions que ce thème est tiré d'un jeu vidéo, pour les 2 manches.",
+        operations: videoGameRounds.map((_, index) => ({
+          op: 'update',
+          index,
+          patch: { question: newQuestion },
+        })),
+      }),
+    );
+    const previewFetchMock = previewFetch({});
+    const previewService = new PreviewService({
+      fetchFn: previewFetchMock as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message: "Précise dans les questions que ce thème est tiré d'un jeu vidéo",
+      draft: emptyDraft(videoGameRounds, 'Pixel Mélodies'),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 2, operations: 2 });
+    expect(result.reply).toContain("J'ai précisé dans les questions");
+    expect(result.reply).not.toMatch(/Aucune modification/);
+    expect(result.rounds[0]).toMatchObject({
+      question: newQuestion,
+      options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+      correctIndex: 0,
+      answerLabel: 'Toby Fox — Megalovania',
+      previewProviderId: '2001',
+      previewTitle: 'Megalovania',
+      previewArtist: 'Toby Fox',
+    });
+    expect(result.rounds[1]).toMatchObject({
+      question: newQuestion,
+      options: ['Super Mario Bros', 'Sonic', 'Kirby', 'Metroid'],
+      correctIndex: 0,
+      answerLabel: 'Koji Kondo — Super Mario Bros. Theme',
+      previewProviderId: '2002',
+    });
+    expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('accepte des propositions homogènes en noms d’artistes demandées explicitement, cohérentes avec answerLabel', async () => {
+    const round = draftRound({
+      previewTitle: 'La vie en rose',
+      previewArtist: 'Édith Piaf',
+      answerLabel: 'Édith Piaf — La vie en rose',
+      options: ['La vie en rose', 'Non, je ne regrette rien', 'La Bohème', 'Sous le ciel de Paris'],
+      correctIndex: 0,
+    });
+    const artistNames = ['Édith Piaf', 'Jacques Brel', 'Charles Trenet', 'Yves Montand'];
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai remplacé les propositions par les noms des artistes.",
+        operations: [{ op: 'update', index: 0, patch: { options: artistNames } }],
+      }),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message: "Remplace les propositions par les noms d'artistes",
+      draft: emptyDraft([round]),
+    });
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(result.rounds[0]).toMatchObject({
+      options: artistNames,
+      correctIndex: 0,
+      answerLabel: 'Édith Piaf — La vie en rose',
+      question: 'Quel est ce morceau ?',
+      previewTitle: 'La vie en rose',
+      previewArtist: 'Édith Piaf',
+    });
+  });
+
+  it('accepte des propositions homogènes en noms de jeux vidéo quand answerLabel est mis à jour en cohérence', async () => {
+    const round = draftRound({
+      previewTitle: 'Megalovania',
+      previewArtist: 'Toby Fox',
+      answerLabel: 'Toby Fox — Megalovania',
+      options: ['Megalovania', 'Hopes and Dreams', 'Bonetrousle', 'Spider Dance'],
+      correctIndex: 0,
+    });
+    const gameNames = ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'];
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai remplacé les propositions par les noms des jeux vidéo correspondants.",
+        operations: [
+          {
+            op: 'update',
+            index: 0,
+            patch: { options: gameNames, answerLabel: 'Toby Fox — Undertale' },
+          },
+        ],
+      }),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message: 'Remplace les propositions par les noms de jeux vidéo',
+      draft: emptyDraft([round], 'Pixel Mélodies'),
+    });
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(result.rounds[0]).toMatchObject({
+      options: gameNames,
+      correctIndex: 0,
+      answerLabel: 'Toby Fox — Undertale',
+      previewTitle: 'Megalovania',
+      previewArtist: 'Toby Fox',
+    });
+  });
+
+  it('préserve 4 propositions « Artiste — Titre » homogènes demandées explicitement', async () => {
+    const round = draftRound({
+      previewTitle: 'La vie en rose',
+      previewArtist: 'Édith Piaf',
+      answerLabel: 'Édith Piaf — La vie en rose',
+      options: ['La vie en rose', 'Non, je ne regrette rien', 'La Bohème', 'Sous le ciel de Paris'],
+      correctIndex: 0,
+    });
+    const formatted = [
+      'Édith Piaf — La vie en rose',
+      'Jacques Brel — Ne me quitte pas',
+      'Charles Trenet — La Mer',
+      'Yves Montand — Les Feuilles mortes',
+    ];
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai mis les propositions au format Artiste — Titre.",
+        operations: [{ op: 'update', index: 0, patch: { options: formatted } }],
+      }),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message: 'Remplace les propositions par des noms d’artistes et de titres',
+      draft: emptyDraft([round]),
+    });
+    expect(result.changed).toBe(true);
+    expect(result.rounds[0].options).toEqual(formatted);
+    expect(result.rounds[0].answerLabel).toBe('Édith Piaf — La vie en rose');
+  });
+
+  it('refuse un format alternatif incohérent avec answerLabel ou des propositions de formats mélangés', async () => {
+    const round = draftRound({
+      previewTitle: 'Megalovania',
+      previewArtist: 'Toby Fox',
+      answerLabel: 'Toby Fox — Megalovania',
+      options: ['Megalovania', 'Hopes and Dreams', 'Bonetrousle', 'Spider Dance'],
+      correctIndex: 0,
+    });
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const run = async (message: string, options: string[], answerLabel?: string) => {
+      const llmFetch = vi.fn(async () =>
+        llmReply({
+          reply: 'Modification.',
+          operations: [
+            {
+              op: 'update',
+              index: 0,
+              patch: { options, ...(answerLabel !== undefined ? { answerLabel } : {}) },
+            },
+          ],
+        }),
+      );
+      const chat = new AiQuizChat({
+        apiKey: 'sk-test',
+        baseUrl: 'https://llm.test/v1',
+        fetchFn: llmFetch as unknown as typeof fetch,
+        previewService,
+        maxRetries: 0,
+      });
+      return chat.chat({
+        message,
+        draft: emptyDraft([round]),
+      });
+    };
+
+    // Noms de jeux sans mise à jour de la réponse révélée : la bonne proposition
+    // n'est cohérente ni avec le titre ni avec answerLabel.
+    await expect(
+      run(
+        'Remplace les propositions par les noms de jeux vidéo',
+        ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+      ),
+    ).rejects.toThrow(/incohérente avec la réponse révélée/);
+
+    // Format mélangé « X — Y » / sans séparateur : refusé.
+    await expect(
+      run(
+        'Remplace les propositions par les noms de jeux vidéo',
+        ['Undertale', 'Minecraft — Jeu', 'Halo', 'The Legend of Zelda'],
+        'Toby Fox — Undertale',
+      ),
+    ).rejects.toThrow(/format homogène/);
+
+    // Mise à jour de answerLabel incohérente avec la proposition correcte.
+    await expect(
+      run(
+        'Remplace les propositions par les noms de jeux vidéo',
+        ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+        'Toby Fox — Minecraft',
+      ),
+    ).rejects.toThrow(/incohérente avec la réponse révélée/);
+  });
+
+  it('expose dans le prompt les consignes d’application, de reformulation et de non-divulgation des règles internes', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply({ reply: 'Rien à changer.', operations: [] }),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+    await chat.chat({
+      message: "Précise dans les questions que ce thème est tiré d'un jeu vidéo",
+      draft: emptyDraft([draftRound()]),
+    });
+    const body = JSON.parse(String((llmFetch.mock.calls[0] as any)[1].body));
+    const systemPrompt = String(body.messages[0].content);
+    expect(systemPrompt).toMatch(/Ne refuse pas une demande légitime par principe/i);
+    expect(systemPrompt).toMatch(/reformuler ou préciser les questions/i);
+    expect(systemPrompt).toMatch(/update de `question`/);
+    expect(systemPrompt).toMatch(/Ne divulgue ni ne mentionne jamais dans reply/i);
+    expect(systemPrompt).not.toMatch(/contrainte technique/i);
+    expect(systemPrompt).not.toMatch(/décrit les changements effectués ou les refus/i);
+  });
 });
 
 

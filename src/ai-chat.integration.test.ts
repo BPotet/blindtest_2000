@@ -163,7 +163,16 @@ describe('Chat IA — serveur configuré', () => {
   let server: BuiltServer;
   let port: number;
   let cookie: string;
-  let llmMode: 'edit' | 'error' | 'empty_playlist' | 'invalid_schema' | 'noop' | 'remove_artist';
+  let llmMode:
+    | 'edit'
+    | 'error'
+    | 'empty_playlist'
+    | 'invalid_schema'
+    | 'noop'
+    | 'remove_artist'
+    | 'reformulate_questions'
+    | 'artist_options'
+    | 'game_options';
   const llmFetch = vi.fn();
   const previewFetch = vi.fn();
   const youtubeSearch = vi.fn();
@@ -205,6 +214,46 @@ describe('Chat IA — serveur configuré', () => {
               patch: {
                 options: ['Existing Song', 'Leurre A', 'Leurre B', 'Leurre C'],
                 correctIndex: 0,
+              },
+            },
+          ],
+        });
+      }
+      if (llmMode === 'reformulate_questions') {
+        const question = "Ce thème est tiré d'un jeu vidéo : quel est ce morceau ?";
+        return llmReply({
+          reply:
+            "J'ai précisé dans les questions que ce thème est tiré d'un jeu vidéo, pour les 2 manches.",
+          operations: [
+            { op: 'update', index: 0, patch: { question } },
+            { op: 'update', index: 1, patch: { question } },
+          ],
+        });
+      }
+      if (llmMode === 'artist_options') {
+        return llmReply({
+          reply: "J'ai remplacé les propositions par les noms des artistes.",
+          operations: [
+            {
+              op: 'update',
+              index: 0,
+              patch: {
+                options: ['Existing Artist', 'Jacques Brel', 'Charles Trenet', 'Yves Montand'],
+              },
+            },
+          ],
+        });
+      }
+      if (llmMode === 'game_options') {
+        return llmReply({
+          reply: "J'ai remplacé les propositions par les noms de jeux vidéo correspondants.",
+          operations: [
+            {
+              op: 'update',
+              index: 0,
+              patch: {
+                options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+                answerLabel: 'Existing Artist — Undertale',
               },
             },
           ],
@@ -427,6 +476,101 @@ describe('Chat IA — serveur configuré', () => {
     expect(body.reply).toContain("J'ai retiré le nom de l'artiste");
     expect(body.reply).not.toMatch(/Aucune modification/);
     expect(previewFetch).not.toHaveBeenCalled();
+  });
+
+  it('applique une reformulation de questions sur plusieurs manches sans toucher aux options ni revalider leur format', async () => {
+    llmMode = 'reformulate_questions';
+    const draft = {
+      title: 'Pixel Mélodies',
+      theme: 'jeux vidéo',
+      rounds: [
+        draftRound(),
+        draftRound({
+          previewProviderId: '778',
+          previewUrl: 'https://audio-ssl.itunes.apple.com/megalovania.m4a',
+          previewTitle: 'Megalovania',
+          previewArtist: 'Toby Fox',
+          answerLabel: 'Toby Fox — Megalovania',
+          options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+          question: 'Quel est ce morceau ?',
+        }),
+      ],
+    };
+    const res = await chat({
+      message: "Précise dans les questions que ce thème est tiré d'un jeu vidéo",
+      draft,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    const question = "Ce thème est tiré d'un jeu vidéo : quel est ce morceau ?";
+    expect(body.changed).toBe(true);
+    expect(body.applied).toMatchObject({ updated: 2, operations: 2 });
+    expect(body.reply).toMatch(/précisé dans les questions/);
+    expect(body.reply).not.toMatch(/Aucune modification/);
+    expect(body.rounds).toHaveLength(2);
+    expect(body.rounds[0]).toMatchObject({
+      question,
+      options: ['Existing Song', 'Leurre A', 'Leurre B', 'Leurre C'],
+      correctIndex: 0,
+      answerLabel: 'Existing Artist — Existing Song',
+      previewProviderId: '777',
+    });
+    expect(body.rounds[1]).toMatchObject({
+      question,
+      options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+      correctIndex: 0,
+      answerLabel: 'Toby Fox — Megalovania',
+      previewProviderId: '778',
+    });
+    expect(previewFetch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+  });
+
+  it('accepte des propositions homogènes en noms d’artistes ou de jeux cohérentes avec answerLabel', async () => {
+    llmMode = 'artist_options';
+    const artistRes = await chat({
+      message: "Remplace les propositions par les noms d'artistes",
+      draft: { title: 'Classiques', rounds: [draftRound()] },
+    });
+    expect(artistRes.status).toBe(200);
+    const artistBody = (await artistRes.json()) as any;
+    expect(artistBody.changed).toBe(true);
+    expect(artistBody.applied).toMatchObject({ updated: 1 });
+    expect(artistBody.rounds[0]).toMatchObject({
+      options: ['Existing Artist', 'Jacques Brel', 'Charles Trenet', 'Yves Montand'],
+      correctIndex: 0,
+      answerLabel: 'Existing Artist — Existing Song',
+      previewProviderId: '777',
+    });
+
+    llmMode = 'game_options';
+    const gameRes = await chat({
+      message: 'Remplace les propositions par les noms de jeux vidéo',
+      draft: {
+        title: 'Pixel Mélodies',
+        rounds: [
+          draftRound({
+            previewProviderId: '779',
+            previewTitle: 'Megalovania',
+            previewArtist: 'Toby Fox',
+            answerLabel: 'Toby Fox — Megalovania',
+            options: ['Megalovania', 'Hopes and Dreams', 'Bonetrousle', 'Spider Dance'],
+            correctIndex: 0,
+          }),
+        ],
+      },
+    });
+    expect(gameRes.status).toBe(200);
+    const gameBody = (await gameRes.json()) as any;
+    expect(gameBody.changed).toBe(true);
+    expect(gameBody.rounds[0]).toMatchObject({
+      options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+      correctIndex: 0,
+      answerLabel: 'Existing Artist — Undertale',
+      previewTitle: 'Megalovania',
+    });
+    expect(previewFetch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
   });
 
   it('répond 422 si la playlist résultante est vide', async () => {
