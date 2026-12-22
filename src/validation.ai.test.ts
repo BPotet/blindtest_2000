@@ -26,6 +26,7 @@ describe('generateQuizSchema', () => {
       title: 'Mon quiz',
     });
     expect(generateQuizSchema.parse({ theme: 'ok', count: 1, durationSeconds: 5 }).count).toBe(1);
+    expect(generateQuizSchema.parse({ theme: 'ok', count: 30 }).count).toBe(30);
   });
 
   it('refuse un thème vide, trop court ou trop long', () => {
@@ -37,7 +38,11 @@ describe('generateQuizSchema', () => {
 
   it('refuse des bornes hors limites ou des types inattendus', () => {
     expect(generateQuizSchema.safeParse({ theme: 'ok', count: 0 }).success).toBe(false);
-    expect(generateQuizSchema.safeParse({ theme: 'ok', count: 21 }).success).toBe(false);
+    const tooMany = generateQuizSchema.safeParse({ theme: 'ok', count: 31 });
+    expect(tooMany.success).toBe(false);
+    if (!tooMany.success) {
+      expect(tooMany.error.issues[0]?.message).toContain('entre 1 et 30');
+    }
     expect(generateQuizSchema.safeParse({ theme: 'ok', count: 2.5 }).success).toBe(false);
     expect(generateQuizSchema.safeParse({ theme: 'ok', durationSeconds: 4 }).success).toBe(false);
     expect(generateQuizSchema.safeParse({ theme: 'ok', durationSeconds: 31 }).success).toBe(false);

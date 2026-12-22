@@ -8,6 +8,8 @@ import {
   parseLlmResponse,
   DEFAULT_OPENAI_MODEL,
   DEFAULT_OPENAI_BASE_URL,
+  AI_QUIZ_MAX_ROUNDS,
+  AI_MAX_CANDIDATES,
 } from './ai-quiz';
 import { PreviewService } from './previews';
 
@@ -110,10 +112,60 @@ function makeGenerator(
     fetchFn: llmFetch as unknown as typeof fetch,
     previewService,
     youtubeSearch: opts.youtubeSearch ?? null,
-    maxLlmCalls: opts.maxLlmCalls ?? 2,
+    maxLlmCalls: opts.maxLlmCalls,
     maxRetries: opts.maxRetries ?? 0,
     retryDelayMs: 0,
     timeoutMs: opts.timeoutMs ?? 5000,
+  });
+}
+
+function batchCandidate(i: number) {
+  return candidate({
+    title: `Titre ${i}`,
+    artist: `Artiste ${i}`,
+    options: [`Titre ${i}`, 'Leurre A', 'Leurre B', 'Leurre C'],
+    answerLabel: `Artiste ${i} — Titre ${i}`,
+  });
+}
+
+function batchTrack(i: number) {
+  return itunesTrack({
+    trackId: 5000 + i,
+    trackName: `Titre ${i}`,
+    artistName: `Artiste ${i}`,
+    previewUrl: `https://audio.test/${i}.m4a`,
+  });
+}
+
+function cataloguePreviewFetch(indices: number[]) {
+  const tracks = indices.map((i) => batchTrack(i));
+  return vi.fn(async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('itunes.apple.com/search')) return jsonResponse({ results: tracks });
+    if (url.includes('api.deezer.com/search')) return jsonResponse({ data: [] });
+    throw new Error(`URL inattendue : ${url}`);
+  });
+}
+
+function makeCatalogueGenerator(
+  llmFetch: ReturnType<typeof vi.fn>,
+  indices: number[],
+  opts: { maxLlmCalls?: number } = {},
+) {
+  const previewService = new PreviewService({
+    fetchFn: cataloguePreviewFetch(indices) as unknown as typeof fetch,
+    cacheTtlMs: 0,
+  });
+  return new QuizGenerator({
+    apiKey: 'sk-test-secret',
+    model: 'modele-test',
+    baseUrl: 'https://llm.test/v1',
+    fetchFn: llmFetch as unknown as typeof fetch,
+    previewService,
+    maxLlmCalls: opts.maxLlmCalls,
+    maxRetries: 0,
+    retryDelayMs: 0,
+    timeoutMs: 5000,
   });
 }
 
@@ -469,6 +521,145 @@ describe('QuizGenerator — dédoublonnage et remplacement borné', () => {
     const result = await generator.generate({ theme: 'Queen', count: 2 });
     expect(result.rounds).toHaveLength(1);
     expect(result.requestedCount).toBe(2);
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('QuizGenerator — génération de 20 à 30 manches par lots', () => {
+  it('expose une limite de 30 manches et des lots LLM bornés', () => {
+    expect(AI_QUIZ_MAX_ROUNDS).toBe(30);
+    expect(AI_MAX_CANDIDATES).toBeLessThanOrEqual(15);
+  });
+
+  it('génère 30 manches en lots successifs avec avoid complet et déduplication', async () => {
+    const allIndices = Array.from({ length: 34 }, (_, idx) => idx + 1);
+    const firstBatch = [
+      ...Array.from({ length: 13 }, (_, idx) => batchCandidate(idx + 1)),
+      candidate({
+        title: 'Inconnu 14',
+        artist: 'Artiste 14',
+        options: ['Inconnu 14', 'A', 'B', 'C'],
+        answerLabel: 'Artiste 14 — Inconnu 14',
+      }),
+      candidate({
+        title: 'Inconnu 15',
+        artist: 'Artiste 15',
+        options: ['Inconnu 15', 'A', 'B', 'C'],
+        answerLabel: 'Artiste 15 — Inconnu 15',
+      }),
+    ];
+    const secondBatch = Array.from({ length: 15 }, (_, idx) => batchCandidate(idx + 16));
+    const thirdBatch = Array.from({ length: 4 }, (_, idx) => batchCandidate(idx + 31));
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(llmReply(envelope(firstBatch, 'Grand quiz')))
+      .mockResolvedValueOnce(llmReply(envelope(secondBatch, 'Grand quiz')))
+      .mockResolvedValueOnce(llmReply(envelope(thirdBatch, 'Grand quiz')));
+    const generator = makeCatalogueGenerator(llmFetch, allIndices);
+
+    const result = await generator.generate({ theme: 'Mix', count: 30 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(3);
+    expect(result.requestedCount).toBe(30);
+    expect(result.count).toBe(30);
+    expect(result.rounds).toHaveLength(30);
+    expect(result.sources).toEqual({ preview: 30, youtube: 0 });
+    expect(result.skipped.map((s) => s.reason)).toEqual(['no_audio_source', 'no_audio_source']);
+    expect(new Set(result.rounds.map((r) => r.answerLabel)).size).toBe(30);
+
+    const prompts = llmFetch.mock.calls.map((call) =>
+      String(JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).messages[1].content),
+    );
+    expect(prompts[0]).toContain('Il reste 30 manches');
+    expect(prompts[0]).toContain('Propose 15 candidats');
+    expect(prompts[1]).toContain('Propose 15 candidats');
+    expect(prompts[1]).toContain('Artiste 1 — Titre 1');
+    expect(prompts[2]).toContain('Propose 4 candidats');
+    // Tous les morceaux déjà tentés (au-delà de 25) figurent dans avoid.
+    expect(prompts[2]).toContain('Artiste 30 — Titre 30');
+    expect(prompts[2]).toContain('Artiste 14 — Inconnu 14');
+  });
+
+  it('génère 20 manches en deux lots et s arrête dès que le compte est atteint', async () => {
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        llmReply(envelope(Array.from({ length: 15 }, (_, idx) => batchCandidate(idx + 1)))),
+      )
+      .mockResolvedValueOnce(
+        llmReply(envelope(Array.from({ length: 5 }, (_, idx) => batchCandidate(idx + 16)))),
+      )
+      .mockResolvedValue(llmReply(envelope([batchCandidate(99)])));
+    const generator = makeCatalogueGenerator(
+      llmFetch,
+      Array.from({ length: 20 }, (_, idx) => idx + 1),
+    );
+
+    const result = await generator.generate({ theme: 'Mix', count: 20 });
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(result.requestedCount).toBe(20);
+    expect(result.count).toBe(20);
+    expect(result.rounds).toHaveLength(20);
+  });
+
+  it('dédoublonne un morceau réapparu dans un lot ultérieur', async () => {
+    const a = batchCandidate(1);
+    const b = batchCandidate(2);
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(llmReply(envelope([a])))
+      .mockResolvedValueOnce(llmReply(envelope([a, b])));
+    const generator = makeCatalogueGenerator(llmFetch, [1, 2], { maxLlmCalls: 2 });
+
+    const result = await generator.generate({ theme: 'Mix', count: 2 });
+    expect(result.rounds.map((r) => r.answerLabel)).toEqual([
+      'Artiste 1 — Titre 1',
+      'Artiste 2 — Titre 2',
+    ]);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({ title: 'Titre 1', reason: 'duplicate' }),
+    ]);
+    const secondPrompt = String(
+      JSON.parse(String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body))
+        .messages[1].content,
+    );
+    expect(secondPrompt).toContain('Artiste 1 — Titre 1');
+  });
+
+  it('borne le nombre d appels par défaut selon le nombre demandé', async () => {
+    const unknown = candidate({
+      title: 'Inconnu',
+      artist: 'Nobody',
+      options: ['Inconnu', 'A', 'B', 'C'],
+      answerLabel: 'Nobody — Inconnu',
+    });
+    for (const [count, expectedCalls] of [
+      [10, 2],
+      [15, 2],
+      [20, 3],
+      [30, 3],
+    ] as const) {
+      const llmFetch = vi.fn(async () => llmReply(envelope([unknown])));
+      const generator = makeGenerator(llmFetch, { previews: {}, maxLlmCalls: undefined });
+      await expect(generator.generate({ theme: 'Mix', count })).rejects.toBeInstanceOf(
+        NoRoundsGeneratedError,
+      );
+      expect(llmFetch).toHaveBeenCalledTimes(expectedCalls);
+    }
+  });
+
+  it('respecte une borne explicite d appels LLM même pour 30 manches', async () => {
+    const unknown = candidate({
+      title: 'Inconnu',
+      artist: 'Nobody',
+      options: ['Inconnu', 'A', 'B', 'C'],
+      answerLabel: 'Nobody — Inconnu',
+    });
+    const llmFetch = vi.fn(async () => llmReply(envelope([unknown])));
+    const generator = makeGenerator(llmFetch, { previews: {}, maxLlmCalls: 2 });
+    await expect(generator.generate({ theme: 'Mix', count: 30 })).rejects.toBeInstanceOf(
+      NoRoundsGeneratedError,
+    );
     expect(llmFetch).toHaveBeenCalledTimes(2);
   });
 });
