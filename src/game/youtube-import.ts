@@ -202,8 +202,16 @@ export function buildRoundsFromVideos(
   });
 }
 
+export interface YouTubeSearchResult {
+  videoId: string;
+  title: string;
+}
+
 interface FetchLike {
-  (url: string): Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+  (
+    url: string,
+    init?: { signal?: AbortSignal },
+  ): Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
 }
 
 function mapApiError(status: number, reason?: string): string {
@@ -262,4 +270,64 @@ export async function fetchPlaylistVideos(
   } while (pageToken && out.length < maxVideos);
 
   return out.slice(0, maxVideos);
+}
+
+/**
+ * Recherche une vidéo YouTube via l'API Data v3 (`search.list`, type=video,
+ * catégorie Musique quand disponible). Utilisée uniquement en dernier recours
+ * par la génération de quiz IA quand aucun extrait officiel n'a été trouvé.
+ * `fetchImpl` et `timeoutMs` sont injectables pour les tests.
+ */
+export async function searchYouTubeVideo(
+  query: string,
+  apiKey: string,
+  fetchImpl: FetchLike = fetch as unknown as FetchLike,
+  opts: { maxResults?: number; timeoutMs?: number } = {},
+): Promise<YouTubeSearchResult[]> {
+  const q = query.trim().slice(0, 120);
+  if (!q) return [];
+  const url = new URL('https://www.googleapis.com/youtube/v3/search');
+  url.searchParams.set('part', 'snippet');
+  url.searchParams.set('type', 'video');
+  url.searchParams.set('videoCategoryId', '10');
+  url.searchParams.set('maxResults', String(Math.min(Math.max(opts.maxResults ?? 5, 1), 10)));
+  url.searchParams.set('q', q);
+  url.searchParams.set('key', apiKey);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 6000);
+  timer.unref?.();
+  let res: { ok: boolean; status: number; json: () => Promise<unknown> };
+  try {
+    res = await fetchImpl(url.toString(), { signal: controller.signal });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new YouTubeImportError('Recherche YouTube expirée (timeout).', 504);
+    }
+    throw new YouTubeImportError('Impossible de joindre la recherche YouTube.', 502);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) {
+    let reason: string | undefined;
+    try {
+      const body = (await res.json()) as { error?: { errors?: Array<{ reason?: string }> } };
+      reason = body?.error?.errors?.[0]?.reason;
+    } catch {
+      /* corps illisible : on garde le mapping par statut */
+    }
+    throw new YouTubeImportError(mapApiError(res.status, reason), res.status);
+  }
+  const data = (await res.json()) as {
+    items?: Array<{ id?: { videoId?: string }; snippet?: { title?: string } }>;
+  };
+  const out: YouTubeSearchResult[] = [];
+  for (const item of data.items ?? []) {
+    const videoId = item?.id?.videoId;
+    const title = item?.snippet?.title;
+    if (typeof videoId !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) continue;
+    if (typeof title !== 'string' || !title.trim()) continue;
+    out.push({ videoId, title });
+  }
+  return out;
 }

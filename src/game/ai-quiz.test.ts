@@ -1,0 +1,568 @@
+import { describe, it, expect, vi } from 'vitest';
+import {
+  QuizGenerator,
+  LLMGenerationError,
+  NoRoundsGeneratedError,
+  resolveAiGenerationConfig,
+  previewMatchesCandidate,
+  parseLlmResponse,
+  DEFAULT_OPENAI_MODEL,
+  DEFAULT_OPENAI_BASE_URL,
+} from './ai-quiz';
+import { PreviewService } from './previews';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function llmReply(payload: unknown, status = 200): Response {
+  return jsonResponse({ choices: [{ message: { content: JSON.stringify(payload) } }] }, status);
+}
+
+function rawLlmReply(content: string, status = 200): Response {
+  return jsonResponse({ choices: [{ message: { content } }] }, status);
+}
+
+function candidate(overrides: Record<string, unknown> = {}) {
+  return {
+    title: 'Bohemian Rhapsody',
+    artist: 'Queen',
+    question: 'Quel est ce morceau ?',
+    options: ['Bohemian Rhapsody', 'We Will Rock You', "Don't Stop Me Now", 'Under Pressure'],
+    correctIndex: 0,
+    answerLabel: 'Queen — Bohemian Rhapsody',
+    ...overrides,
+  };
+}
+
+function envelope(rounds: unknown[], title = 'Spécial Queen') {
+  return { title, rounds };
+}
+
+function itunesTrack(overrides: Record<string, unknown> = {}) {
+  return {
+    wrapperType: 'track',
+    kind: 'song',
+    trackId: 111,
+    trackName: 'Bohemian Rhapsody',
+    artistName: 'Queen',
+    collectionName: 'A Night At The Opera',
+    artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/abc/100x100bb.jpg',
+    previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a',
+    trackTimeMillis: 355000,
+    ...overrides,
+  };
+}
+
+function deezerTrack(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 4091937401,
+    title: 'Bohemian Rhapsody',
+    artist: { name: 'Queen' },
+    album: { title: 'A Night At The Opera', cover_medium: 'https://cdn-images.dzcdn.net/cover.jpg' },
+    duration: 354,
+    preview: 'https://cdnt-preview.dzcdn.net/api/1/track/abc.mp3?hdnea=exp=9999999999',
+    ...overrides,
+  };
+}
+
+function previewFetch(opts: {
+  itunes?: unknown[];
+  deezer?: unknown[];
+  itunesStatus?: number;
+  deezerStatus?: number;
+} = {}) {
+  return vi.fn(async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('itunes.apple.com/search')) {
+      if (opts.itunesStatus && opts.itunesStatus !== 200) return jsonResponse({}, opts.itunesStatus);
+      return jsonResponse({ results: opts.itunes ?? [] });
+    }
+    if (url.includes('api.deezer.com/search')) {
+      if (opts.deezerStatus && opts.deezerStatus !== 200) return jsonResponse({}, opts.deezerStatus);
+      return jsonResponse({ data: opts.deezer ?? [] });
+    }
+    throw new Error(`URL inattendue : ${url}`);
+  });
+}
+
+function makeGenerator(
+  llmFetch: ReturnType<typeof vi.fn>,
+  opts: {
+    previews?: Parameters<typeof previewFetch>[0];
+    youtubeSearch?: ((query: string) => Promise<Array<{ videoId: string; title: string }>>) | null;
+    maxLlmCalls?: number;
+    maxRetries?: number;
+    timeoutMs?: number;
+  } = {},
+) {
+  const previewService = new PreviewService({
+    fetchFn: previewFetch(opts.previews) as unknown as typeof fetch,
+    cacheTtlMs: 60_000,
+  });
+  return new QuizGenerator({
+    apiKey: 'sk-test-secret',
+    model: 'modele-test',
+    baseUrl: 'https://llm.test/v1',
+    fetchFn: llmFetch as unknown as typeof fetch,
+    previewService,
+    youtubeSearch: opts.youtubeSearch ?? null,
+    maxLlmCalls: opts.maxLlmCalls ?? 2,
+    maxRetries: opts.maxRetries ?? 0,
+    retryDelayMs: 0,
+    timeoutMs: opts.timeoutMs ?? 5000,
+  });
+}
+
+describe('resolveAiGenerationConfig', () => {
+  it('est désactivée sans clé et applique les valeurs par défaut', () => {
+    const config = resolveAiGenerationConfig({});
+    expect(config).toEqual({
+      enabled: false,
+      apiKey: undefined,
+      model: DEFAULT_OPENAI_MODEL,
+      baseUrl: DEFAULT_OPENAI_BASE_URL,
+    });
+  });
+
+  it('lit clé/modèle/URL et normalise les espaces et slash final', () => {
+    const config = resolveAiGenerationConfig({
+      OPENAI_API_KEY: '  sk-abc  ',
+      OPENAI_MODEL: '  gpt-4.1-mini ',
+      OPENAI_BASE_URL: 'https://proxy.test/v1/',
+    });
+    expect(config).toEqual({
+      enabled: true,
+      apiKey: 'sk-abc',
+      model: 'gpt-4.1-mini',
+      baseUrl: 'https://proxy.test/v1',
+    });
+  });
+
+  it('considère une clé vide comme absente', () => {
+    expect(resolveAiGenerationConfig({ OPENAI_API_KEY: '   ' }).enabled).toBe(false);
+  });
+});
+
+describe('previewMatchesCandidate', () => {
+  it('accepte un titre dont tous les mots sont présents et un artiste compatible', () => {
+    expect(
+      previewMatchesCandidate(
+        { title: 'Bohemian Rhapsody', artist: 'Queen' },
+        { title: 'Bohemian Rhapsody (Remastered 2011)', artist: 'Queen' },
+      ),
+    ).toBe(true);
+    expect(
+      previewMatchesCandidate(
+        { title: 'Bohemian Rhapsody', artist: 'The Beatles' },
+        { title: 'Bohemian Rhapsody', artist: 'Beatles' },
+      ),
+    ).toBe(true);
+  });
+
+  it('rejette un titre ou un artiste différents', () => {
+    expect(
+      previewMatchesCandidate(
+        { title: 'Bohemian Rhapsody', artist: 'Queen' },
+        { title: 'We Are The Champions', artist: 'Queen' },
+      ),
+    ).toBe(false);
+    expect(
+      previewMatchesCandidate(
+        { title: 'Bohemian Rhapsody', artist: 'Queen' },
+        { title: 'Bohemian Rhapsody', artist: 'Karaoke Band' },
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('parseLlmResponse', () => {
+  it('extrait le JSON même entouré de balises de code', () => {
+    const content = '```json\n' + JSON.stringify(envelope([candidate()])) + '\n```';
+    const parsed = parseLlmResponse(content);
+    expect(parsed.title).toBe('Spécial Queen');
+    expect(parsed.entries).toHaveLength(1);
+    expect(parsed.entries[0].kind).toBe('candidate');
+  });
+
+  it('rejette un JSON invalide ou un schéma hors contrat', () => {
+    expect(() => parseLlmResponse('pas du json')).toThrow(LLMGenerationError);
+    expect(() => parseLlmResponse(JSON.stringify({ title: 'x' }))).toThrow(LLMGenerationError);
+    expect(() =>
+      parseLlmResponse(JSON.stringify({ ...envelope([candidate()]), extra: true })),
+    ).toThrow(LLMGenerationError);
+  });
+
+  it('écarte les manches invalides sans faire échouer toute la réponse', () => {
+    const parsed = parseLlmResponse(
+      JSON.stringify(
+        envelope([
+          candidate({ options: ['A', 'A', 'B', 'C'] }),
+          candidate({ correctIndex: 7 }),
+          candidate({ title: 'Bohemian Rhapsody', answerLabel: 'Autre chose' }),
+          candidate({ title: 'Under Pressure', options: ['Under Pressure', 'A', 'B', 'C'], answerLabel: 'Queen — Under Pressure' }),
+          candidate({ extra: 'champ interdit' }),
+        ]),
+      ),
+    );
+    expect(parsed.entries.map((e) => e.kind)).toEqual(['invalid', 'invalid', 'invalid', 'candidate', 'invalid']);
+  });
+});
+
+describe('QuizGenerator — résolution des extraits', () => {
+  it('privilégie les extraits officiels et n appelle jamais la recherche YouTube', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const youtubeSearch = vi.fn(async () => []);
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunes: [itunesTrack()] },
+      youtubeSearch,
+    });
+
+    const result = await generator.generate({ theme: 'Années 70', count: 1, durationSeconds: 25 });
+
+    expect(result.title).toBe('Spécial Queen');
+    expect(result.count).toBe(1);
+    expect(result.sources).toEqual({ preview: 1, youtube: 0 });
+    expect(result.skipped).toEqual([]);
+    expect(youtubeSearch).not.toHaveBeenCalled();
+    const round = result.rounds[0];
+    expect(round).toMatchObject({
+      youtube: '',
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '111',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a',
+      artworkUrl: 'https://is1-ssl.mzstatic.com/image/thumb/abc/300x300bb.jpg',
+      previewTitle: 'Bohemian Rhapsody',
+      previewArtist: 'Queen',
+      durationSeconds: 25,
+      correctIndex: 0,
+      answerLabel: 'Queen — Bohemian Rhapsody',
+    });
+    expect(round.options).toEqual([
+      'Queen — Bohemian Rhapsody',
+      'We Will Rock You',
+      "Don't Stop Me Now",
+      'Under Pressure',
+    ]);
+    expect(new Set(round.options).size).toBe(4);
+
+    // Requête LLM : endpoint, modèle, clé en en-tête, thème fourni comme donnée.
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = llmFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://llm.test/v1/chat/completions');
+    expect(init.headers).toMatchObject({ authorization: 'Bearer sk-test-secret' });
+    const body = JSON.parse(String(init.body));
+    expect(body.model).toBe('modele-test');
+    expect(body.messages[0].role).toBe('system');
+    expect(body.messages[0].content).toMatch(/UNIQUEMENT un sujet de quiz/i);
+    expect(body.messages[1].content).toContain('Années 70');
+    expect(body.messages[1].content).toContain('"mode":"theme"');
+  });
+
+  it('bascule sur Deezer quand iTunes ne renvoie rien', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const previews = previewFetch({ itunes: [], deezer: [deezerTrack()] });
+    const previewService = new PreviewService({ fetchFn: previews as unknown as typeof fetch });
+    const generator = new QuizGenerator({
+      apiKey: 'sk-test',
+      previewService,
+      fetchFn: llmFetch as unknown as typeof fetch,
+      maxRetries: 0,
+    });
+
+    const result = await generator.generate({ theme: 'Queen', count: 1 });
+    expect(result.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'deezer',
+      previewProviderId: '4091937401',
+      previewUrl: 'https://cdnt-preview.dzcdn.net/api/1/track/abc.mp3?hdnea=exp=9999999999',
+      artworkUrl: 'https://cdn-images.dzcdn.net/cover.jpg',
+    });
+    expect(previews.mock.calls.some(([u]) => String(u).includes('api.deezer.com/search'))).toBe(true);
+  });
+
+  it('ne retient pas un extrait officiel dont le titre/artiste ne correspond pas', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const youtubeSearch = vi.fn(async () => [{ videoId: 'fJ9rUzIMcZQ', title: 'Queen - Bohemian Rhapsody (Official Video)' }]);
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunes: [itunesTrack({ trackName: 'Autre chanson', artistName: 'Queen' })] },
+      youtubeSearch,
+    });
+
+    const result = await generator.generate({ theme: 'Queen', count: 1 });
+    expect(youtubeSearch).toHaveBeenCalledTimes(1);
+    expect(result.rounds[0]).toMatchObject({
+      audioSource: 'youtube',
+      youtube: 'fJ9rUzIMcZQ',
+      answerLabel: 'Queen — Bohemian Rhapsody',
+    });
+    expect(result.sources).toEqual({ preview: 0, youtube: 1 });
+  });
+
+  it('replie sur YouTube seulement sans extrait officiel et choisit une vidéo correspondante non dérivée', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const youtubeSearch = vi.fn(async () => [
+      { videoId: 'aaaaaaaaaaa', title: 'Queen - Bohemian Rhapsody (Karaoke Version)' },
+      { videoId: 'bad', title: 'Queen - Bohemian Rhapsody' },
+      { videoId: 'bbbbbbbbbbb', title: 'Autre titre totalement différent' },
+      { videoId: 'fJ9rUzIMcZQ', title: 'Queen - Bohemian Rhapsody (Official Video)' },
+    ]);
+    const generator = makeGenerator(llmFetch, { previews: {}, youtubeSearch });
+
+    const result = await generator.generate({ theme: 'Queen', count: 1, mode: 'song' });
+    expect(youtubeSearch).toHaveBeenCalledWith('Queen Bohemian Rhapsody');
+    const round = result.rounds[0];
+    expect(round).toMatchObject({
+      youtube: 'fJ9rUzIMcZQ',
+      audioSource: 'youtube',
+      durationSeconds: 20,
+      correctIndex: 0,
+    });
+    expect(round.previewProvider).toBeUndefined();
+    expect(round.previewUrl).toBeUndefined();
+  });
+
+  it('écarte un morceau sans source audio fiable et ne produit jamais de manche vide', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const youtubeSearch = vi.fn(async () => [{ videoId: 'bbbbbbbbbbb', title: 'Autre titre' }]);
+    const generator = makeGenerator(llmFetch, { previews: {}, youtubeSearch });
+    await expect(generator.generate({ theme: 'Inconnu', count: 1 })).rejects.toMatchObject({
+      name: 'NoRoundsGeneratedError',
+      skipped: expect.arrayContaining([
+        expect.objectContaining({
+          title: 'Bohemian Rhapsody',
+          reason: 'no_audio_source',
+        }),
+      ]),
+    });
+  });
+
+  it('marque youtube_failed quand la recherche YouTube échoue puis écarte le morceau', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const youtubeSearch = vi.fn(async () => {
+      throw new Error('quota');
+    });
+    const generator = makeGenerator(llmFetch, { previews: {}, youtubeSearch });
+    await expect(generator.generate({ theme: 'Queen', count: 1 })).rejects.toBeInstanceOf(
+      NoRoundsGeneratedError,
+    );
+    try {
+      await generator.generate({ theme: 'Queen', count: 1 });
+    } catch (err) {
+      expect((err as NoRoundsGeneratedError).skipped[0].reason).toBe('youtube_failed');
+    }
+  });
+
+  it('écarte les doublons de titre/artiste et les identifiants fournisseur déjà retenus', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          candidate(),
+          // Même morceau avec une casse/accents différents.
+          candidate({ title: 'BOHEMIAN RHAPSODY', artist: 'queen' }),
+          // Même identifiant iTunes résolu sous un autre intitulé côté LLM.
+          candidate({
+            title: 'Bohemian Rhapsody',
+            artist: 'Queen Tribute',
+            options: ['Bohemian Rhapsody', 'A', 'B', 'C'],
+            answerLabel: 'Queen Tribute — Bohemian Rhapsody',
+          }),
+        ]),
+      ),
+    );
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunes: [itunesTrack()] },
+      maxLlmCalls: 1,
+    });
+    const result = await generator.generate({ theme: 'Queen', count: 3 });
+    expect(result.rounds).toHaveLength(1);
+    expect(result.skipped.map((s) => s.reason)).toEqual(['duplicate', 'duplicate']);
+  });
+
+  it('écarte les QCM dont la bonne réponse ne correspond pas au titre ou devient dupliquée après résolution', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          candidate({ options: ['Autre titre', 'A', 'B', 'C'], correctIndex: 0 }),
+          // Le libellé canonique résolu « Queen — Bohemian Rhapsody » duplique un leurre.
+          candidate({ options: ['Bohemian Rhapsody', 'Queen — Bohemian Rhapsody', 'C', 'D'], correctIndex: 0 }),
+        ]),
+      ),
+    );
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunes: [itunesTrack()] },
+      maxLlmCalls: 1,
+    });
+    await expect(generator.generate({ theme: 'Queen', count: 1 })).rejects.toMatchObject({
+      name: 'NoRoundsGeneratedError',
+      skipped: expect.arrayContaining([
+        expect.objectContaining({ reason: 'invalid_llm_round' }),
+      ]),
+    });
+  });
+});
+
+describe('QuizGenerator — dédoublonnage et remplacement borné', () => {
+  it('remplit avec les candidats de réserve puis effectue au plus un appel de remplacement', async () => {
+    const first = envelope([
+      candidate({ title: 'Inconnu Un', artist: 'Nobody', options: ['Inconnu Un', 'A', 'B', 'C'], answerLabel: 'Nobody — Inconnu Un' }),
+      candidate({ title: 'Inconnu Deux', artist: 'Nobody', options: ['Inconnu Deux', 'A', 'B', 'C'], answerLabel: 'Nobody — Inconnu Deux' }),
+    ]);
+    const second = envelope([candidate()]);
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(llmReply(first))
+      .mockResolvedValueOnce(llmReply(second))
+      .mockResolvedValue(llmReply(envelope([candidate({ title: 'Jamais utilisé', artist: 'X', options: ['Jamais utilisé', 'A', 'B', 'C'], answerLabel: 'X — Jamais utilisé' })])));
+
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunes: [itunesTrack()] },
+      maxLlmCalls: 2,
+    });
+    const result = await generator.generate({ theme: 'Mix', count: 1 });
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(result.rounds).toHaveLength(1);
+    // Le second appel évite les morceaux déjà proposés et demande moins de candidats.
+    const secondBody = JSON.parse(String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body));
+    expect(secondBody.messages[1].content).toContain('Inconnu Un');
+    expect(secondBody.messages[1].content).toContain('Inconnu Deux');
+    expect(secondBody.messages[1].content).toContain('Propose 3 candidats');
+  });
+
+  it('ne dépasse pas maxLlmCalls même si le nombre demandé n est pas atteint', async () => {
+    const failed = envelope([
+      candidate({ title: 'Inconnu', artist: 'Nobody', options: ['Inconnu', 'A', 'B', 'C'], answerLabel: 'Nobody — Inconnu' }),
+    ]);
+    const llmFetch = vi.fn(async () => llmReply(failed));
+    const generator = makeGenerator(llmFetch, { previews: {}, maxLlmCalls: 2 });
+    await expect(generator.generate({ theme: 'Mix', count: 5 })).rejects.toBeInstanceOf(
+      NoRoundsGeneratedError,
+    );
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('conserve les manches déjà résolues si le remplacement LLM échoue', async () => {
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        llmReply(
+          envelope([
+            candidate(),
+            candidate({
+              title: 'Inconnu',
+              artist: 'Nobody',
+              options: ['Inconnu', 'A', 'B', 'C'],
+              answerLabel: 'Nobody — Inconnu',
+            }),
+          ]),
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse({ error: 'boom' }, 500));
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunes: [itunesTrack()] },
+      maxLlmCalls: 2,
+    });
+    const result = await generator.generate({ theme: 'Queen', count: 2 });
+    expect(result.rounds).toHaveLength(1);
+    expect(result.requestedCount).toBe(2);
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('QuizGenerator — appels LLM bornés et erreurs contrôlées', () => {
+  it('rejette un JSON invalide par LLMGenerationError', async () => {
+    const llmFetch = vi.fn(async () => rawLlmReply('oups pas du json'));
+    const generator = makeGenerator(llmFetch, { previews: {} });
+    await expect(generator.generate({ theme: 'Test', count: 1 })).rejects.toBeInstanceOf(
+      LLMGenerationError,
+    );
+  });
+
+  it('réessaie une erreur 429 puis réussit', async () => {
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'rate limit' }, 429))
+      .mockResolvedValueOnce(llmReply(envelope([candidate()])));
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunes: [itunesTrack()] },
+      maxRetries: 1,
+      maxLlmCalls: 1,
+    });
+    const result = await generator.generate({ theme: 'Queen', count: 1 });
+    expect(result.rounds).toHaveLength(1);
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('ne réessaie pas une erreur 401 et ne divulgue jamais la clé', async () => {
+    const llmFetch = vi.fn(async () => jsonResponse({ error: 'unauthorized' }, 401));
+    const generator = makeGenerator(llmFetch, { previews: {}, maxRetries: 2 });
+    await expect(generator.generate({ theme: 'Queen', count: 1 })).rejects.toMatchObject({
+      name: 'LLMGenerationError',
+      status: 401,
+      message: "Clé API du service d'IA refusée.",
+    });
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('retombe sans response_format si un endpoint compatible le refuse', async () => {
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('response_format is not supported', { status: 400 }))
+      .mockResolvedValueOnce(llmReply(envelope([candidate()])));
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunes: [itunesTrack()] },
+      maxRetries: 0,
+      maxLlmCalls: 1,
+    });
+    const result = await generator.generate({ theme: 'Queen', count: 1 });
+    expect(result.rounds).toHaveLength(1);
+    const secondBody = JSON.parse(String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body));
+    expect(secondBody.response_format).toBeUndefined();
+  });
+
+  it('borne le timeout et renvoie un message clair', async () => {
+    const llmFetch = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        }),
+    );
+    const generator = makeGenerator(llmFetch as unknown as ReturnType<typeof vi.fn>, {
+      previews: {},
+      maxRetries: 0,
+      timeoutMs: 10,
+    });
+    await expect(generator.generate({ theme: 'Queen', count: 1 })).rejects.toMatchObject({
+      name: 'LLMGenerationError',
+      message: "Le service d'IA n'a pas répondu à temps.",
+    });
+  });
+
+  it('nettoie le thème (longueur bornée) et remonte le titre demandé', async () => {
+    const llmFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      const user = String(body.messages[1].content);
+      expect(user.length).toBeLessThan(1000);
+      return llmReply(envelope([candidate()], 'Titre du LLM'));
+    });
+    const generator = makeGenerator(llmFetch as unknown as ReturnType<typeof vi.fn>, {
+      previews: { itunes: [itunesTrack()] },
+      maxLlmCalls: 1,
+    });
+    const result = await generator.generate({
+      theme: 'x'.repeat(500),
+      title: 'Mon titre',
+      count: 1,
+    });
+    expect(result.title).toBe('Mon titre');
+    expect(result.theme).toHaveLength(300);
+  });
+});

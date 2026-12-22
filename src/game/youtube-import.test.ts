@@ -4,6 +4,7 @@ import {
   cleanTitle,
   buildRoundsFromVideos,
   fetchPlaylistVideos,
+  searchYouTubeVideo,
   YouTubeImportError,
   type PlaylistVideo,
 } from './youtube-import';
@@ -200,5 +201,68 @@ describe('fetchPlaylistVideos', () => {
       json: async () => ({ error: { errors: [{ reason: 'quotaExceeded' }] } }),
     });
     await expect(fetchPlaylistVideos('PLxxxxxxxxxxxx', 'KEY', fake as any)).rejects.toBeInstanceOf(YouTubeImportError);
+  });
+});
+
+describe('searchYouTubeVideo', () => {
+  it('appelle search.list avec les bons paramètres et filtre les identifiants invalides', async () => {
+    let calledUrl = '';
+    const fake = async (url: string) => {
+      calledUrl = url;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: [
+            { id: { videoId: 'fJ9rUzIMcZQ' }, snippet: { title: 'Queen - Bohemian Rhapsody' } },
+            { id: { videoId: 'bad' }, snippet: { title: 'Identifiant invalide' } },
+            { id: { videoId: 'djV11Xbc914' }, snippet: { title: '   ' } },
+            { id: { videoId: 'djV11Xbc914' }, snippet: { title: 'a-ha - Take On Me' } },
+          ],
+        }),
+      };
+    };
+    const results = await searchYouTubeVideo('Queen Bohemian Rhapsody', 'YKEY', fake as any);
+    expect(results).toEqual([
+      { videoId: 'fJ9rUzIMcZQ', title: 'Queen - Bohemian Rhapsody' },
+      { videoId: 'djV11Xbc914', title: 'a-ha - Take On Me' },
+    ]);
+    const parsed = new URL(calledUrl);
+    expect(parsed.origin + parsed.pathname).toBe('https://www.googleapis.com/youtube/v3/search');
+    expect(parsed.searchParams.get('part')).toBe('snippet');
+    expect(parsed.searchParams.get('type')).toBe('video');
+    expect(parsed.searchParams.get('q')).toBe('Queen Bohemian Rhapsody');
+    expect(parsed.searchParams.get('key')).toBe('YKEY');
+  });
+
+  it('renvoie une liste vide pour une requête vide sans appeler le réseau', async () => {
+    let called = false;
+    const fake = async () => {
+      called = true;
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    expect(await searchYouTubeVideo('   ', 'KEY', fake as any)).toEqual([]);
+    expect(called).toBe(false);
+  });
+
+  it('mappe erreur HTTP et timeout en YouTubeImportError', async () => {
+    const quota = async () => ({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: { errors: [{ reason: 'quotaExceeded' }] } }),
+    });
+    await expect(searchYouTubeVideo('q', 'KEY', quota as any)).rejects.toMatchObject({
+      name: 'YouTubeImportError',
+      status: 403,
+      message: expect.stringMatching(/Quota YouTube/),
+    });
+
+    const hanging = (_url: string, init?: { signal?: AbortSignal }) =>
+      new Promise<never>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    await expect(
+      searchYouTubeVideo('q', 'KEY', hanging as any, { timeoutMs: 10 }),
+    ).rejects.toMatchObject({ name: 'YouTubeImportError', status: 504 });
   });
 });

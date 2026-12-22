@@ -23,6 +23,7 @@ import {
   importYoutubeSchema,
   previewSearchSchema,
   createQuizSchema,
+  generateQuizSchema,
   type CreateQuizInput,
 } from './validation';
 import {
@@ -36,9 +37,17 @@ import {
   parseYouTubePlaylistId,
   buildRoundsFromVideos,
   fetchPlaylistVideos,
+  searchYouTubeVideo,
   YouTubeImportError,
   type PlaylistVideo,
 } from './game/youtube-import';
+import {
+  QuizGenerator,
+  resolveAiGenerationConfig,
+  LLMGenerationError,
+  NoRoundsGeneratedError,
+  type YouTubeSearcher,
+} from './game/ai-quiz';
 import {
   loadAuthConfig,
   hashPassword,
@@ -106,6 +115,11 @@ export function buildServer(
     youtubeApiKey?: string;
     youtubeFetcher?: (playlistId: string) => Promise<PlaylistVideo[]>;
     previewService?: PreviewService;
+    openAiApiKey?: string;
+    openAiModel?: string;
+    openAiBaseUrl?: string;
+    llmFetch?: typeof fetch;
+    youtubeSearch?: YouTubeSearcher | null;
   } = {},
 ): BuiltServer {
   const app = express();
@@ -126,6 +140,32 @@ export function buildServer(
   const youtubeImportEnabled = Boolean(youtubeFetcher);
   const previewService = opts.previewService ?? new PreviewService();
 
+  // Génération IA : active seulement si OPENAI_API_KEY est fournie (ou injectée).
+  // La clé reste côté serveur ; l'UI n'apprend que le booléen `aiGeneration`.
+  const aiConfig = resolveAiGenerationConfig({
+    OPENAI_API_KEY: opts.openAiApiKey ?? process.env.OPENAI_API_KEY,
+    OPENAI_MODEL: opts.openAiModel ?? process.env.OPENAI_MODEL,
+    OPENAI_BASE_URL: opts.openAiBaseUrl ?? process.env.OPENAI_BASE_URL,
+  });
+  const aiGenerationEnabled = aiConfig.enabled;
+  const youtubeSearch: YouTubeSearcher | null =
+    'youtubeSearch' in opts
+      ? opts.youtubeSearch ?? null
+      : youtubeApiKey
+        ? (query: string) => searchYouTubeVideo(query, youtubeApiKey)
+        : null;
+  const quizGenerator =
+    aiConfig.enabled && aiConfig.apiKey
+      ? new QuizGenerator({
+          apiKey: aiConfig.apiKey,
+          model: aiConfig.model,
+          baseUrl: aiConfig.baseUrl,
+          fetchFn: opts.llmFetch,
+          previewService,
+          youtubeSearch,
+        })
+      : null;
+
   const sessionUserId = (req: Request): string | null => {
     const cookies = parseCookies(req.headers.cookie);
     return verifySession(cookies[SESSION_COOKIE], authConfig.sessionSecret)?.uid ?? null;
@@ -145,6 +185,7 @@ export function buildServer(
   const loginLimiter = createRateLimiter(10, 60_000);
   const registerLimiter = createRateLimiter(10, 60_000);
   const previewSearchLimiter = createRateLimiter(30, 60_000);
+  const aiGenerateLimiter = createRateLimiter(10, 60_000);
   const tooMany = (res: import('express').Response): void => {
     res.status(429).json({ error: 'too_many_requests', message: 'Trop de tentatives, réessaie dans une minute.' });
   };
@@ -178,7 +219,11 @@ export function buildServer(
       'Set-Cookie',
       buildSessionCookie(createSession(user.id, authConfig.sessionSecret), authConfig),
     );
-    res.status(201).json({ username: user.username, youtubeImport: youtubeImportEnabled });
+    res.status(201).json({
+      username: user.username,
+      youtubeImport: youtubeImportEnabled,
+      aiGeneration: aiGenerationEnabled,
+    });
   });
 
   app.post('/api/login', async (req, res) => {
@@ -194,7 +239,11 @@ export function buildServer(
       'Set-Cookie',
       buildSessionCookie(createSession(user.id, authConfig.sessionSecret), authConfig),
     );
-    res.json({ username: user.username, youtubeImport: youtubeImportEnabled });
+    res.json({
+      username: user.username,
+      youtubeImport: youtubeImportEnabled,
+      aiGeneration: aiGenerationEnabled,
+    });
   });
 
   app.post('/api/logout', (_req, res) => {
@@ -209,7 +258,11 @@ export function buildServer(
       res.status(401).json({ error: 'unauthenticated' });
       return;
     }
-    res.json({ username: user.username, youtubeImport: youtubeImportEnabled });
+    res.json({
+      username: user.username,
+      youtubeImport: youtubeImportEnabled,
+      aiGeneration: aiGenerationEnabled,
+    });
   });
 
   // Import « semi-automatique » d'une playlist YouTube -> brouillon de quiz que
@@ -295,6 +348,50 @@ export function buildServer(
         return;
       }
       res.status(502).json({ error: 'preview_unavailable', message: 'Recherche audio indisponible.' });
+    }
+  });
+
+  // Génération d'un quiz par IA -> brouillon éditable dans le constructeur.
+  // Le LLM ne fournit que des idées de morceaux/QCM ; le serveur vérifie chaque
+  // extrait (iTunes/Deezer en priorité, YouTube en dernier recours) avant de
+  // renvoyer une manche. Aucune manche sans audio n'est produite.
+  app.post('/api/quizzes/generate', requireAuth, async (req, res) => {
+    if (!aiGenerateLimiter(req)) { tooMany(res); return; }
+    if (!quizGenerator) {
+      res.status(503).json({
+        error: 'ai_generation_disabled',
+        message: "La génération de quiz par IA n'est pas configurée sur ce serveur (variable OPENAI_API_KEY).",
+      });
+      return;
+    }
+    const parsed = generateQuizSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'invalid_input',
+        message: parsed.error.issues[0]?.message ?? 'Requête invalide.',
+      });
+      return;
+    }
+    try {
+      const result = await quizGenerator.generate(parsed.data);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof NoRoundsGeneratedError) {
+        res.status(422).json({
+          error: 'no_rounds_generated',
+          message: err.message,
+          skipped: err.skipped,
+        });
+        return;
+      }
+      if (err instanceof LLMGenerationError) {
+        res.status(502).json({ error: 'ai_generation_failed', message: err.message });
+        return;
+      }
+      res.status(502).json({
+        error: 'ai_generation_failed',
+        message: "Échec de la génération par IA.",
+      });
     }
   });
 

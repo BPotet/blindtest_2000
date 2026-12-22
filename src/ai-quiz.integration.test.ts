@@ -1,0 +1,372 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import type { AddressInfo } from 'node:net';
+import { buildServer, type BuiltServer } from './server';
+import { hashPassword, type AuthConfig } from './auth';
+import { PreviewService } from './game/previews';
+
+const authConfig: AuthConfig = {
+  adminUsername: 'admin',
+  adminPassword: 'admin',
+  sessionSecret: 'secret-de-test',
+  secureCookies: false,
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function itunesTrack() {
+  return {
+    wrapperType: 'track',
+    kind: 'song',
+    trackId: 111,
+    trackName: 'Bohemian Rhapsody',
+    artistName: 'Queen',
+    collectionName: 'A Night At The Opera',
+    artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/abc/100x100bb.jpg',
+    previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a',
+    trackTimeMillis: 355000,
+  };
+}
+
+function llmEnvelope(rounds: unknown[], title = 'Quiz IA') {
+  return {
+    choices: [
+      {
+        message: {
+          content: JSON.stringify({ title, rounds }),
+        },
+      },
+    ],
+  };
+}
+
+function candidate(overrides: Record<string, unknown> = {}) {
+  return {
+    title: 'Bohemian Rhapsody',
+    artist: 'Queen',
+    question: 'Quel est ce morceau ?',
+    options: ['Bohemian Rhapsody', 'We Will Rock You', "Don't Stop Me Now", 'Under Pressure'],
+    correctIndex: 0,
+    answerLabel: 'Queen — Bohemian Rhapsody',
+    ...overrides,
+  };
+}
+
+const takeOnMe = candidate({
+  title: 'Take On Me',
+  artist: 'a-ha',
+  options: ['Take On Me', 'The Sun Always Shines on T.V.', 'Hunting High and Low', 'Cry Wolf'],
+  answerLabel: 'a-ha — Take On Me',
+});
+
+const unknownTrack = candidate({
+  title: 'Morceau Introuvable',
+  artist: 'Artiste Inconnu',
+  options: ['Morceau Introuvable', 'A', 'B', 'C'],
+  answerLabel: 'Artiste Inconnu — Morceau Introuvable',
+});
+
+async function login(port: number): Promise<string> {
+  const res = await fetch(`http://localhost:${port}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'admin' }),
+  });
+  return (/bt_session=[^;]+/.exec(res.headers.get('set-cookie') ?? '') ?? [''])[0];
+}
+
+describe('Génération IA — désactivée sans OPENAI_API_KEY', () => {
+  let server: BuiltServer;
+  let port: number;
+  let cookie: string;
+
+  beforeAll(async () => {
+    server = buildServer({ authConfig, openAiApiKey: '' });
+    await server.quizRepo.upsertUser('admin', hashPassword('admin'));
+    await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
+    port = (server.httpServer.address() as AddressInfo).port;
+    cookie = await login(port);
+  });
+
+  afterAll(async () => {
+    server.io.close();
+    await new Promise<void>((resolve) => server.httpServer.close(() => resolve()));
+  });
+
+  it('expose aiGeneration:false via /api/me et la connexion, sans clé', async () => {
+    const me = await fetch(`http://localhost:${port}/api/me`, { headers: { Cookie: cookie } });
+    const meBody = (await me.json()) as Record<string, unknown>;
+    expect(meBody.aiGeneration).toBe(false);
+    expect(meBody.youtubeImport).toBe(false);
+    expect(JSON.stringify(meBody)).not.toContain('OPENAI');
+
+    const badRegister = await fetch(`http://localhost:${port}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'disabledhost', password: 'motdepasse1' }),
+    });
+    expect(badRegister.status).toBe(201);
+    const regBody = (await badRegister.json()) as Record<string, unknown>;
+    expect(regBody.aiGeneration).toBe(false);
+
+    const relogin = await fetch(`http://localhost:${port}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'admin' }),
+    });
+    expect(((await relogin.json()) as Record<string, unknown>).aiGeneration).toBe(false);
+  });
+
+  it('exige l authentification puis répond 503 avec un message clair', async () => {
+    const unauth = await fetch(`http://localhost:${port}/api/quizzes/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ theme: 'Années 80' }),
+    });
+    expect(unauth.status).toBe(401);
+
+    const res = await fetch(`http://localhost:${port}/api/quizzes/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ theme: 'Années 80' }),
+    });
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.error).toBe('ai_generation_disabled');
+    expect(String(body.message)).toMatch(/OPENAI_API_KEY/);
+  });
+});
+
+describe('Génération IA — rate limit', () => {
+  let server: BuiltServer;
+  let port: number;
+  let cookie: string;
+
+  beforeAll(async () => {
+    server = buildServer({ authConfig, openAiApiKey: '' });
+    await server.quizRepo.upsertUser('admin', hashPassword('admin'));
+    await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
+    port = (server.httpServer.address() as AddressInfo).port;
+    cookie = await login(port);
+  });
+
+  afterAll(async () => {
+    server.io.close();
+    await new Promise<void>((resolve) => server.httpServer.close(() => resolve()));
+  });
+
+  it('limite les générations à 10 par minute et par IP', async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 11; i += 1) {
+      const res = await fetch(`http://localhost:${port}/api/quizzes/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ theme: 'Années 80' }),
+      });
+      statuses.push(res.status);
+    }
+    expect(statuses.slice(0, 10)).toEqual(Array(10).fill(503));
+    expect(statuses[10]).toBe(429);
+  });
+});
+
+describe('Génération IA — serveur configuré', () => {
+  let server: BuiltServer;
+  let port: number;
+  let cookie: string;
+  let llmMode: 'success' | 'unauthorized' | 'no_rounds';
+  const llmFetch = vi.fn();
+  const youtubeSearch = vi.fn();
+  const previewFetch = vi.fn();
+
+  beforeAll(async () => {
+    previewFetch.mockImplementation(async (input: string | URL | Request) => {
+      const url = String(input);
+      const decoded = decodeURIComponent(url);
+      if (decoded.includes('itunes.apple.com/search')) {
+        return jsonResponse({ results: decoded.toLowerCase().includes('bohemian') ? [itunesTrack()] : [] });
+      }
+      if (decoded.includes('deezer.com/search')) {
+        return jsonResponse({ data: [] });
+      }
+      throw new Error(`URL de preview inattendue : ${url}`);
+    });
+    youtubeSearch.mockImplementation(async (query: string) => {
+      if (query.toLowerCase().includes('take on me')) {
+        return [{ videoId: 'djV11Xbc914', title: 'a-ha - Take On Me (Official Video)' }];
+      }
+      return [];
+    });
+    llmFetch.mockImplementation(async () => {
+      if (llmMode === 'unauthorized') return jsonResponse({ error: 'unauthorized' }, 401);
+      if (llmMode === 'no_rounds') return jsonResponse(llmEnvelope([unknownTrack]));
+      return jsonResponse(llmEnvelope([candidate(), takeOnMe]));
+    });
+
+    const previewService = new PreviewService({
+      fetchFn: previewFetch as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    server = buildServer({
+      authConfig,
+      openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
+      openAiModel: 'gpt-test',
+      openAiBaseUrl: 'https://llm.example/v1',
+      llmFetch: llmFetch as unknown as typeof fetch,
+      youtubeSearch,
+      previewService,
+    });
+    await server.quizRepo.upsertUser('admin', hashPassword('admin'));
+    await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
+    port = (server.httpServer.address() as AddressInfo).port;
+    cookie = await login(port);
+  });
+
+  beforeEach(() => {
+    llmMode = 'success';
+    llmFetch.mockClear();
+    youtubeSearch.mockClear();
+  });
+
+  afterAll(async () => {
+    server.io.close();
+    await new Promise<void>((resolve) => server.httpServer.close(() => resolve()));
+  });
+
+  const generate = (body: unknown, withCookie = true) =>
+    fetch(`http://localhost:${port}/api/quizzes/generate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(withCookie ? { Cookie: cookie } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  it('indique aiGeneration:true via /api/me', async () => {
+    const me = await fetch(`http://localhost:${port}/api/me`, { headers: { Cookie: cookie } });
+    const body = (await me.json()) as Record<string, unknown>;
+    expect(body.aiGeneration).toBe(true);
+  });
+
+  it('valide l entrée avant tout appel LLM (400)', async () => {
+    const tooShort = await generate({ theme: 'x' });
+    expect(tooShort.status).toBe(400);
+    const tooLong = await generate({ theme: 'x'.repeat(301) });
+    expect(tooLong.status).toBe(400);
+    const badCount = await generate({ theme: 'Années 80', count: 21 });
+    expect(badCount.status).toBe(400);
+    const badDuration = await generate({ theme: 'Années 80', durationSeconds: 31 });
+    expect(badDuration.status).toBe(400);
+    expect(llmFetch).not.toHaveBeenCalled();
+  });
+
+  it('renvoie un brouillon preview + repli YouTube, puis persiste via /api/quizzes', async () => {
+    const res = await generate({
+      theme: 'Tubes pop',
+      mode: 'theme',
+      count: 2,
+      durationSeconds: 18,
+      title: 'Mon quiz IA',
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body).toMatchObject({
+      title: 'Mon quiz IA',
+      theme: 'Tubes pop',
+      mode: 'theme',
+      requestedCount: 2,
+      count: 2,
+      sources: { preview: 1, youtube: 1 },
+      skipped: [],
+    });
+    expect(body.rounds).toHaveLength(2);
+    expect(body.rounds[0]).toMatchObject({
+      youtube: '',
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '111',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a',
+      artworkUrl: 'https://is1-ssl.mzstatic.com/image/thumb/abc/300x300bb.jpg',
+      previewTitle: 'Bohemian Rhapsody',
+      previewArtist: 'Queen',
+      durationSeconds: 18,
+      answerLabel: 'Queen — Bohemian Rhapsody',
+      correctIndex: 0,
+    });
+    expect(body.rounds[1]).toMatchObject({
+      youtube: 'djV11Xbc914',
+      audioSource: 'youtube',
+      durationSeconds: 18,
+      answerLabel: 'a-ha — Take On Me',
+      correctIndex: 0,
+    });
+    expect(body.rounds[1].options).toContain('a-ha — Take On Me');
+    expect(body.rounds[1].previewUrl).toBeUndefined();
+
+    // La requête LLM porte bien le modèle/URL configurés et le thème en donnée.
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+    const [llmUrl, llmInit] = llmFetch.mock.calls[0] as [string, RequestInit];
+    expect(llmUrl).toBe('https://llm.example/v1/chat/completions');
+    expect(JSON.parse(String(llmInit.body)).model).toBe('gpt-test');
+    // Jamais de clé dans la réponse HTTP.
+    expect(JSON.stringify(body)).not.toContain('sk-test-ne-doit-pas-fuiter');
+
+    // Enregistrement via le flux existant : les champs preview/YouTube sont persistés.
+    const saved = await fetch(`http://localhost:${port}/api/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: body.title, rounds: body.rounds }),
+    });
+    expect(saved.status).toBe(201);
+    const { id } = (await saved.json()) as { id: string };
+    const loaded = (await (
+      await fetch(`http://localhost:${port}/api/quizzes/${id}`, { headers: { Cookie: cookie } })
+    ).json()) as any;
+    expect(loaded.rounds).toHaveLength(2);
+    expect(loaded.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '111',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a',
+      artworkUrl: 'https://is1-ssl.mzstatic.com/image/thumb/abc/300x300bb.jpg',
+      durationSeconds: 18,
+    });
+    expect(loaded.rounds[1]).toMatchObject({
+      youtubeId: 'djV11Xbc914',
+      answerLabel: 'a-ha — Take On Me',
+    });
+    expect(loaded.rounds[1].previewProvider).toBeUndefined();
+  });
+
+  it('répond 502 si le service IA renvoie une erreur, sans fuiter la clé', async () => {
+    llmMode = 'unauthorized';
+    const res = await generate({ theme: 'Années 90', count: 1 });
+    expect(res.status).toBe(502);
+    const text = await res.text();
+    expect(text).toContain('ai_generation_failed');
+    expect(text).not.toContain('sk-test-ne-doit-pas-fuiter');
+  });
+
+  it('répond 422 avec les morceaux écartés quand aucun audio vérifié n est trouvé', async () => {
+    llmMode = 'no_rounds';
+    const res = await generate({ theme: 'Thème sans audio', count: 1 });
+    expect(res.status).toBe(422);
+    const body = (await res.json()) as any;
+    expect(body.error).toBe('no_rounds_generated');
+    expect(Array.isArray(body.skipped)).toBe(true);
+    expect(body.skipped.length).toBeGreaterThan(0);
+    expect(body.skipped[0]).toMatchObject({
+      title: 'Morceau Introuvable',
+      artist: 'Artiste Inconnu',
+    });
+    expect(['no_audio_source', 'duplicate']).toContain(body.skipped[0].reason);
+    expect(res.status).not.toBe(200);
+    // Le brouillon n'a évidemment produit aucune manche.
+    expect(body.rounds).toBeUndefined();
+  });
+});
