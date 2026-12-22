@@ -41,8 +41,22 @@ inclus et ce qui viendra ensuite.
   l'hôte coupe le son de son écran pour éviter l'écho. La vidéo reste **masquée**
   (audio seul). Désactivé par défaut : sans cette option, aucun identifiant vidéo
   n'est envoyé aux joueurs (pas de spoiler possible).
+- **Validation YouTube avant enregistrement** : chaque vidéo YouTube est
+  contrôlée côté serveur (lecture intégrée autorisée + piste audio détectée)
+  avant d'être acceptée. Le constructeur affiche un état clair (vérification,
+  lisible avec son, refusée, non vérifiée) et **bloque l'enregistrement et
+  l'aperçu** d'une vidéo illisible, privée, sans son ou interdite en intégration.
+  Si la vérification est incertaine (réseau, timeout, mur anti-bot), l'hôte est
+  **averti explicitement** que le son n'a pas pu être confirmé — jamais présenté
+  comme vérifié — et peut tout de même enregistrer. Pendant la partie, le lecteur
+  de l'hôte force le **son non muet**, détecte l'autoplay bloqué et les erreurs
+  YouTube (message + boutons Réessayer / Continuer sans son), et le lecteur caché
+  des joueurs suit le même contrat. Voir
+  [Validation YouTube](#-validation-de-lecture-youtube).
 - **Aperçu des extraits dans le constructeur** : un bouton **▶️ Aperçu** par
   manche joue l'extrait au bon timestamp, pour se rappeler quel est le morceau.
+  Pour une manche YouTube, l'aperçu vérifie d'abord la lecture et refuse une
+  vidéo dont le son n'est pas vérifiable comme lisible.
 - **Extraits officiels 30 s (iTunes / Deezer)** : dans le constructeur, l'hôte
   peut aussi **rechercher un morceau par titre/artiste**, choisir un extrait
   officiel, l'écouter directement dans l'éditeur, puis l'enregistrer sur la
@@ -200,7 +214,12 @@ point de départ et la durée. L'app :
    toute la playlist, puis crée **une manche par morceau** avec un QCM : bonne
    réponse = le titre, mauvaises réponses = **3 autres titres tirés de toute la
    playlist importée** (pas seulement des morceaux joués), à des positions
-   mélangées.
+   mélangées ;
+4. **vérifie chaque vidéo côté serveur** (lisible dans un lecteur intégré et
+   piste audio détectée). Les vidéos refusées **ou non vérifiables** sont
+   **écartées** et signalées à l'hôte (titres + raisons dans la liste des vidéos
+   écartées, note du brouillon et toast). Si aucune vidéo n'est lisible avec son,
+   l'import répond 422 avec le détail des vidéos écartées.
 
 Deux boutons, selon que l'hôte veut ou non connaître le contenu :
 
@@ -224,7 +243,9 @@ v3** → **Credentials → Create credentials → API key** → copie la clé. S
 seul l'import est masqué.)
 
 > La playlist doit être **publique ou non répertoriée** (pas privée). L'appel ne
-> fait que **lire la liste des vidéos** : rien n'est téléchargé.
+> fait que **lire la liste des vidéos** : rien n'est téléchargé. Une vidéo sans
+> piste audio, privée, supprimée, en direct, interdite en intégration ou non
+> vérifiable est écartée de l'import.
 
 ## 🤖 Génération de quiz par IA
 
@@ -282,7 +303,10 @@ image vérifiée) avant de renvoyer un brouillon.
   n'est trouvé**, repli sur une recherche **YouTube Data API v3** (ID vidéo à 11
   caractères validé). Les candidats épuisés sont signalés dans `skipped` avec
   une raison (`invalid_llm_round`, `duplicate`, `no_audio_source`,
-  `youtube_failed`) et un détail. Pour couvrir jusqu'à 100 manches sans dépasser la limite de sortie du
+  `youtube_failed`, `youtube_unavailable`) et un détail. Un repli YouTube n'est
+  retenu que si la vidéo passe la **validation serveur** (lecture intégrée +
+  piste audio détectée) : une vidéo illisible, sans son ou non vérifiable est
+  écartée avec `youtube_unavailable`, jamais conservée sans preuve. Pour couvrir jusqu'à 100 manches sans dépasser la limite de sortie du
   LLM, le serveur demande des lots bornés (au plus 15 candidats par appel) avec
   un timeout de 45 s par tentative, une liste `avoid` complète des morceaux déjà
   tentés (sans troncature à 25) et un nombre d'appels plafonné et proportionné à
@@ -470,6 +494,64 @@ par la conversation :
 > mêmes extraits officiels/YouTube que le reste de l'app). Sur Render, ajoute
 > `OPENAI_API_KEY` (et éventuellement `YOUTUBE_API_KEY`) dans **Environment**.
 
+## ✅ Validation de lecture YouTube
+
+Parce qu'un lecteur YouTube peut afficher un cadre noir, être muet ou refuser la
+lecture intégrée sans prévenir, la playlist **ne se contente plus d'un ID à 11
+caractères valide** : la lecture et la piste audio sont vérifiées.
+
+- **Côté serveur** (`src/game/youtube-availability.ts`) :
+  - `POST /api/youtube/verify` (hôte connecté, limité en débit) vérifie une URL ou
+    un ID et renvoie `{ videoId, ok, verified, code, message, title?, hasAudio?,
+    playableInEmbed? }` ;
+  - quand `YOUTUBE_API_KEY` est configurée, l'API **YouTube Data v3**
+    (`videos.list`) détecte de façon fiable les vidéos privées/supprimées, les
+    directs, `embeddable: false` et les uploads en échec ;
+  - la page publique `watch?v=…` est aussi inspectée (`ytInitialPlayerResponse`) :
+    `playabilityStatus` + formats `streamingData` (piste `audio/…`) confirment
+    l'autorisation d'intégration et la présence d'une piste audio, même sans clé
+    API ;
+  - les créations/mises à jour de quiz (`POST`/`PUT /api/quizzes`) refusent en
+    **422** (`youtube_unavailable` + `issues` par manche) toute vidéo dont le
+    refus est **définitif** (`invalid_id`, `not_found`, `private`, `embed_disabled`,
+    `no_audio`, `live`, `unplayable`, `age_restricted`). Les verdicts incertains
+    (`timeout`, `unreachable`, `unverifiable`) sont renvoyés dans `warnings` et
+    **n'empêchent pas** l'enregistrement ;
+  - l'import de playlist et le repli YouTube de l'IA **écartent** les vidéos
+    refusées ou non vérifiables (raison `youtube_unavailable` côté IA).
+- **Dans le constructeur** : à côté du lien YouTube, un bouton **🔍 Vérifier**
+  (et une vérification automatique après la saisie) affiche l'un des états
+  `.r-yt-status` : vérification en cours, **✓ lisible avec son — piste audio
+  détectée**, **✕ refusée** (message précis), ou **⚠ son non vérifié**. Une
+  manche avec extrait officiel reste prioritaire : la vidéo YouTube n'est pas
+  utilisée et n'est pas vérifiée. L'enregistrement attend les vérifications en
+  cours, **bloque** les refus définitifs (toast manche par manche) et **avertit**
+  si le son n'a pas pu être confirmé. Les manches issues de l'import ou de l'IA
+  (déjà validées serveur) arrivent marquées comme vérifiées.
+- **Aperçu** : **▶️ Aperçu** vérifie d'abord la vidéo, refuse un refus définitif,
+  avertit si non vérifiée, puis ouvre le lecteur embarqué avec un lien direct
+  vers YouTube en secours.
+- **Pendant la partie** :
+  - hôte : le lecteur force `unMute()` + volume 100 quand le son global est
+    actif (`mute: 0`, `playsinline: 1`), n'ouvre la manche qu'à l'événement
+    `PLAYING`, détecte l'**autoplay bloqué** après 2,5 s (overlay « Le navigateur
+    a bloqué la lecture automatique… » + bouton **🔈 Appuie ici pour lancer le
+    son**), et sur `onError` affiche un message explicite avec **↻ Réessayer** et
+    **Continuer sans son** (la manche démarre sans son après un court délai pour
+    ne pas bloquer la partie) ;
+  - joueur (option « son sur les téléphones ») : lecteur caché forcé non muet,
+    même détection d'erreur avec libellé clair et bouton **↻ Réessayer le son**,
+    et bouton de secours si l'autoplay mobile est bloqué.
+
+**Limite assumée** : cette validation prouve l'autorisation d'intégration et la
+**présence d'une piste audio dans les métadonnées** du lecteur, pas une sortie
+acoustique réelle (un navigateur, un appareil ou une extension peut encore couper
+ou bloquer le son). C'est pourquoi la lecture en direct reste contrôlée
+(`PLAYING` / `onError`) avec messages et replis visibles, et pourquoi l'hôte doit
+utiliser **▶️ Aperçu** pour confirmer à l'oreille. Sur une IP de datacenter,
+YouTube peut aussi imposer un mur anti-bot : le verdict est alors explicitement
+**non vérifié**, jamais « lisible avec son ».
+
 ## 🎧 Extraits officiels 30 s (iTunes / Deezer)
 
 En complément de YouTube, chaque manche peut référencer un **extrait officiel de
@@ -533,17 +615,21 @@ npm run typecheck # vérification TypeScript
 ```
 
 - **Unitaires** : logique de scoring, génération de codes non ambigus, parsing des
-  liens YouTube, moteur de partie (lobby, verrouillage au 1er tap, scoring
-  cumulé, reconnexion, isolation des salles), résolveur d'extraits iTunes/Deezer
-  (filtrage des covers, cache, timeouts, erreurs, rafraîchissement Deezer),
-  validation des manches preview et mapping du formulaire.
+  liens YouTube, validateur de disponibilité YouTube (statuts, piste audio,
+  embed, mur anti-bot localisé, cache, timeouts/erreurs), moteur de partie
+  (lobby, verrouillage au 1er tap, scoring cumulé, reconnexion, isolation des
+  salles), résolveur d'extraits iTunes/Deezer (filtrage des covers, cache,
+  timeouts, erreurs, rafraîchissement Deezer), validation des manches preview et
+  mapping du formulaire.
 - **Intégration** : une partie complète jouée via de vrais clients Socket.IO
   (création de salle, arrivée de 2 joueurs, réponses, scoring serveur, classement,
   isolation de deux salles simultanées), l'authentification hôte et le CRUD des
   playlists (HTTP), l'endpoint de recherche preview et la persistance/hydratation/
   rafraîchissement des extraits au démarrage et au replay.
   Les tests unitaires du générateur IA (`src/game/ai-quiz.test.ts`) mockent
-  `fetch` (aucun appel réseau réel).
+  `fetch` (aucun appel réseau réel). Les e2e `e2e/youtube-validation.spec.ts`
+  couvrent les états du constructeur, l'import avec vidéos écartées, la lecture
+  hôte non muette / autoplay bloqué / erreur et le lecteur caché du joueur.
 - **Charge** : `src/load.test.ts` fait jouer **40 joueurs simultanés** sur une
   manche complète et vérifie le classement.
 - **Intégration IA** : `src/ai-quiz.integration.test.ts` couvre l'endpoint

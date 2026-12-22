@@ -122,6 +122,31 @@ les surfaces).
   brouillon généré en mode image affiche l'image, son aperçu, les options et
   la réponse sans extrait audio ; les cartes restent accessibles avec leurs
   libellés explicites et ne débordent pas à 375×812.
+- **Validation YouTube (constructeur, aperçu, partie)** :
+  - dans chaque carte de manche, la rangée `.r-yt-row` regroupe le champ
+    `.r-yt`, le bouton `.r-yt-check` (**🔍 Vérifier**, ≥ 44 px, désactivé pendant
+    la vérification, `aria-busy`) et **▶️ Aperçu** ; juste dessous,
+    `.r-yt-status` (`role="status"`, `aria-live="polite"`) affiche un état
+    explicite et coloré **jamais par la couleur seule** : `.r-yt-status--checking`
+    (⏳ vérification en cours), `--ok` (✓ lisible avec son — piste audio
+    détectée), `--rejected` (✕ message français précis), `--unverified`
+    (⚠ son non vérifié : réseau, timeout ou mur anti-bot), `--idle` (non
+    vérifiée / extrait officiel prioritaire) ; les textes restent lisibles dans
+    les thèmes sombre et clair ;
+  - l'import affiche `#import-skipped` (liste à puces des vidéos écartées avec
+    titre + raison) sous `#import-error` en cas d'échec 422, et une note
+    `#builder-draft-note` + toast résument les vidéos écartées en mode relecture ;
+  - la modale d'aperçu `#preview-modal` affiche `#preview-note` (rappel autoplay /
+    silence) et le lien de secours `#preview-open-youtube` ;
+  - sur l'écran de manche hôte, `#yt-stage-overlay` (`role="status"`,
+    `aria-live="assertive"`) superpose un message et jusqu'à trois actions
+    explicites : `#yt-unlock-btn` (autoplay bloqué), `#yt-retry-btn` (réessayer),
+    `#yt-continue-btn` (continuer sans son) ;
+  - sur le téléphone joueur, l'option « son sur les téléphones » affiche
+    `#player-audio-label` (état clair : « Son en cours… » ou message d'erreur
+    ⚠️) et le bouton de secours/réessai `#player-audio-btn`
+    (« 🔊 Appuie pour lancer le son » / « ↻ Réessayer le son », masqué quand le
+    son joue réellement).
 - **Assistant IA du constructeur** : section `#ai-chat` placée entre le titre
   du quiz et les manches. En-tête `#ai-chat-title` + badge `#ai-chat-badge`
   (`Indisponible` sans `OPENAI_API_KEY`, notice `#ai-chat-unavailable` et
@@ -182,6 +207,10 @@ les surfaces).
   (`Manche N : …`, `Il faut au moins une manche.`, `💾 Enregistrer le quiz`,
   `💾 Mettre à jour`, `💾 Enregistrement…`), `🎧 Son du blindtest`, décompte
   `Prochaine chanson dans N…`, question par défaut `Quel est ce morceau ?`.
+- Validation YouTube : `✓ Lisible avec son — piste audio détectée.`,
+  `⚠ Son non vérifié : …`, `✕ …`, `🔈 Le navigateur a bloqué la lecture
+  automatique de la vidéo.`, `↻ Réessayer`, `Continuer sans son`,
+  `↻ Réessayer le son`.
 - Messages d'état courts, sans ponctuation superflue, avec un seul message
   actif à la fois sur le téléphone joueur.
 

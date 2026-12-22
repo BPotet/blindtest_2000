@@ -103,11 +103,16 @@ et créer une manche `preview` (`previewProvider`, `previewProviderId`,
 `previewUrl` fraîche, `artworkUrl`, `audioSource: "preview"`) sans
 retélécharger ni stocker d'audio. Uniquement si aucun extrait officiel
 correspondant n'est trouvé, le serveur SHALL tenter une recherche YouTube Data
-API (si `YOUTUBE_API_KEY` est disponible) et retenir une vidéo réelle dont le
-titre correspond au candidat (`audioSource: "youtube"`). Sans source fiable, le
-morceau SHALL être écarté avec sa raison et ne jamais produire de manche sans
-audio. En mode image, la résolution audio (et les appels preview/YouTube) n'est
-jamais déclenchée.
+API (si `YOUTUBE_API_KEY` est disponible), retenir une vidéo réelle dont le
+titre correspond au candidat **et** valider sa lecture intégrée + la présence
+d'une piste audio via le validateur YouTube serveur (`youtube-availability`).
+Une vidéo dont la lecture est refusée (sans son, privée, interdite en
+intégration, direct, supprimée) ou **non vérifiable** ne SHALL jamais être
+retenue : le candidat est écarté (`youtube_unavailable` si la validation refuse
+ou reste incertaine, `youtube_failed` si la recherche YouTube échoue). Sans
+source fiable, le morceau SHALL être écarté avec sa raison et ne jamais produire
+de manche sans audio. En mode image, la résolution audio (et les appels
+preview/YouTube) n'est jamais déclenchée.
 
 #### Scenario: Extrait officiel prioritaire
 - **WHEN** le candidat correspond à un résultat iTunes ou Deezer
@@ -115,12 +120,19 @@ jamais déclenchée.
 
 #### Scenario: Repli YouTube
 - **WHEN** aucun extrait officiel correspondant n'est trouvé et que la recherche
-  YouTube renvoie une vidéo correspondante
+  YouTube renvoie une vidéo correspondante dont la validation confirme lecture
+  intégrée et piste audio
 - **THEN** une manche YouTube est créée avec l'identifiant fourni par l'API
+
+#### Scenario: Repli YouTube refusé ou non vérifiable
+- **WHEN** la vidéo YouTube candidate est sans piste audio, privée, interdite en
+  intégration, ou que la validation reste incertaine (timeout, anti-bot, réseau)
+- **THEN** la manche n'est pas retenue et le candidat est signalé dans `skipped`
+  avec `reason: "youtube_unavailable"` et un détail contrôlé
 
 #### Scenario: Aucune source audio (mode audio)
 - **WHEN** en mode audio, ni les extraits officiels ni YouTube ne trouvent de
-  source fiable
+  source fiable et vérifiée
 - **THEN** le candidat est écarté avec une raison et aucune manche sans audio
   n'est renvoyée ; si aucune manche audio n'a pu être résolue, l'endpoint
   répond 422

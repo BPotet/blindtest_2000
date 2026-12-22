@@ -57,6 +57,38 @@ la spec `audio-previews`.
 - **THEN** l'audio joue, le minuteur démarre à la durée configurée, et la
   pochette s'affiche au résultat sur l'hôte, l'écran public et le joueur
 
+### Requirement: Lecture YouTube fiable et non muette
+Pour une manche YouTube, le lecteur de l'hôte SHALL forcer le son explicite
+(`unMute()` + volume 100 quand le son global est actif, `mute: 0`,
+`playsinline: 1`), n'ouvrir la manche qu'au signal `PLAYING` réel, détecter
+l'autoplay bloqué (overlay explicite avec bouton pour lancer le son) et les
+erreurs du lecteur (`onError` : message clair + « Réessayer » + « Continuer sans
+son »), avec un repli automatique de la manche sans son après un court délai
+pour ne pas bloquer la partie. Le lecteur caché des joueurs (option « son sur les
+téléphones ») SHALL appliquer le même son non muet et signaler une erreur avec un
+bouton « Réessayer le son » ; si l'autoplay mobile est bloqué, un bouton de
+secours reste visible.
+
+#### Scenario: Démarrage non muet chez l'hôte
+- **WHEN** l'hôte démarre une manche YouTube avec le son global actif
+- **THEN** le lecteur est créé avec `mute: 0`/`playsinline: 1`, reçoit `unMute()`
+  et un volume 100, et la manche ne démarre qu'au `PLAYING` effectif
+
+#### Scenario: Autoplay bloqué visible
+- **WHEN** le navigateur bloque la lecture automatique de la vidéo
+- **THEN** un overlay explique le blocage, propose « Appuie ici pour lancer le
+  son » et le minuteur reste en attente tant que la lecture n'a pas démarré
+
+#### Scenario: Erreur YouTube avec poursuite de la partie
+- **WHEN** le lecteur signale une erreur (`onError`)
+- **THEN** un message explicite et les boutons « Réessayer » / « Continuer sans
+  son » sont affichés, et la manche démarre sans son après un court délai
+
+#### Scenario: Erreur du son caché chez le joueur
+- **WHEN** le lecteur caché du joueur reçoit une erreur YouTube
+- **THEN** un libellé clair et le bouton « Réessayer le son » sont affichés ;
+  un nouvel essai réussi affiche « Son en cours… » et masque le bouton
+
 ### Requirement: Scoring serveur-autoritaire
 Les points SHALL être calculés **uniquement à partir d'horodatages serveur**
 (base + bonus de vitesse), jamais d'une valeur envoyée par le client.
