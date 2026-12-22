@@ -30,7 +30,7 @@
           <button id="tab-register" type="button" class="chip-btn">Créer un compte</button>
         </div>
         <h1 id="login-heading">Connexion hôte</h1>
-        <p class="muted" id="login-sub">Connecte-toi pour retrouver tes playlists.</p>
+        <p class="muted" id="login-sub">Connecte-toi pour retrouver tes quiz.</p>
         <label for="login-username">Identifiant</label>
         <input id="login-username" autocomplete="username" placeholder="ton pseudo d'hôte" />
         <label for="login-password">Mot de passe</label>
@@ -57,8 +57,8 @@
 
       <div class="card">
         <div class="btn-row">
-          <button id="toggle-builder" class="btn btn--ghost">➕ Créer mon propre quiz</button>
-          <button id="toggle-import" class="btn btn--ghost" style="display:none;">📥 Importer une playlist YouTube</button>
+          <button id="toggle-builder" class="btn btn--ghost" aria-expanded="false" aria-controls="builder">➕ Créer mon propre quiz</button>
+          <button id="toggle-import" class="btn btn--ghost" style="display:none;" aria-expanded="false" aria-controls="import-panel">📥 Importer une playlist YouTube</button>
         </div>
 
         <div id="import-panel" style="display:none; margin-top:18px;">

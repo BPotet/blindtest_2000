@@ -350,10 +350,16 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
 .lb-score { font-weight: 800; font-variant-numeric: tabular-nums; }
 
 .toast {
-  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
-  background: var(--danger); color: #fff; padding: 12px 20px; border-radius: 999px;
-  font-weight: 600; box-shadow: var(--shadow); z-index: 50; max-width: 90vw;
+  position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  background: var(--surface-2); color: var(--text); padding: 12px 20px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-weight: 600; box-shadow: var(--shadow); z-index: 50; max-width: min(90vw, 520px);
+  text-align: center; animation: fade 0.18s ease;
 }
+.toast--success { background: #14532d; color: #f0fdf4; border-color: #4ade80; }
+.toast--error { background: #7f1d1d; color: #fef2f2; border-color: #fca5a5; }
+:root[data-theme="light"] .toast { border-color: rgba(30, 20, 60, 0.20); }
 
 /* Répartition des réponses (fin de manche) */
 .dist { display: grid; gap: 10px; }

@@ -41,8 +41,23 @@ test('duplique un quiz de démo en une copie éditable', async ({ page }) => {
   await expect(page.locator('.quiz-item__title', { hasText: '(copie)' })).toHaveCount(0);
   // Duplique le premier quiz.
   await page.locator('.quiz-item button', { hasText: 'Dupliquer' }).first().click();
+  // Retour de succès annoncé (toast vert, role=status).
+  const toast = page.locator('#toast');
+  await expect(toast).toHaveClass(/toast--success/);
+  await expect(toast).toHaveAttribute('role', 'status');
   // Une copie apparaît, éditable (bouton Éditer présent sur sa ligne).
   const copy = page.locator('.quiz-item', { hasText: '(copie)' });
   await expect(copy).toHaveCount(1);
   await expect(copy.locator('button', { hasText: 'Éditer' })).toBeVisible();
+});
+
+test('affiche un toast d\'erreur distinct quand le quiz est incomplet', async ({ page }) => {
+  await loginHost(page);
+  await page.click('#toggle-builder');
+  await expect(page.locator('#toggle-builder')).toHaveAttribute('aria-expanded', 'true');
+  await page.click('#save-quiz'); // titre vide
+  const toast = page.locator('#toast');
+  await expect(toast).toBeVisible();
+  await expect(toast).toHaveClass(/toast--error/);
+  await expect(toast).toContainText('titre');
 });

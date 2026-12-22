@@ -288,7 +288,18 @@
       });
       if (data.quizzes.length === 0) list.innerHTML = '<p class="muted">Aucun quiz. Crée-en un ci-dessous.</p>';
     } catch (_) {
-      $('#quiz-list').innerHTML = '<p class="muted">Impossible de charger les quiz.</p>';
+      const list = $('#quiz-list');
+      list.innerHTML = '<p class="muted">Impossible de charger les quiz.</p>';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn btn--ghost btn--sm';
+      retry.textContent = '🔄 Réessayer';
+      retry.style.justifySelf = 'start';
+      retry.onclick = () => {
+        list.innerHTML = '<p class="muted">Chargement des quiz…</p>';
+        loadQuizzes();
+      };
+      list.appendChild(retry);
     }
   }
 
@@ -303,7 +314,7 @@
     $('#login-heading').textContent = register ? 'Créer un compte hôte' : 'Connexion hôte';
     $('#login-sub').textContent = register
       ? 'Choisis un identifiant et un mot de passe pour héberger tes blindtests.'
-      : 'Connecte-toi pour retrouver tes playlists.';
+      : 'Connecte-toi pour retrouver tes quiz.';
     $('#confirm-row').style.display = register ? '' : 'none';
     $('#register-hint').style.display = register ? '' : 'none';
     $('#login-btn').textContent = register ? '✨ Créer mon compte' : 'Se connecter';
@@ -344,7 +355,9 @@
       if (password !== $('#login-confirm').value) { $('#login-error').textContent = 'Les mots de passe ne correspondent pas.'; return; }
     }
     const btn = $('#login-btn');
+    const idleLabel = authMode === 'register' ? '✨ Créer mon compte' : 'Se connecter';
     btn.disabled = true;
+    btn.textContent = authMode === 'register' ? 'Création…' : 'Connexion…';
     try {
       const res = await fetch(authMode === 'register' ? '/api/register' : '/api/login', {
         method: 'POST',
@@ -366,6 +379,7 @@
       $('#login-error').textContent = 'Erreur réseau.';
     } finally {
       btn.disabled = false;
+      btn.textContent = idleLabel;
     }
   }
 
@@ -448,7 +462,7 @@
   }
 
   function removeRound(block) {
-    if ($$('.builder-round').length <= 1) { toast('Il faut au moins une manche.'); return; }
+    if ($$('.builder-round').length <= 1) { toast('Il faut au moins une manche.', 'error'); return; }
     block.remove();
     renumberRounds();
   }
@@ -465,6 +479,26 @@
     else if (btn.classList.contains('r-preview')) previewRound(block);
   }
 
+  function setBuilderOpen(open) {
+    const builder = $('#builder');
+    if (builder) builder.style.display = open ? 'block' : 'none';
+    const btn = $('#toggle-builder');
+    if (btn) {
+      btn.textContent = open ? '✖️ Fermer le constructeur' : '➕ Créer mon propre quiz';
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+  }
+
+  function setImportOpen(open) {
+    const panel = $('#import-panel');
+    if (panel) panel.style.display = open ? 'block' : 'none';
+    const btn = $('#toggle-import');
+    if (btn) {
+      btn.textContent = open ? '✖️ Fermer l\'import' : '📥 Importer une playlist YouTube';
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+  }
+
   function resetBuilder() {
     state.editingQuizId = null;
     $('#quiz-title').value = '';
@@ -478,10 +512,10 @@
   async function editQuiz(id) {
     try {
       const res = await fetch(`/api/quizzes/${id}`);
-      if (!res.ok) { toast('Impossible de charger la playlist.'); return; }
+      if (!res.ok) { toast('Impossible de charger le quiz.', 'error'); return; }
       const quiz = await res.json();
       state.editingQuizId = id;
-      $('#builder').style.display = 'block';
+      setBuilderOpen(true);
       $('#builder-heading').textContent = `Modifier « ${quiz.title} »`;
       $('#quiz-title').value = quiz.title;
       $('#builder-rounds').innerHTML = '';
@@ -497,7 +531,7 @@
       }));
       $('#save-quiz').textContent = '💾 Mettre à jour';
       $('#builder').scrollIntoView({ behavior: 'smooth' });
-    } catch (_) { toast('Erreur réseau.'); }
+    } catch (_) { toast('Erreur réseau.', 'error'); }
   }
 
   // Import depuis une playlist YouTube.
@@ -529,15 +563,15 @@
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) { $('#import-error').textContent = body.message || "Échec de l'import."; return; }
-      $('#import-panel').style.display = 'none';
+      setImportOpen(false);
       $('#import-url').value = '';
       if (save) {
         // Surprise : on ne montre RIEN — juste la confirmation, et on rafraîchit la liste.
         await loadQuizzes();
-        toast(`🎲 « ${body.title} » créé (${body.count} morceaux) — tu le découvriras en jouant !`);
+        toast(`🎲 « ${body.title} » créé (${body.count} morceaux) — tu le découvriras en jouant !`, 'success');
       } else {
         fillBuilderFromDraft(body.title, body.rounds);
-        toast(`✅ ${body.count} morceau(x) importé(s) — relis et enregistre.`);
+        toast(`✅ ${body.count} morceau(x) importé(s) — relis et enregistre.`, 'success');
       }
     } catch (_) {
       $('#import-error').textContent = 'Erreur réseau.';
@@ -550,7 +584,7 @@
   // Charge un brouillon importé dans le constructeur (nouveau quiz, non enregistré).
   function fillBuilderFromDraft(title, rounds) {
     state.editingQuizId = null;
-    $('#builder').style.display = 'block';
+    setBuilderOpen(true);
     $('#builder-heading').textContent = 'Nouveau quiz (importé) — à relire';
     $('#quiz-title').value = title || '';
     $('#builder-rounds').innerHTML = '';
@@ -569,22 +603,22 @@
   }
 
   async function deleteQuiz(id, title) {
-    if (!window.confirm(`Supprimer la playlist « ${title} » ? Cette action est définitive.`)) return;
+    if (!window.confirm(`Supprimer le quiz « ${title} » ? Cette action est définitive.`)) return;
     try {
       const res = await fetch(`/api/quizzes/${id}`, { method: 'DELETE' });
-      if (!res.ok) { toast('Suppression impossible.'); return; }
-      toast('Playlist supprimée.');
+      if (!res.ok) { toast('Suppression impossible.', 'error'); return; }
+      toast('Quiz supprimé.', 'success');
       await loadQuizzes();
-    } catch (_) { toast('Erreur réseau.'); }
+    } catch (_) { toast('Erreur réseau.', 'error'); }
   }
 
   async function duplicateQuiz(id) {
     try {
       const res = await fetch(`/api/quizzes/${id}/duplicate`, { method: 'POST' });
-      if (!res.ok) { toast('Duplication impossible.'); return; }
-      toast('Copie créée — tu peux l\'éditer.');
+      if (!res.ok) { toast('Duplication impossible.', 'error'); return; }
+      toast('Copie créée — tu peux l\'éditer.', 'success');
       await loadQuizzes();
-    } catch (_) { toast('Erreur réseau.'); }
+    } catch (_) { toast('Erreur réseau.', 'error'); }
   }
 
   // Copie dans le presse-papier avec repli pour les contextes sans Clipboard API
@@ -604,15 +638,15 @@
         document.execCommand('copy');
         document.body.removeChild(ta);
       }
-      toast(`${label} copié !`);
+      toast(`${label} copié !`, 'success');
     } catch (_) {
-      toast('Copie impossible.');
+      toast('Copie impossible.', 'error');
     }
   }
 
   async function saveQuiz() {
     const title = $('#quiz-title').value.trim();
-    if (!title) { toast('Donne un titre au quiz.'); return; }
+    if (!title) { toast('Donne un titre au quiz.', 'error'); return; }
     const rounds = [];
     for (const block of $$('.builder-round')) {
       // Mapping pur (testé dans src/quiz-form.test.ts) : ne garde que les
@@ -633,7 +667,7 @@
         answerLabel: $('.r-answer', block).value.trim(),
       });
     }
-    if (rounds.length === 0) { toast('Ajoute au moins une manche.'); return; }
+    if (rounds.length === 0) { toast('Ajoute au moins une manche.', 'error'); return; }
 
     // Validation claire, manche par manche (message précis plutôt que « quiz invalide »).
     for (let i = 0; i < rounds.length; i += 1) {
@@ -642,32 +676,35 @@
       // Lien YouTube FACULTATIF : vide = question de quiz sans musique. S'il est
       // rempli, il doit être valide.
       if (r.youtube && !BT_quizForm.parseYtId(r.youtube)) {
-        toast(`Manche ${num} : lien YouTube invalide (laisse vide pour une question sans musique).`); return;
+        toast(`Manche ${num} : lien YouTube invalide (laisse vide pour une question sans musique).`, 'error'); return;
       }
       if (r.image && !/^https?:\/\/.+/i.test(r.image)) {
-        toast(`Manche ${num} : URL d'image invalide (doit commencer par http:// ou https://).`); return;
+        toast(`Manche ${num} : URL d'image invalide (doit commencer par http:// ou https://).`, 'error'); return;
       }
-      if (r.options.length < 2) { toast(`Manche ${num} : ajoute au moins 2 propositions.`); return; }
-      if (!r.question) { toast(`Manche ${num} : écris la question posée.`); return; }
+      if (r.options.length < 2) { toast(`Manche ${num} : ajoute au moins 2 propositions.`, 'error'); return; }
+      if (!r.question) { toast(`Manche ${num} : écris la question posée.`, 'error'); return; }
     }
     const editingId = state.editingQuizId;
     const btn = $('#save-quiz');
+    const idleLabel = editingId ? '💾 Mettre à jour' : '💾 Enregistrer le quiz';
     btn.disabled = true;
+    btn.textContent = '💾 Enregistrement…';
     try {
       const res = await fetch(editingId ? `/api/quizzes/${editingId}` : '/api/quizzes', {
         method: editingId ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title, rounds }),
       });
-      if (!res.ok) { toast('Quiz invalide : vérifie les liens, propositions et réponses.'); return; }
-      toast(editingId ? 'Playlist mise à jour !' : 'Quiz enregistré !');
-      $('#builder').style.display = 'none';
+      if (!res.ok) { toast('Quiz invalide : vérifie les liens, propositions et réponses.', 'error'); return; }
+      toast(editingId ? 'Quiz mis à jour !' : 'Quiz enregistré !', 'success');
+      setBuilderOpen(false);
       resetBuilder();
       await loadQuizzes();
     } catch (_) {
-      toast('Erreur réseau.');
+      toast('Erreur réseau.', 'error');
     } finally {
       btn.disabled = false;
+      btn.textContent = idleLabel;
     }
   }
 
@@ -935,7 +972,7 @@
   }
 
   socket.on(BT_EVENTS.HOST_ERROR, (p) => {
-    toast(p.message || 'Erreur.');
+    toast(p.message || 'Erreur.', 'error');
     if (p.fatal) localStorage.removeItem('bt_host');
   });
 
@@ -1110,7 +1147,7 @@
 
   function previewRound(block) {
     const id = BT_quizForm.parseYtId($('.r-yt', block).value);
-    if (!id) { toast('Lien YouTube invalide — colle une URL ou un ID valide.'); return; }
+    if (!id) { toast('Lien YouTube invalide — colle une URL ou un ID valide.', 'error'); return; }
     openPreview(id, $('.r-start', block).value);
   }
 
@@ -1119,20 +1156,21 @@
     const b = $('#builder');
     if (b.style.display === 'none' || b.style.display === '') {
       resetBuilder();
-      b.style.display = 'block';
+      setBuilderOpen(true);
     } else {
-      b.style.display = 'none';
+      setBuilderOpen(false);
     }
   };
   $('#toggle-import').onclick = () => {
     const p = $('#import-panel');
-    const hidden = p.style.display === 'none' || p.style.display === '';
-    p.style.display = hidden ? 'block' : 'none';
-    if (hidden) { $('#import-error').textContent = ''; $('#import-url').focus(); }
+    const opening = p.style.display === 'none' || p.style.display === '';
+    setImportOpen(opening);
+    if (opening) { $('#import-error').textContent = ''; $('#import-url').focus(); }
   };
   $('#run-import-blind').onclick = () => doImport(true);
   $('#run-import-review').onclick = () => doImport(false);
   $('#import-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') doImport(true); });
+  $('#import-url').addEventListener('input', () => { $('#import-error').textContent = ''; });
   $('#add-round').onclick = () => addRoundBlock();
   $('#builder-rounds').addEventListener('click', onBuilderRoundsClick);
   $('#save-quiz').onclick = saveQuiz;
@@ -1177,8 +1215,12 @@
   $('#tab-login').onclick = () => setAuthMode('login');
   $('#tab-register').onclick = () => setAuthMode('register');
   $('#login-btn').onclick = doAuth;
+  $('#login-username').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#login-password').focus(); });
   $('#login-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') doAuth(); });
   $('#login-confirm').addEventListener('keydown', (e) => { if (e.key === 'Enter') doAuth(); });
+  ['#login-username', '#login-password', '#login-confirm'].forEach((sel) => {
+    $(sel).addEventListener('input', () => { $('#login-error').textContent = ''; });
+  });
   $('#logout-btn').onclick = doLogout;
   $('#open-present').onclick = openPresent;
 

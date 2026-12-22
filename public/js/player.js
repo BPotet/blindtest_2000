@@ -147,6 +147,8 @@
   const codeFromUrl = (params.get('code') || '').toUpperCase();
   if (codeFromUrl) {
     $('#join-code').value = codeFromUrl;
+    // QR/lien direct : le code est déjà rempli, le joueur n'a plus qu'à saisir son pseudo.
+    $('#join-pseudo').focus();
     // QR/lien direct : on dévoile tout de suite le choix d'équipe si c'est une
     // partie en équipes (différé pour laisser l'IIFE finir d'initialiser l'état).
     setTimeout(() => { revealTeamsIfNeeded(); }, 0);
@@ -287,6 +289,7 @@
     localStorage.setItem('bt_player', JSON.stringify({ code: p.code, playerId: p.playerId }));
     show('screen-wait');
     $('#wait-pseudo').textContent = state.pseudo;
+    $('#wait-status').textContent = 'En attente du démarrage par l\'hôte…';
     $('#wait-quiz').textContent =
       (p.quizTitle ? `Quiz : ${p.quizTitle}` : '') + (state.teamName ? ` · 👥 ${state.teamName}` : '')
       + (state.playerAudio ? ' · 🎧 son sur ton tél' : '');
@@ -312,12 +315,15 @@
     } else if (p.state === 'ended') {
       showFinal(p.leaderboard);
     } else if (p.state === 'roundResult') {
+      stopTimer();
+      stopAudio();
       show('screen-wait');
       $('#wait-pseudo').textContent = '';
       $('#wait-quiz').textContent = 'Manche terminée';
-      $('#screen-wait .card p:last-child').textContent = 'En attente de la manche suivante…';
+      $('#wait-status').textContent = 'En attente de la manche suivante…';
     } else {
       show('screen-wait');
+      $('#wait-status').textContent = 'En attente du démarrage par l\'hôte…';
       $('#wait-quiz').textContent = p.quizTitle ? `Quiz : ${p.quizTitle}` : '';
     }
   });
@@ -403,6 +409,7 @@
     state.teamLocked = false;
     show('screen-wait');
     $('#wait-pseudo').textContent = state.pseudo || '';
+    $('#wait-status').textContent = 'En attente du démarrage par l\'hôte…';
     $('#wait-quiz').textContent = 'Partie annulée par l\'hôte' + (state.teamName ? ` · 👥 ${state.teamName}` : '');
   });
 
@@ -414,7 +421,7 @@
     $('#code-error').textContent = "Tu as été exclu de la partie par l'hôte.";
   });
 
-  socket.on(BT_EVENTS.PLAYER_ANSWER_REJECTED, (p) => toast(p.reason || 'Réponse refusée.'));
+  socket.on(BT_EVENTS.PLAYER_ANSWER_REJECTED, (p) => toast(p.reason || 'Réponse refusée.', 'error'));
 
   // Mode équipes : tally de vote en direct ; un membre verrouille quand il veut.
   socket.on(BT_EVENTS.PLAYER_TEAM_VOTES, (p) => {
@@ -523,7 +530,7 @@
       show('screen-join');
       $('#code-error').textContent = p.message || 'Erreur.';
     } else {
-      toast(p.message || 'Erreur.');
+      toast(p.message || 'Erreur.', 'error');
     }
   });
 
@@ -632,7 +639,7 @@
     if (!pseudo) { $('#pseudo-error').textContent = 'Choisis un pseudo.'; $('#join-pseudo').focus(); return; }
 
     let info;
-    try { info = await fetchRoom(code); } catch (_) { toast('Erreur réseau.'); return; }
+    try { info = await fetchRoom(code); } catch (_) { toast('Erreur réseau.', 'error'); return; }
     if (!info) { $('#code-error').textContent = "Cette salle n'existe pas."; return; }
 
     if (info.mode === 'teams') {
@@ -660,7 +667,10 @@
   $('#join-btn').onclick = doJoin;
   $('#new-team').addEventListener('input', () => {
     $$('#team-chips .team-chip').forEach((c) => c.classList.remove('selected'));
+    $('#team-error').textContent = '';
   });
+  $('#join-code').addEventListener('input', () => { $('#code-error').textContent = ''; });
+  $('#join-pseudo').addEventListener('input', () => { $('#pseudo-error').textContent = ''; });
   $('#join-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#join-pseudo').focus(); });
   $('#join-pseudo').addEventListener('keydown', (e) => { if (e.key === 'Enter') doJoin(); });
   // Dès que le code est saisi (perte de focus), on dévoile le choix d'équipe si besoin.

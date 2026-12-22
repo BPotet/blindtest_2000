@@ -19,14 +19,17 @@
   const OPTION_SHAPES = ['▲', '◆', '●', '■', '★', '✚'];
 
   let toastTimer = null;
-  function toast(message) {
+  function toast(message, type) {
     let el = $('#toast');
     if (!el) {
       el = document.createElement('div');
       el.id = 'toast';
-      el.className = 'toast';
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
+      el.setAttribute('aria-atomic', 'true');
       document.body.appendChild(el);
     }
+    el.className = 'toast' + (type === 'success' ? ' toast--success' : type === 'error' ? ' toast--error' : '');
     el.textContent = message;
     el.style.display = 'block';
     clearTimeout(toastTimer);
@@ -109,11 +112,17 @@
   function initMute() {
     const btn = document.getElementById('mute-btn');
     if (!btn) return;
-    const render = () => { btn.textContent = Sound.enabled ? '🔊' : '🔇'; };
+    const render = () => {
+      btn.textContent = Sound.enabled ? '🔊' : '🔇';
+      const label = Sound.enabled ? 'Couper les sons' : 'Activer les sons';
+      btn.setAttribute('aria-label', label);
+      btn.setAttribute('aria-pressed', Sound.enabled ? 'true' : 'false');
+      btn.title = label;
+    };
     render();
     btn.onclick = () => {
       Sound.enabled = !Sound.enabled;
-      localStorage.setItem('bt_muted', Sound.enabled ? '0' : '1');
+      try { localStorage.setItem('bt_muted', Sound.enabled ? '0' : '1'); } catch (_) { /* stockage indispo */ }
       if (Sound.enabled) Sound.tick();
       render();
     };
@@ -197,6 +206,8 @@
   function renderAwards(container, awards) {
     if (!container) return;
     container.innerHTML = '';
+    // Évite un encadré vide quand aucune distinction n'est décernée.
+    container.hidden = !awards || !awards.length;
     if (!awards || !awards.length) return;
     const title = document.createElement('h2');
     title.className = 'awards-title';
