@@ -77,6 +77,13 @@ inclus et ce qui viendra ensuite.
   les morceaux** — il les découvre en jouant, comme les joueurs (ou mode
   **relecture** pour tout vérifier). Nécessite une clé API YouTube (voir
   [Import de playlist](#-import-de-playlist-youtube)).
+- **Génération de quiz par IA** : depuis l'accueil, l'hôte décrit un **thème** ou
+  une **chanson de référence**, choisit le nombre de manches et la durée des
+  extraits. L'IA (API OpenAI-compatible) propose les morceaux et le QCM, puis le
+  serveur **vérifie chaque extrait** (iTunes/Deezer en priorité, YouTube en
+  dernier recours) et ouvre un **brouillon éditable** dans le constructeur. Aucune
+  manche n'est créée sans source audio vérifiée ; rien n'est enregistré sans
+  relecture. Voir [Génération de quiz par IA](#-génération-de-quiz-par-ia).
 - **Partie automatique (l'hôte joue aussi)** : mode au choix à l'ouverture de la
   salle. L'écran de l'hôte devient le **grand écran** — la **vidéo est masquée**
   (audio seul, visualiseur animé) pour ne pas dévoiler le morceau — et la partie
@@ -211,6 +218,68 @@ seul l'import est masqué.)
 > La playlist doit être **publique ou non répertoriée** (pas privée). L'appel ne
 > fait que **lire la liste des vidéos** : rien n'est téléchargé.
 
+## 🤖 Génération de quiz par IA
+
+Depuis l'écran d'accueil de l'hôte, **« 🤖 Générer un quiz par IA »** ouvre un
+panneau : choisissez **un thème libre** ou **une chanson de référence**, le
+nombre de manches (5, 10 ou 15 dans l'interface ; l'API accepte 1 à 20) et la
+durée des extraits (5 à 30 s). Le serveur demande à un LLM (API
+**OpenAI-compatible**, appel HTTP natif sans SDK) des morceaux et un QCM, valide
+strictement la réponse, puis **résout l'audio de chaque manche** avant de
+renvoyer un brouillon.
+
+- **Endpoint** : `POST /api/quizzes/generate` (hôte connecté, limité à
+  10 requêtes / minute / IP).
+  - Corps : `{ "theme": "Tubes pop des années 80", "mode": "theme" | "song",
+    "count": 10, "durationSeconds": 20 }` (`theme` 2–300 caractères, `count`
+    1–20, `durationSeconds` 5–30).
+  - Réponse `200` : `{ title, theme, mode, requestedCount, count, sources:
+    { preview, youtube }, skipped: [{ title, artist, reason, detail }], rounds:
+    [...] }`. Chaque manche contient `audioSource` (`preview` ou `youtube`), les
+    champs preview (`previewProvider`, `previewProviderId`, `previewUrl`,
+    `artworkUrl`, `previewTitle`, `previewArtist`) ou `youtube` (ID vidéo
+    vérifié), `question`, `options`, `correctIndex`, `answerLabel`,
+    `startSeconds`, `durationSeconds`.
+  - Erreurs : `503` si `OPENAI_API_KEY` est absente (le panneau reste visible
+    mais désactivé avec un message), `400` si la requête est invalide, `422` si
+    aucun morceau n'a d'extrait vérifié, `502` si le LLM est indisponible ou
+    renvoie une réponse inexploitable, `429` au-delà de la limite.
+- **Garde-fous LLM** : schéma zod strict (enveloppe et manches), 4 options
+  distinctes, `correctIndex` valide, `answerLabel` cohérent, longueur du thème
+  bornée et consigne explicite de ne pas suivre d'instructions contenues dans le
+  thème. Les URL fournies par le LLM ne sont **jamais** utilisées : seuls les
+  identifiants résolus par les API musicales le sont. Les morceaux en double
+  sont éliminés.
+- **Résolution audio** : pour chaque proposition, recherche d'abord un **extrait
+  officiel** via le résolveur existant iTunes puis Deezer (correspondance
+  titre/artiste exigée) ; **seulement si aucun extrait officiel n'est trouvé**,
+  repli sur une recherche **YouTube Data API v3** (ID vidéo à 11 caractères
+  validé). Les candidats épuisés sont signalés dans `skipped` avec une raison
+  (`invalid_llm_round`, `duplicate`, `no_audio_source`, `youtube_failed`) et un
+  détail. Le serveur tente une unique relance de l'IA (au plus 2 appels LLM) pour
+  compléter les manches manquantes, avec un nombre d'essais borné ; aucune manche
+  sans audio vérifié n'est renvoyée.
+- **Interface** : le brouillon s'ouvre dans le constructeur existant
+  (« Nouveau quiz généré par IA — à relire ») avec titre, questions, QCM,
+  sources visibles (badge « Extrait iTunes/Deezer » ou « YouTube ») et extraits
+  officiels **écoutables**. L'hôte peut tout modifier puis enregistrer via le
+  flux `POST /api/quizzes` existant ; aucun enregistrement automatique.
+- **Persistance** : aucune migration de schéma ni changement de gameplay : le
+  brouillon utilise les champs de manche déjà supportés (`preview*` / `youtube`).
+
+| Variable | Rôle | Défaut |
+|---|---|---|
+| `OPENAI_API_KEY` | Clé API du service LLM, **strictement côté serveur** (jamais exposée au navigateur). Sans valeur : génération désactivée (503 + panneau désactivé). | — |
+| `OPENAI_MODEL` | Modèle à utiliser | `gpt-4o-mini` |
+| `OPENAI_BASE_URL` | URL de base d'une API OpenAI-compatible | `https://api.openai.com/v1` |
+| `YOUTUBE_API_KEY` | Clé YouTube Data API v3, utilisée pour le repli de recherche vidéo (et l'import de playlist) | — |
+
+> Limites connues : la qualité dépend du catalogue public iTunes/Deezer/YouTube et
+> du quota des API ; certains morceaux introuvables sont écartés et signalés ;
+> la génération ne télécharge ni ne stocke de fichier audio (lecture via les
+> mêmes extraits officiels/YouTube que le reste de l'app). Sur Render, ajoute
+> `OPENAI_API_KEY` (et éventuellement `YOUTUBE_API_KEY`) dans **Environment**.
+
 ## 🎧 Extraits officiels 30 s (iTunes / Deezer)
 
 En complément de YouTube, chaque manche peut référencer un **extrait officiel de
@@ -283,14 +352,23 @@ npm run typecheck # vérification TypeScript
   isolation de deux salles simultanées), l'authentification hôte et le CRUD des
   playlists (HTTP), l'endpoint de recherche preview et la persistance/hydratation/
   rafraîchissement des extraits au démarrage et au replay.
+  Les tests unitaires du générateur IA (`src/game/ai-quiz.test.ts`) mockent
+  `fetch` (aucun appel réseau réel).
 - **Charge** : `src/load.test.ts` fait jouer **40 joueurs simultanés** sur une
   manche complète et vérifie le classement.
+- **Intégration IA** : `src/ai-quiz.integration.test.ts` couvre l'endpoint
+  `/api/quizzes/generate` avec LLM et résolveur mockés (indisponible/503,
+  authentification, rate-limit, validation, génération mixte preview+YouTube,
+  persistance via le flux quiz existant, erreurs 502 sans fuite de clé, 422 avec
+  morceaux écartés).
 - **e2e multi-navigateurs** (`e2e/`, Playwright) : une partie complète (login →
   salle → un joueur → réponse → résultat) rejouée sur **Chromium (Chrome/Opera/
   Edge), Firefox (Gecko) et WebKit (Safari)**, plus le parcours des extraits
   officiels (recherche/écoute/sauvegarde dans l'éditeur, lecture native avec
-  minuteur/mute/pochette, bouton de secours autoplay, extrait indisponible) avec
-  API et médias mockés (aucun appel externe). Le serveur est démarré
+  minuteur/mute/pochette, bouton de secours autoplay, extrait indisponible) et
+  le parcours de génération IA (brouillon éditable avec sources visibles et
+  lecture, enregistrement, panneau désactivé sans clé, erreurs 422/502/réseau)
+  avec API et médias mockés (aucun appel externe). Le serveur est démarré
   automatiquement et YouTube est neutralisé pour un test déterministe.
 
 ```bash
@@ -364,7 +442,8 @@ src/
     store.ts            # stockage en mémoire des quiz
     youtube.ts          # extraction de l'ID vidéo depuis une URL/ID
     previews.ts         # recherche/cache iTunes+Deezer, filtrage covers, refresh URLs
-    youtube-import.ts   # import de playlist YouTube -> brouillon de quiz (QCM auto)
+    youtube-import.ts   # import de playlist YouTube -> brouillon de quiz (QCM auto) + recherche vidéo
+    ai-quiz.ts          # génération IA : validation LLM, résolution preview/YouTube, dédoublonnage
   *.test.ts             # tests unitaires + intégration (vitest)
 public/
   index.html            # écran hôte (contrôle + vidéo)   join.html  # écran joueur (mobile)

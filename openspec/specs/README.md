@@ -13,6 +13,10 @@ OpenSpec sur la réalité.
 - **audio-previews** — extraits officiels 30 s iTunes/Deezer : recherche dans
   l'éditeur, écoute native chez l'hôte (déverrouillage autoplay, secours, mute,
   minuteur), rafraîchissement des URL Deezer, pochette au résultat.
+- **ai-quiz-generation** — génération d'un brouillon de quiz éditable à partir
+  d'un thème ou d'une chanson (LLM OpenAI-compatible validé strictement), avec
+  résolution prioritaire des extraits officiels iTunes/Deezer puis repli
+  YouTube, et jamais de manche sans source audio vérifiée.
 - **gameplay** — salles, arrivée des joueurs, déroulé de manche, scoring
   serveur-autoritaire, combo, solo/équipes, contrôles hôte, mode automatique, son
   sur les téléphones, écran public, reconnexion.
