@@ -315,6 +315,57 @@ test('drawer mobile : masqué par défaut, piège de focus, Échap, fond, cibles
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
+test('sidebar : pleine largeur sur grand écran (1920×1080 et 2560×1440)', async ({ page }) => {
+  for (const viewport of [
+    { width: 1920, height: 1080 },
+    { width: 2560, height: 1440 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.context().clearCookies();
+
+    // Écran de connexion : la carte reste centrée et compacte, pas étirée.
+    await blockYouTube(page);
+    await page.goto('/');
+    await expect(page.locator('#screen-login')).toHaveClass(/screen--active/);
+    const loginCard = await page.locator('#screen-login .card').boundingBox();
+    expect(loginCard).toBeTruthy();
+    expect(loginCard!.width).toBeLessThanOrEqual(480);
+    const loginCenter = loginCard!.x + loginCard!.width / 2;
+    expect(Math.abs(loginCenter - viewport.width / 2)).toBeLessThanOrEqual(2);
+    await expectNoOverflow(page);
+
+    await loginHost(page);
+
+    // La coque hôte occupe toute la fenêtre et la sidebar est collée au bord gauche.
+    const sidebar = page.locator('#host-sidebar');
+    await expect(sidebar).toBeVisible();
+    const shellBox = await page.locator('#host-shell').boundingBox();
+    const sidebarBox = await sidebar.boundingBox();
+    const mainBox = await page.locator('#host-main').boundingBox();
+    expect(shellBox && sidebarBox && mainBox).toBeTruthy();
+    expect(shellBox!.x).toBeLessThanOrEqual(1);
+    expect(Math.abs(shellBox!.width - viewport.width)).toBeLessThanOrEqual(1);
+    expect(sidebarBox!.x).toBeLessThanOrEqual(1);
+    expect(sidebarBox!.width).toBeGreaterThanOrEqual(220);
+    expect(sidebarBox!.width).toBeLessThanOrEqual(260);
+    expect(mainBox!.x).toBeGreaterThanOrEqual(sidebarBox!.x + sidebarBox!.width - 1);
+    expect(mainBox!.x + mainBox!.width).toBeGreaterThanOrEqual(viewport.width - 1);
+    expect(mainBox!.width).toBeGreaterThan(viewport.width - 280);
+    await expectNoOverflow(page);
+
+    // Les écrans clés restent sans débordement horizontal sur ultra-large.
+    await page.click('#nav-new-quiz');
+    await expect(page.locator('#builder')).toBeVisible();
+    await expectNoOverflow(page);
+    await page.click('#nav-ai');
+    await expect(page.locator('#ai-panel')).toBeVisible();
+    await expectNoOverflow(page);
+    await page.click('#nav-home');
+    await expect(page.locator('#screen-home')).toHaveClass(/screen--active/);
+    await expectNoOverflow(page);
+  }
+});
+
 test('sidebar : IA et import disponibles (pas de badge, panneaux pilotés)', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await loginHost(page, { youtubeImport: true, aiGeneration: true });
