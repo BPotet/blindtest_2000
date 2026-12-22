@@ -364,6 +364,122 @@ test('une erreur serveur, réseau ou un no-op ne corrompt jamais le brouillon et
   await expect(page.locator('.builder-round')).toHaveCount(1);
 });
 
+test('applique le retrait de l’artiste dans les options du DOM et reste honnête sans changement effectif', async ({ page }) => {
+  const chatCalls: any[] = [];
+  const removedReply =
+    "J'ai retiré le nom de l'artiste des propositions de réponse pour les manches : les options ne contiennent plus que le titre du morceau (la bonne réponse reste au même index).";
+  const artistRemovedRound = {
+    youtube: '',
+    audioSource: 'preview',
+    previewProvider: 'itunes',
+    previewProviderId: '222',
+    previewUrl: 'https://preview.test/piaf.wav',
+    artworkUrl: 'https://preview.test/piaf.jpg',
+    previewTitle: 'La vie en rose',
+    previewArtist: 'Édith Piaf',
+    startSeconds: 0,
+    durationSeconds: 20,
+    question: 'Quel est ce morceau ?',
+    options: ['La vie en rose', 'Non, je ne regrette rien', 'La Bohème', 'Sous le ciel de Paris'],
+    correctIndex: 0,
+    answerLabel: 'Édith Piaf — La vie en rose',
+  };
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    chatCalls.push(route.request().postDataJSON());
+    const callNumber = chatCalls.length;
+    if (callNumber === 1) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          reply: removedReply,
+          title: 'Pixel Mélodies',
+          theme: '',
+          rounds: [artistRemovedRound],
+          count: 1,
+          changed: true,
+          sources: { preview: 1, youtube: 0 },
+          applied: { added: 0, removed: 0, replaced: 0, updated: 1, moved: 0, titleChanged: false, operations: 1 },
+          skipped: [],
+        }),
+      });
+      return;
+    }
+    // Le serveur peut renvoyer une réponse LLM trompeuse avec changed:false :
+    // l'UI doit afficher une explication honnête et ne pas toucher au brouillon.
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        reply: "J'ai encore modifié les propositions de réponse.",
+        title: 'Pixel Mélodies',
+        theme: '',
+        rounds: [artistRemovedRound],
+        count: 1,
+        changed: false,
+        sources: { preview: 1, youtube: 0 },
+        applied: { added: 0, removed: 0, replaced: 0, updated: 0, moved: 0, titleChanged: false, operations: 0 },
+        skipped: [],
+      }),
+    });
+  });
+
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Pixel Mélodies');
+  const block = page.locator('.builder-round').first();
+  await block.locator('.r-answer').fill('Édith Piaf — La vie en rose');
+  const withArtist = [
+    'Édith Piaf — La vie en rose',
+    'Non, je ne regrette rien',
+    'La Bohème',
+    'Sous le ciel de Paris',
+  ];
+  for (let i = 0; i < withArtist.length; i += 1) {
+    await block.locator('.r-opt').nth(i).fill(withArtist[i]);
+  }
+
+  await page.fill('#ai-chat-input', "Tu peux retirer le nom de l'artiste dans les réponses");
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toHaveCount(1);
+  await expect(page.locator('.ai-chat__bubble--assistant')).toContainText(removedReply);
+  await expect(page.locator('#ai-chat-status')).toContainText('Brouillon mis à jour');
+  await expect(page.locator('#ai-chat-error')).toHaveText('');
+  expect(chatCalls[0].draft.rounds[0].options).toEqual(withArtist);
+
+  const updatedBlock = page.locator('.builder-round').first();
+  expect(
+    await updatedBlock.locator('.r-opt').evaluateAll((els) =>
+      els.map((el) => (el as HTMLInputElement).value),
+    ),
+  ).toEqual(['La vie en rose', 'Non, je ne regrette rien', 'La Bohème', 'Sous le ciel de Paris']);
+  await expect(updatedBlock.locator('.option-input-row').nth(0).locator('input[type="radio"]')).toBeChecked();
+  await expect(updatedBlock.locator('.option-input-row').nth(2).locator('input[type="radio"]')).not.toBeChecked();
+  await expect(updatedBlock.locator('.r-answer')).toHaveValue('Édith Piaf — La vie en rose');
+  await expect(updatedBlock.locator('.r-preview-provider')).toHaveValue('itunes');
+  await expect(updatedBlock.locator('.r-preview-provider-id')).toHaveValue('222');
+  await expect(updatedBlock.locator('.r-preview-url')).toHaveValue('https://preview.test/piaf.wav');
+  await expect(updatedBlock.locator('.r-preview-selected')).toContainText('La vie en rose');
+  await expect(updatedBlock.locator('.r-preview-selected')).toContainText('Édith Piaf · iTunes');
+
+  // Second tour no-op : la réponse assistant et le statut sont honnêtes, le DOM reste identique.
+  await page.fill('#ai-chat-input', 'Finalement ne change rien');
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toHaveCount(2);
+  await expect(page.locator('.ai-chat__bubble--assistant').last()).toContainText(
+    "Aucune modification effective n'a été appliquée au brouillon.",
+  );
+  await expect(page.locator('#ai-chat-status')).toHaveText('Aucune modification appliquée au brouillon.');
+  await expect(page.locator('.builder-round')).toHaveCount(1);
+  expect(
+    await page.locator('.builder-round').first().locator('.r-opt').evaluateAll((els) =>
+      els.map((el) => (el as HTMLInputElement).value),
+    ),
+  ).toEqual(['La vie en rose', 'Non, je ne regrette rien', 'La Bohème', 'Sous le ciel de Paris']);
+  await expect(page.locator('.builder-round').first().locator('.r-answer')).toHaveValue(
+    'Édith Piaf — La vie en rose',
+  );
+});
+
 test('le chat reste lisible sans débordement horizontal à 1280×720 et 375×812, mouvement réduit respecté', async ({ page }) => {
   await page.route('**/api/quizzes/ai-chat', async (route) => {
     await route.fulfill({

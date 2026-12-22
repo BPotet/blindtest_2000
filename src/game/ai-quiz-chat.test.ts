@@ -667,4 +667,238 @@ describe('AiQuizChat — édition conversationnelle', () => {
     );
     expect(JSON.stringify(draft)).toBe(before);
   });
+
+  it('retire l’artiste des propositions des 30 manches sans réécrire la bonne réponse avec answerLabel', async () => {
+    const rounds = Array.from({ length: 30 }, (_, i) => {
+      const artist = i === 0 ? 'Édith Piaf' : `Artiste ${i + 1}`;
+      const title = i === 0 ? 'La vie en rose' : `Titre ${i + 1}`;
+      return draftRound({
+        previewProviderId: String(2000 + i),
+        previewUrl: `https://audio.test/${i}.m4a`,
+        previewTitle: title,
+        previewArtist: artist,
+        answerLabel: `${artist} — ${title}`,
+        options: [`${artist} — ${title}`, `Leurre A ${i}`, `Leurre B ${i}`, `Leurre C ${i}`],
+        correctIndex: 0,
+        question: `Question ${i + 1}`,
+      });
+    });
+    const artistFreeOptions = rounds.map((_, i) => {
+      const title = i === 0 ? 'La vie en rose' : `Titre ${i + 1}`;
+      const distractors =
+        i === 0
+          ? ['Non, je ne regrette rien', 'La Bohème', 'Sous le ciel de Paris']
+          : [`Leurre A ${i}`, `Leurre B ${i}`, `Leurre C ${i}`];
+      return [title, ...distractors];
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply:
+          "J'ai retiré le nom de l'artiste des propositions de réponse pour les 30 manches : les options ne contiennent plus que le titre du morceau (la bonne réponse reste au même index).",
+        operations: artistFreeOptions.map((options, index) => ({
+          op: 'update',
+          index,
+          patch: { options },
+        })),
+      }),
+    );
+    const previewFetchMock = previewFetch({});
+    const previewService = new PreviewService({
+      fetchFn: previewFetchMock as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message: "Tu peux retirer le nom de l'artiste dans les réponses",
+      draft: emptyDraft(rounds, 'Pixel Mélodies'),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 30, operations: 30 });
+    expect(result.count).toBe(30);
+    expect(result.reply).toContain("J'ai retiré le nom de l'artiste");
+    expect(result.reply).not.toMatch(/Aucune modification/);
+    expect(result.rounds[0]).toMatchObject({
+      question: 'Question 1',
+      options: ['La vie en rose', 'Non, je ne regrette rien', 'La Bohème', 'Sous le ciel de Paris'],
+      correctIndex: 0,
+      answerLabel: 'Édith Piaf — La vie en rose',
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '2000',
+      previewUrl: 'https://audio.test/0.m4a',
+      artworkUrl: 'https://is1-ssl.mzstatic.com/image/thumb/abc/300x300bb.jpg',
+      previewTitle: 'La vie en rose',
+      previewArtist: 'Édith Piaf',
+      startSeconds: 0,
+      durationSeconds: 20,
+    });
+    expect(result.rounds[29]).toMatchObject({
+      options: ['Titre 30', 'Leurre A 29', 'Leurre B 29', 'Leurre C 29'],
+      correctIndex: 0,
+      answerLabel: 'Artiste 30 — Titre 30',
+      previewProviderId: '2029',
+      previewUrl: 'https://audio.test/29.m4a',
+    });
+    expect(result.rounds.every((r) => !r.options[r.correctIndex].includes(' — '))).toBe(true);
+    expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('conserve correctIndex mis à jour et n’altère que les options fournies', async () => {
+    const round = draftRound({
+      previewTitle: 'La vie en rose',
+      previewArtist: 'Édith Piaf',
+      answerLabel: 'Édith Piaf — La vie en rose',
+      options: ['Édith Piaf — La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
+      correctIndex: 0,
+    });
+    const options = ['Leurre A', 'Leurre B', 'La vie en rose', 'Leurre C'];
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Leurre réordonné.',
+        operations: [{ op: 'update', index: 0, patch: { options, correctIndex: 2 } }],
+      }),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+    const result = await chat.chat({
+      message: 'Mets le titre en troisième proposition',
+      draft: emptyDraft([round]),
+    });
+    expect(result.changed).toBe(true);
+    expect(result.applied.updated).toBe(1);
+    expect(result.rounds[0]).toEqual({
+      ...round,
+      options,
+      correctIndex: 2,
+      answerLabel: 'Édith Piaf — La vie en rose',
+    });
+  });
+
+  it('contrôle la cohérence titre / réponse révélée et canonicalise si options + answerLabel sont fournis', async () => {
+    const round = draftRound({
+      previewTitle: 'La vie en rose',
+      previewArtist: 'Édith Piaf',
+      answerLabel: 'Édith Piaf — La vie en rose',
+      options: ['Édith Piaf — La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
+      correctIndex: 0,
+    });
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const run = async (patch: Record<string, unknown>) => {
+      const llmFetch = vi.fn(async () =>
+        llmReply({ reply: 'Modification.', operations: [{ op: 'update', index: 0, patch }] }),
+      );
+      const chat = new AiQuizChat({
+        apiKey: 'sk-test',
+        baseUrl: 'https://llm.test/v1',
+        fetchFn: llmFetch as unknown as typeof fetch,
+        previewService,
+        maxRetries: 0,
+      });
+      return chat.chat({
+        message: 'Modifie la manche',
+        draft: emptyDraft([round]),
+      });
+    };
+
+    // Réponse révélée cohérente avec le titre : acceptée.
+    const coherentLabel = await run({ answerLabel: 'La vie en rose' });
+    expect(coherentLabel.changed).toBe(true);
+    expect(coherentLabel.rounds[0].answerLabel).toBe('La vie en rose');
+    expect(coherentLabel.rounds[0].options).toEqual(round.options);
+
+    // Bonne proposition = titre seul sans answerLabel : acceptée sans réécriture.
+    const titleOnly = await run({
+      options: ['La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
+    });
+    expect(titleOnly.rounds[0].options[0]).toBe('La vie en rose');
+    expect(titleOnly.rounds[0].answerLabel).toBe('Édith Piaf — La vie en rose');
+
+    // Options + answerLabel explicitement fournis : la bonne proposition reprend
+    // le libellé révélé (comportement historique).
+    const canonical = await run({
+      options: ['La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
+      answerLabel: 'Édith Piaf — La vie en rose (1946)',
+    });
+    expect(canonical.rounds[0].options[0]).toBe('Édith Piaf — La vie en rose (1946)');
+    expect(canonical.rounds[0].answerLabel).toBe('Édith Piaf — La vie en rose (1946)');
+
+    // AnswerLabel incohérent avec le morceau.
+    await expect(run({ answerLabel: 'Autre Artiste — Autre Chanson' })).rejects.toThrow(
+      /incohérente/,
+    );
+    // Bonne proposition incohérente avec le titre (même limitée à l'artiste seul).
+    await expect(
+      run({ options: ['Autre chanson', 'Leurre A', 'Leurre B', 'Leurre C'] }),
+    ).rejects.toThrow(/incohérente/);
+    await expect(
+      run({ options: ['Édith Piaf', 'Leurre A', 'Leurre B', 'Leurre C'] }),
+    ).rejects.toThrow(/incohérente/);
+  });
+
+  it('ajoute une note honnête quand aucune modification effective n’est appliquée', async () => {
+    const round = draftRound({
+      previewTitle: 'La vie en rose',
+      previewArtist: 'Édith Piaf',
+      answerLabel: 'Édith Piaf — La vie en rose',
+      options: ['Édith Piaf — La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
+      correctIndex: 0,
+    });
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const run = async (payload: unknown) => {
+      const llmFetch = vi.fn(async () => llmReply(payload));
+      const chat = new AiQuizChat({
+        apiKey: 'sk-test',
+        baseUrl: 'https://llm.test/v1',
+        fetchFn: llmFetch as unknown as typeof fetch,
+        previewService,
+        maxRetries: 0,
+      });
+      return chat.chat({
+        message: 'Ne change rien',
+        draft: emptyDraft([round], 'Pixel Mélodies'),
+      });
+    };
+
+    const empty = await run({
+      reply: "J'ai retiré le nom de l'artiste des réponses.",
+      operations: [],
+    });
+    expect(empty.changed).toBe(false);
+    expect(empty.applied.operations).toBe(0);
+    expect(empty.reply).toContain("J'ai retiré le nom de l'artiste");
+    expect(empty.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(empty.rounds).toEqual([round]);
+
+    const noopUpdate = await run({
+      reply: "J'ai modifié la question.",
+      operations: [{ op: 'update', index: 0, patch: { question: round.question } }],
+    });
+    expect(noopUpdate.changed).toBe(false);
+    expect(noopUpdate.applied).toMatchObject({ updated: 0, operations: 1 });
+    expect(noopUpdate.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(noopUpdate.rounds).toEqual([round]);
+  });
 });

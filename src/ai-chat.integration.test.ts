@@ -163,7 +163,7 @@ describe('Chat IA — serveur configuré', () => {
   let server: BuiltServer;
   let port: number;
   let cookie: string;
-  let llmMode: 'edit' | 'error' | 'empty_playlist' | 'invalid_schema' | 'noop';
+  let llmMode: 'edit' | 'error' | 'empty_playlist' | 'invalid_schema' | 'noop' | 'remove_artist';
   const llmFetch = vi.fn();
   const previewFetch = vi.fn();
   const youtubeSearch = vi.fn();
@@ -194,6 +194,21 @@ describe('Chat IA — serveur configuré', () => {
       }
       if (llmMode === 'noop') {
         return llmReply({ reply: 'Rien à modifier.', operations: [] });
+      }
+      if (llmMode === 'remove_artist') {
+        return llmReply({
+          reply: "J'ai retiré le nom de l'artiste des propositions de réponse.",
+          operations: [
+            {
+              op: 'update',
+              index: 0,
+              patch: {
+                options: ['Existing Song', 'Leurre A', 'Leurre B', 'Leurre C'],
+                correctIndex: 0,
+              },
+            },
+          ],
+        });
       }
       return llmReply({
         reply: 'J’ai ajouté Bohemian Rhapsody et renommé le quiz.',
@@ -375,6 +390,41 @@ describe('Chat IA — serveur configuré', () => {
     expect(body.rounds[0]).toEqual(draft.rounds[0]);
     expect(body.title).toBe('Quiz intact');
     expect(body.applied.operations).toBe(0);
+    expect(body.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(previewFetch).not.toHaveBeenCalled();
+  });
+
+  it('applique le retrait de l’artiste des options sans toucher à answerLabel ni aux métadonnées audio', async () => {
+    llmMode = 'remove_artist';
+    const draft = {
+      title: 'Pixel Mélodies',
+      theme: 'pop',
+      rounds: [
+        draftRound({
+          options: ['Existing Artist — Existing Song', 'Leurre A', 'Leurre B', 'Leurre C'],
+        }),
+      ],
+    };
+    const res = await chat({
+      message: "Tu peux retirer le nom de l'artiste dans les réponses",
+      draft,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.changed).toBe(true);
+    expect(body.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(body.rounds[0]).toMatchObject({
+      options: ['Existing Song', 'Leurre A', 'Leurre B', 'Leurre C'],
+      correctIndex: 0,
+      answerLabel: 'Existing Artist — Existing Song',
+      previewProvider: 'itunes',
+      previewProviderId: '777',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/existing.m4a',
+      previewTitle: 'Existing Song',
+      previewArtist: 'Existing Artist',
+    });
+    expect(body.reply).toContain("J'ai retiré le nom de l'artiste");
+    expect(body.reply).not.toMatch(/Aucune modification/);
     expect(previewFetch).not.toHaveBeenCalled();
   });
 
