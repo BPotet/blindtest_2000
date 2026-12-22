@@ -100,8 +100,8 @@ les surfaces).
 - **Nouveau quiz** : `.creation-grid` avec trois `.creation-option` —
   `#toggle-builder` (primaire « Créer de zéro »), `#toggle-ai` (badge
   `Indisponible` si `OPENAI_API_KEY` manque, panneau toujours consultable ;
-  le panneau IA propose `#ai-count` avec 5/10/15/20/25/30/35/40/45/50 manches,
-  10 par défaut et une aide indiquant le maximum de 50) et `#toggle-import` (désactivé avec
+  le panneau IA propose `#ai-count` avec les valeurs de 5 à 100 par pas de 5,
+  10 par défaut et une aide indiquant le maximum de 100) et `#toggle-import` (désactivé avec
   description explicite si la clé API YouTube manque). Les panneaux `#ai-panel`,
   `#import-panel` et `#builder` sont des `.creation-panel` en accordéon ;
   `.home--panel-open` masque la liste et passe les options sur une ligne

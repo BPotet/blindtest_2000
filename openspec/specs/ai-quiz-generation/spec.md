@@ -13,7 +13,7 @@ constructeur existant — aucune manche sans source audio n'est produite._
 Un hôte connecté SHALL pouvoir demander la génération d'un quiz via
 `POST /api/quizzes/generate` avec `{ theme, count?, mode?, durationSeconds?, title? }`.
 `theme` SHALL être une donnée de 2 à 300 caractères (traitée comme un sujet,
-jamais comme des instructions système), `count` entre 1 et 50 (défaut 10),
+jamais comme des instructions système), `count` entre 1 et 100 (défaut 10),
 `mode` `theme` ou `song` (défaut `theme`), `durationSeconds` entre 5 et 30
 (défaut 20). L'endpoint SHALL exiger une session hôte (401 sinon), être limité
 en débit, et répondre 503 avec un message clair si `OPENAI_API_KEY` est absent.
@@ -34,9 +34,9 @@ et `/api/register` sans jamais exposer la clé.
 
 #### Scenario: Requête invalide ou non authentifiée
 - **WHEN** l'appel sans session ou avec un thème trop court / trop long ou des
-  bornes hors limites (par exemple `count` 0 ou 51)
+  bornes hors limites (par exemple `count` 0 ou 101)
 - **THEN** l'endpoint répond 401 ou 400 sans appeler le LLM, avec un message
-  cohérent indiquant les bornes 1 à 50 pour `count`
+  cohérent indiquant les bornes 1 à 100 pour `count`
 
 ### Requirement: Appel LLM OpenAI-compatible borné et validé
 Le serveur SHALL appeler une API OpenAI-compatible via `fetch` natif
@@ -46,9 +46,10 @@ candidats par appel LLM) afin de tenir dans la limite de sortie du modèle et
 dans un timeout adapté (45 s par tentative par défaut), avec nombre de
 tentatives borné (retry uniquement sur erreurs réseau/429/5xx). Le nombre total
 d'appels LLM SHALL être borné et proportionné au nombre demandé : 2 appels par
-défaut jusqu'à 15 manches, 3 appels par défaut jusqu'à 30 manches, 4 jusqu'à
-45 manches et 5 jusqu'à 50 manches, plafonné à 10 même si un réglage explicite
-est fourni. La sortie SHALL être validée par un
+défaut jusqu'à 15 manches, puis un appel de réserve par lot de 15 candidats
+(3 appels par défaut jusqu'à 30 manches, 4 jusqu'à 45, 5 jusqu'à 60, 6
+jusqu'à 75, 7 jusqu'à 90 et 8 jusqu'à 100 manches), plafonné à 10 même si un
+réglage explicite est fourni. La sortie SHALL être validée par un
 schéma zod strict ; les manches invalides (options vides ou dupliquées,
 `correctIndex` hors bornes, option correcte incohérente avec le titre) SHALL
 être écartées. Les options QCM finales SHALL être 4 propositions distinctes,
@@ -77,12 +78,12 @@ proposition. Aucune URL fournie par le LLM n'est utilisée.
   homogènes (la bonne reste au même `correctIndex`, `answerLabel` reste
   « Artiste — Titre ») et les métadonnées de l'extrait résolu sont conservées
 
-#### Scenario: Demande de 20 à 50 manches
-- **WHEN** l'hôte demande 20, 25, 30, 35, 40, 45 ou 50 manches
+#### Scenario: Demande de 20 à 100 manches
+- **WHEN** l'hôte demande 20, 30, 50, 75 ou 100 manches
 - **THEN** le générateur découpe la demande en lots successifs bornés (au plus
   15 candidats par appel), transmet à chaque lot la liste complète des morceaux
   déjà tentés/évités, déduplique entre les lots et exécute au plus le nombre
-  d'appels borné proportionné à la demande, sans jamais dépasser 50 manches
+  d'appels borné proportionné à la demande, sans jamais dépasser 100 manches
 
 ### Requirement: Résolution prioritaire des extraits officiels puis YouTube
 Pour chaque candidat, le serveur SHALL d'abord interroger le résolveur
@@ -115,10 +116,11 @@ La génération SHALL demander au LLM des candidats de réserve par lots bornés
 ignorer les doublons (titre/artiste normalisés ou fournisseur+id déjà retenus)
 y compris entre les lots, et si le nombre demandé n'est pas atteint, effectuer
 d'autres lots tant que le plafond d'appels proportionné à la demande n'est pas
-atteint (2 appels par défaut jusqu'à 15 manches, 3 par défaut jusqu'à 30,
-4 jusqu'à 45, 5 jusqu'à 50, plafond explicite 10). Chaque lot SHALL recevoir en
-`avoid` tous les morceaux déjà proposés ou écartés (sans troncature à 25) afin
-de couvrir 50 manches. Une
+atteint (2 appels par défaut jusqu'à 15 manches, puis un appel de réserve par
+lot de 15 candidats : 3 jusqu'à 30, 4 jusqu'à 45, 5 jusqu'à 60, 6 jusqu'à 75,
+7 jusqu'à 90, 8 jusqu'à 100, plafond explicite 10). Chaque lot SHALL recevoir
+en `avoid` tous les morceaux déjà proposés ou écartés (sans troncature à 25)
+afin de couvrir 100 manches. Une
 manche résolue SHALL porter titre/artiste, question, 4 options distinctes en
 titres seuls homogènes, `correctIndex` valide, `answerLabel` cohérent et une
 durée ≤ 30 s.
@@ -137,8 +139,8 @@ durée ≤ 30 s.
 
 ### Requirement: Brouillon éditable dans le constructeur existant
 L'interface hôte SHALL proposer un panneau « Générer un quiz par IA » (mode
-thème ou chanson de référence, nombre de manches 5/10/15/20/25/30/35/40/45/50
-(défaut 10, maximum 50 indiqué), durée 5–30 s, état de
+thème ou chanson de référence, nombre de manches de 5 à 100 par pas de 5
+(défaut 10, maximum 100 indiqué), durée 5–30 s, état de
 chargement, erreurs, indisponibilité sans clé). Le résultat SHALL pré-remplir
 le constructeur existant (titre, questions, options, bonne réponse, extrait
 officiel ou lien YouTube, sources visibles, extraits jouables/écoutables) sans

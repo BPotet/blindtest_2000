@@ -228,8 +228,8 @@ seul l'import est masqué.)
 
 Depuis l'écran d'accueil de l'hôte, **« 🤖 Générer un quiz par IA »** ouvre un
 panneau : choisissez **un thème libre** ou **une chanson de référence**, le
-nombre de manches (5, 10, 15, 20, 25, 30, 35, 40, 45 ou 50 dans l'interface,
-10 par défaut ; l'API accepte 1 à 50) et la durée des extraits (5 à 30 s).
+nombre de manches (5, 10, 15, …, 100 par pas de 5 dans l'interface, 10 par
+défaut ; l'API accepte 1 à 100) et la durée des extraits (5 à 30 s).
 Le serveur demande à un LLM (API
 **OpenAI-compatible**, appel HTTP natif sans SDK) des morceaux et un QCM, valide
 strictement la réponse, puis **résout l'audio de chaque manche** avant de
@@ -239,7 +239,7 @@ renvoyer un brouillon.
   10 requêtes / minute / IP).
   - Corps : `{ "theme": "Tubes pop des années 80", "mode": "theme" | "song",
     "count": 10, "durationSeconds": 20 }` (`theme` 2–300 caractères, `count`
-    1–50, `durationSeconds` 5–30).
+    1–100, `durationSeconds` 5–30).
   - Réponse `200` : `{ title, theme, mode, requestedCount, count, sources:
     { preview, youtube }, skipped: [{ title, artist, reason, detail }], rounds:
     [...] }`. Chaque manche contient `audioSource` (`preview` ou `youtube`), les
@@ -267,13 +267,15 @@ renvoyer un brouillon.
   repli sur une recherche **YouTube Data API v3** (ID vidéo à 11 caractères
   validé). Les candidats épuisés sont signalés dans `skipped` avec une raison
   (`invalid_llm_round`, `duplicate`, `no_audio_source`, `youtube_failed`) et un
-  détail. Pour couvrir jusqu'à 50 manches sans dépasser la limite de sortie du
+  détail. Pour couvrir jusqu'à 100 manches sans dépasser la limite de sortie du
   LLM, le serveur demande des lots bornés (au plus 15 candidats par appel) avec
   un timeout de 45 s par tentative, une liste `avoid` complète des morceaux déjà
   tentés (sans troncature à 25) et un nombre d'appels plafonné et proportionné à
-  la demande (2 appels par défaut jusqu'à 15 manches, 3 jusqu'à 30, 4 jusqu'à
-  45, 5 jusqu'à 50, plafond explicite 10) ; retries bornés uniquement sur
-  429/5xx/réseau. Aucune manche sans audio vérifié n'est renvoyée.
+  la demande (2 appels par défaut jusqu'à 15 manches, puis un appel de réserve
+  par lot de 15 candidats : 3 jusqu'à 30, 4 jusqu'à 45, 5 jusqu'à 60, 6 jusqu'à
+  75, 7 jusqu'à 90, 8 jusqu'à 100, plafond explicite 10) ; retries bornés
+  uniquement sur 429/5xx/réseau. Aucune manche sans audio vérifié n'est
+  renvoyée.
 - **Interface** : le brouillon s'ouvre dans le constructeur existant
   (« Nouveau quiz généré par IA — à relire ») avec titre, questions, QCM,
   sources visibles (badge « Extrait iTunes/Deezer » ou « YouTube ») et extraits
@@ -295,7 +297,7 @@ par la conversation :
     "history": [{ "role": "user" | "assistant", "content": "..." }],
     "draft": { "title": "...", "theme"?: "...", "rounds": [...] } }`.
     `message` : 1–1000 caractères ; `history` : 20 messages max, 1000
-    caractères chacun ; `draft.rounds` : 0–50 manches avec les champs du
+    caractères chacun ; `draft.rounds` : 0–100 manches avec les champs du
     constructeur (`youtube`, `image`, `preview*`, `previewTitle`,
     `previewArtist`, `startSeconds`, `durationSeconds`, `question`, `options`,
     `correctIndex`, `answerLabel`).
@@ -312,7 +314,7 @@ par la conversation :
   `replace`, `update` (question/options/correctIndex/answerLabel), `title` et
   `move`. Validation zod stricte (50 opérations max, 4 options distinctes et
   homogènes en titres seuls sans nom d'artiste, `correctIndex` valide, cohérence
-  titre/`answerLabel`, 50 manches max, aucune URL fournie par le LLM n'est
+  titre/`answerLabel`, 100 manches max, aucune URL fournie par le LLM n'est
   utilisée). Les prompts système imposent ce format homogène avec un exemple
   cohérent (pour `add`, `replace` et `update`) et l'artiste uniquement dans
   `artist` / `answerLabel`. Le brouillon et l'historique sont traités comme des
@@ -324,7 +326,7 @@ par la conversation :
   existantes non touchées sont conservées telles quelles sans appel réseau
   supplémentaire. Les candidats introuvables ou en doublon sont écartés et
   expliqués ; aucune manche sans audio vérifié n'est ajoutée ; la playlist
-  finale est dédupliquée en préservant l'ordre (1 à 50 manches). Pour un
+  finale est dédupliquée en préservant l'ordre (1 à 100 manches). Pour un
   `update`, la bonne proposition et `answerLabel` doivent rester cohérents
   avec le titre du morceau ; les 4 propositions restent des titres seuls
   homogènes (un éventuel préfixe « Artiste — » envoyé par le LLM est retiré).

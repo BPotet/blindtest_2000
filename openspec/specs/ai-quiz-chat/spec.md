@@ -21,7 +21,7 @@ sans jamais exposer la clé. La configuration SHALL réutiliser
 La requête SHALL être validée strictement (400 `invalid_input` sinon) :
 `message` de 1 à 1000 caractères, `history` facultatif de 20 messages maximum
 (`{ role: "user" | "assistant", content: 1..1000 }`), et `draft`
-`{ title (≤ 120), theme? (≤ 300), rounds? (0..50 manches) }` contenant les
+`{ title (≤ 120), theme? (≤ 300), rounds? (0..100 manches) }` contenant les
 champs du constructeur (`youtube`, `image`, `audioSource`, champs `preview*`,
 `previewTitle`, `previewArtist`, `startSeconds`, `durationSeconds`, `question`,
 `options`, `correctIndex`, `answerLabel`). Aucun champ inconnu n'est accepté.
@@ -40,7 +40,7 @@ champs du constructeur (`youtube`, `image`, `audioSource`, champs `preview*`,
 #### Scenario: Appel non authentifié ou hors limites
 - **WHEN** l'appel est fait sans session, ou avec un message vide / trop long,
   un historique de plus de 20 messages, un rôle système dans l'historique ou un
-  brouillon de plus de 50 manches ou avec un champ inconnu
+  brouillon de plus de 100 manches ou avec un champ inconnu
 - **THEN** l'endpoint répond 401 ou 400 avant tout appel LLM
 
 #### Scenario: Limite de débit
@@ -52,11 +52,11 @@ Le serveur SHALL appeler l'API OpenAI-compatible via `fetch` natif (sans SDK),
 avec un timeout borné et des retries limités aux erreurs réseau/429/5xx. La
 réponse texte du LLM SHALL être un objet JSON strict
 `{ reply, operations }` : `reply` en français (≤ 1200 caractères) et
-`operations` (50 maximum) composées uniquement de `add` (1..50 manches),
+`operations` (50 maximum) composées uniquement de `add` (1..100 manches),
 `remove` (`index`), `replace` (`index`, `round`), `update` (`index`, `patch`
 avec au moins un champ `question`, `options`, `correctIndex`, `answerLabel`),
 `title` (`title`) ou `move` (`from`, `to`). Les index SHALL être numérotés à
-partir de 0 et bornés à 0..49. Chaque manche ajoutée/remplacée SHALL respecter
+partir de 0 et bornés à 0..99. Chaque manche ajoutée/remplacée SHALL respecter
 un schéma strict : 4 options distinctes en titres seuls homogènes (sans nom
 d'artiste ; l'artiste uniquement dans `artist` / `answerLabel`), `correctIndex`
 entre 0 et 3, `answerLabel` cohérent avec le titre, et aucun champ URL
@@ -95,7 +95,7 @@ vérifiée ne SHALL être ajoutée. Un remplacement non résolvable SHALL laisse
 la manche existante intacte.
 
 La playlist résultante SHALL être dédupliquée en préservant l'ordre (première
-occurrence conservée) et contenir entre 1 et 50 manches. Les mises à jour QCM
+occurrence conservée) et contenir entre 1 et 100 manches. Les mises à jour QCM
 (`update`) SHALL rester cohérentes : 4 options non vides et distinctes,
 `correctIndex` valide, bonne proposition cohérente avec le titre du morceau
 (titre dérivé de `previewTitle` s'il est renseigné, sinon du titre de
@@ -134,8 +134,8 @@ LLM affirmait le contraire, et les compteurs `updated`, `moved` et
 - **THEN** la manche existante est conservée et le morceau remplaçant est
   signalé comme non ajouté
 
-#### Scenario: Limite de 50 manches et playlist vide
-- **WHEN** l'application des opérations dépasserait 50 manches
+#### Scenario: Limite de 100 manches et playlist vide
+- **WHEN** l'application des opérations dépasserait 100 manches
 - **THEN** l'endpoint répond 502 `ai_chat_failed` sans renvoyer de brouillon
   partiel ; si toutes les manches sont supprimées, il répond 422
   `no_rounds_generated`
