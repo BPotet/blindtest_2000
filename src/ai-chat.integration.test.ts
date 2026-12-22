@@ -467,3 +467,274 @@ describe('Chat IA — serveur configuré', () => {
     expect(res.status).toBe(401);
   });
 });
+
+
+function imageCandidate(overrides: Record<string, unknown> = {}) {
+  return {
+    title: 'Tour Eiffel',
+    artist: 'Paris',
+    question: 'Quel monument est représenté ?',
+    options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+    correctIndex: 0,
+    answerLabel: 'Paris — Tour Eiffel',
+    imageUrl: 'https://images.test/clue.png',
+    ...overrides,
+  };
+}
+
+function visualDraftRound(overrides: Record<string, unknown> = {}) {
+  return {
+    youtube: '',
+    image: 'https://images.test/existing.png',
+    startSeconds: 0,
+    durationSeconds: 20,
+    question: 'Quel monument est représenté ?',
+    options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+    correctIndex: 0,
+    answerLabel: 'Paris — Tour Eiffel',
+    ...overrides,
+  };
+}
+
+describe('Chat IA — serveur configuré (mode image)', () => {
+  let server: BuiltServer;
+  let port: number;
+  let cookie: string;
+  let llmMode: 'add' | 'update' | 'remove' | 'refuse_audio' | 'blocked';
+  const llmFetch = vi.fn();
+  const previewFetch = vi.fn();
+  const youtubeSearch = vi.fn();
+  const imageFetch = vi.fn();
+  const imageLookup = vi.fn();
+
+  beforeAll(async () => {
+    previewFetch.mockImplementation(async () => {
+      throw new Error("La preview audio ne doit pas être appelée pour une manche image.");
+    });
+    youtubeSearch.mockImplementation(async () => {
+      throw new Error('YouTube ne doit pas être appelé pour une manche image.');
+    });
+    imageLookup.mockImplementation(async () => [{ address: '93.184.216.34', family: 4 }]);
+    imageFetch.mockImplementation(async (input: string | URL | Request) => {
+      if (String(input) === 'https://images.test/clue.png') {
+        return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      throw new Error(`URL d'image inattendue : ${String(input)}`);
+    });
+    llmFetch.mockImplementation(async () => {
+      if (llmMode === 'update') {
+        return llmReply({
+          reply: "J'ai changé l'image.",
+          operations: [
+            { op: 'update', index: 0, patch: { imageUrl: 'https://images.test/clue.png' } },
+          ],
+        });
+      }
+      if (llmMode === 'remove') {
+        return llmReply({
+          reply: "J'ai retiré l'image.",
+          operations: [{ op: 'update', index: 0, patch: { image: '' } }],
+        });
+      }
+      if (llmMode === 'refuse_audio') {
+        return llmReply({
+          reply: "J'ai ajouté une image.",
+          operations: [
+            {
+              op: 'update',
+              index: 0,
+              patch: {
+                imageUrl: 'https://images.test/clue.png',
+                question: 'Question qui ne doit pas être appliquée',
+              },
+            },
+          ],
+        });
+      }
+      if (llmMode === 'blocked') {
+        return llmReply({
+          reply: "J'ai ajouté une manche.",
+          operations: [
+            {
+              op: 'add',
+              rounds: [
+                imageCandidate({
+                  title: 'Louvre',
+                  options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+                  answerLabel: 'Paris — Louvre',
+                  imageUrl: 'http://169.254.169.254/latest/meta-data/',
+                }),
+              ],
+            },
+          ],
+        });
+      }
+      return llmReply({
+        reply: "J'ai ajouté la Tour Eiffel.",
+        operations: [{ op: 'add', rounds: [imageCandidate()] }],
+      });
+    });
+
+    const previewService = new PreviewService({
+      fetchFn: previewFetch as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    server = buildServer({
+      authConfig,
+      openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
+      openAiModel: 'gpt-chat-test',
+      openAiBaseUrl: 'https://llm.example/v1',
+      llmFetch: llmFetch as unknown as typeof fetch,
+      youtubeSearch,
+      previewService,
+      imageFetch: imageFetch as unknown as typeof fetch,
+      imageLookup,
+    });
+    await server.quizRepo.upsertUser('admin', hashPassword('admin'));
+    await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
+    port = (server.httpServer.address() as AddressInfo).port;
+    cookie = await login(port);
+  });
+
+  beforeEach(() => {
+    llmMode = 'add';
+    llmFetch.mockClear();
+    previewFetch.mockClear();
+    youtubeSearch.mockClear();
+    imageFetch.mockClear();
+    imageLookup.mockClear();
+  });
+
+  afterAll(async () => {
+    server.io.close();
+    await new Promise<void>((resolve) => server.httpServer.close(() => resolve()));
+  });
+
+  const chat = (body: unknown) =>
+    fetch(`http://localhost:${port}/api/quizzes/ai-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify(body),
+    });
+
+  it('ajoute, met à jour et retire une image via l API, sans audio ni sauvegarde automatique', async () => {
+    const listBefore = await fetch(`http://localhost:${port}/api/quizzes`, {
+      headers: { Cookie: cookie },
+    });
+    const countBefore = ((await listBefore.json()) as { quizzes: unknown[] }).quizzes.length;
+
+    const addedRes = await chat({
+      message: 'Ajoute la Tour Eiffel en indice visuel',
+      draft: { title: 'Monuments', rounds: [] },
+    });
+    expect(addedRes.status).toBe(200);
+    const added = (await addedRes.json()) as any;
+    expect(added).toMatchObject({
+      changed: true,
+      count: 1,
+      sources: { preview: 0, youtube: 0, image: 1 },
+      skipped: [],
+    });
+    expect(added.rounds[0]).toMatchObject({
+      youtube: '',
+      image: 'https://images.test/clue.png',
+      durationSeconds: 20,
+      options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+      answerLabel: 'Paris — Tour Eiffel',
+    });
+    expect(added.rounds[0].audioSource).toBeUndefined();
+    expect(added.rounds[0].previewProvider).toBeUndefined();
+    expect(added.rounds[0].previewUrl).toBeUndefined();
+    expect(JSON.stringify(added)).not.toContain('sk-test-ne-doit-pas-fuiter');
+    expect(imageFetch).toHaveBeenCalledTimes(1);
+    expect(previewFetch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+
+    llmMode = 'update';
+    const updatedRes = await chat({
+      message: "Change l'image",
+      draft: { title: 'Monuments', rounds: [visualDraftRound()] },
+    });
+    expect(updatedRes.status).toBe(200);
+    const updated = (await updatedRes.json()) as any;
+    expect(updated.changed).toBe(true);
+    expect(updated.applied).toMatchObject({ updated: 1 });
+    expect(updated.rounds[0].image).toBe('https://images.test/clue.png');
+    expect(updated.sources).toEqual({ preview: 0, youtube: 0, image: 1 });
+
+    llmMode = 'remove';
+    const removedRes = await chat({
+      message: "Retire l'image",
+      draft: {
+        title: 'Monuments',
+        rounds: [visualDraftRound({ image: 'https://images.test/clue.png' })],
+      },
+    });
+    expect(removedRes.status).toBe(200);
+    const removed = (await removedRes.json()) as any;
+    expect(removed.changed).toBe(true);
+    expect(removed.rounds[0].image).toBe('');
+    expect(removed.sources).toEqual({ preview: 0, youtube: 0 });
+    expect(removed.sources).not.toHaveProperty('image');
+
+    const listAfter = await fetch(`http://localhost:${port}/api/quizzes`, {
+      headers: { Cookie: cookie },
+    });
+    const countAfter = ((await listAfter.json()) as { quizzes: unknown[] }).quizzes.length;
+    expect(countAfter).toBe(countBefore);
+  });
+
+  it('refuse une image sur une manche audio et ignore une image bloquée, honnêtement', async () => {
+    const audioRound = draftRound();
+    llmMode = 'refuse_audio';
+    const refusedRes = await chat({
+      message: 'Ajoute une image à la manche 1',
+      draft: { title: 'Quiz', rounds: [audioRound] },
+    });
+    expect(refusedRes.status).toBe(200);
+    const refused = (await refusedRes.json()) as any;
+    expect(refused.changed).toBe(false);
+    expect(refused.rounds).toEqual([audioRound]);
+    expect(refused.applied).toMatchObject({ updated: 0, operations: 1 });
+    expect(refused.skipped).toEqual([
+      expect.objectContaining({
+        reason: 'image_unavailable',
+        detail: expect.stringMatching(/extrait audio/),
+      }),
+    ]);
+    expect(refused.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(imageFetch).not.toHaveBeenCalled();
+
+    llmMode = 'blocked';
+    const blockedRes = await chat({
+      message: 'Ajoute le Louvre en image',
+      draft: { title: 'Monuments', rounds: [visualDraftRound()] },
+    });
+    expect(blockedRes.status).toBe(200);
+    const blocked = (await blockedRes.json()) as any;
+    expect(blocked.changed).toBe(false);
+    expect(blocked.count).toBe(1);
+    expect(blocked.rounds).toEqual([visualDraftRound()]);
+    expect(blocked.skipped[0]).toMatchObject({
+      reason: 'image_unavailable',
+      detail: expect.stringMatching(/refusée/),
+    });
+    expect(blocked.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(imageFetch).not.toHaveBeenCalled();
+  });
+
+  it('valide l URL image du brouillon avant tout appel LLM (400)', async () => {
+    const res = await chat({
+      message: 'Bonjour',
+      draft: {
+        title: 'Quiz',
+        rounds: [draftRound({ image: 'javascript:alert(1)' })],
+      },
+    });
+    expect(res.status).toBe(400);
+    expect(llmFetch).not.toHaveBeenCalled();
+  });
+});

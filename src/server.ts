@@ -34,6 +34,7 @@ import {
   refreshRoundPreview,
   isPreviewRound,
 } from './game/previews';
+import { ImageResolver } from './game/images';
 import {
   parseYouTubePlaylistId,
   buildRoundsFromVideos,
@@ -122,6 +123,12 @@ export function buildServer(
     openAiBaseUrl?: string;
     llmFetch?: typeof fetch;
     youtubeSearch?: YouTubeSearcher | null;
+    /** Résolveur d'images injectable (tests). */
+    imageResolver?: ImageResolver;
+    /** Fetch dédié à la vérification/recherche d'images (tests). */
+    imageFetch?: typeof fetch;
+    /** Résolution DNS injectable pour l'anti-SSRF des images (tests). */
+    imageLookup?: (hostname: string) => Promise<Array<{ address: string; family?: number }>>;
   } = {},
 ): BuiltServer {
   const app = express();
@@ -156,6 +163,12 @@ export function buildServer(
       : youtubeApiKey
         ? (query: string) => searchYouTubeVideo(query, youtubeApiKey)
         : null;
+  const imageResolver =
+    opts.imageResolver ??
+    new ImageResolver({
+      fetchFn: opts.imageFetch,
+      lookupFn: opts.imageLookup,
+    });
   const aiGeneratorOptions = aiConfig.enabled && aiConfig.apiKey
     ? {
         apiKey: aiConfig.apiKey,
@@ -164,6 +177,7 @@ export function buildServer(
         fetchFn: opts.llmFetch,
         previewService,
         youtubeSearch,
+        imageResolver,
       }
     : null;
   const quizGenerator = aiGeneratorOptions ? new QuizGenerator(aiGeneratorOptions) : null;

@@ -48,6 +48,8 @@ export const generateQuizSchema = z.object({
     .max(100, 'Le nombre de manches doit être compris entre 1 et 100.')
     .optional(),
   mode: z.enum(['theme', 'song']).optional(),
+  // Type de manches : extraits audio (défaut, rétrocompatible) ou images sans audio.
+  mediaMode: z.enum(['audio', 'image']).optional(),
   durationSeconds: z.number().int().min(5).max(30).optional(),
   title: z.string().trim().max(120).optional(),
 });

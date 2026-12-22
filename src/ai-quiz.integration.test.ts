@@ -70,6 +70,19 @@ const unknownTrack = candidate({
   answerLabel: 'Artiste Inconnu — Morceau Introuvable',
 });
 
+function imageCandidate(overrides: Record<string, unknown> = {}) {
+  return {
+    title: 'Tour Eiffel',
+    artist: 'Paris',
+    question: 'Quel monument est représenté ?',
+    options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+    correctIndex: 0,
+    answerLabel: 'Paris — Tour Eiffel',
+    imageUrl: 'https://images.test/clue.png',
+    ...overrides,
+  };
+}
+
 async function login(port: number): Promise<string> {
   const res = await fetch(`http://localhost:${port}/api/login`, {
     method: 'POST',
@@ -178,10 +191,12 @@ describe('Génération IA — serveur configuré', () => {
   let server: BuiltServer;
   let port: number;
   let cookie: string;
-  let llmMode: 'success' | 'unauthorized' | 'no_rounds';
+  let llmMode: 'success' | 'unauthorized' | 'no_rounds' | 'image_success' | 'image_unavailable';
   const llmFetch = vi.fn();
   const youtubeSearch = vi.fn();
   const previewFetch = vi.fn();
+  const imageFetch = vi.fn();
+  const imageLookup = vi.fn();
 
   beforeAll(async () => {
     previewFetch.mockImplementation(async (input: string | URL | Request) => {
@@ -201,9 +216,27 @@ describe('Génération IA — serveur configuré', () => {
       }
       return [];
     });
+    imageLookup.mockImplementation(async () => [{ address: '93.184.216.34', family: 4 }]);
+    imageFetch.mockImplementation(async (input: string | URL | Request) => {
+      if (String(input) === 'https://images.test/clue.png') {
+        return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      throw new Error(`URL d'image inattendue : ${String(input)}`);
+    });
     llmFetch.mockImplementation(async () => {
       if (llmMode === 'unauthorized') return jsonResponse({ error: 'unauthorized' }, 401);
       if (llmMode === 'no_rounds') return jsonResponse(llmEnvelope([unknownTrack]));
+      if (llmMode === 'image_success') {
+        return jsonResponse(llmEnvelope([imageCandidate()], 'Monuments de Paris'));
+      }
+      if (llmMode === 'image_unavailable') {
+        return jsonResponse(
+          llmEnvelope([imageCandidate({ imageUrl: 'http://127.0.0.1/secret.png' })], 'Monuments'),
+        );
+      }
       return jsonResponse(llmEnvelope([candidate(), takeOnMe]));
     });
 
@@ -219,6 +252,8 @@ describe('Génération IA — serveur configuré', () => {
       llmFetch: llmFetch as unknown as typeof fetch,
       youtubeSearch,
       previewService,
+      imageFetch: imageFetch as unknown as typeof fetch,
+      imageLookup,
     });
     await server.quizRepo.upsertUser('admin', hashPassword('admin'));
     await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
@@ -230,6 +265,9 @@ describe('Génération IA — serveur configuré', () => {
     llmMode = 'success';
     llmFetch.mockClear();
     youtubeSearch.mockClear();
+    previewFetch.mockClear();
+    imageFetch.mockClear();
+    imageLookup.mockClear();
   });
 
   afterAll(async () => {
@@ -262,6 +300,8 @@ describe('Génération IA — serveur configuré', () => {
     expect(badCount.status).toBe(400);
     const badDuration = await generate({ theme: 'Années 80', durationSeconds: 31 });
     expect(badDuration.status).toBe(400);
+    const badMediaMode = await generate({ theme: 'Années 80', mediaMode: 'video' });
+    expect(badMediaMode.status).toBe(400);
     expect(llmFetch).not.toHaveBeenCalled();
   });
 
@@ -394,5 +434,163 @@ describe('Génération IA — serveur configuré', () => {
     expect(res.status).not.toBe(200);
     // Le brouillon n'a évidemment produit aucune manche.
     expect(body.rounds).toBeUndefined();
+  });
+
+});
+
+
+describe('Génération IA — serveur configuré (mode image)', () => {
+  let server: BuiltServer;
+  let port: number;
+  let cookie: string;
+  let llmMode: 'image_success' | 'image_unavailable';
+  const llmFetch = vi.fn();
+  const imageFetch = vi.fn();
+  const imageLookup = vi.fn();
+  const previewFetch = vi.fn();
+  const youtubeSearch = vi.fn();
+
+  beforeAll(async () => {
+    imageLookup.mockImplementation(async () => [{ address: '93.184.216.34', family: 4 }]);
+    imageFetch.mockImplementation(async (input: string | URL | Request) => {
+      if (String(input) === 'https://images.test/clue.png') {
+        return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      throw new Error(`URL d'image inattendue : ${String(input)}`);
+    });
+    llmFetch.mockImplementation(async () => {
+      if (llmMode === 'image_unavailable') {
+        return jsonResponse(
+          llmEnvelope([imageCandidate({ imageUrl: 'http://127.0.0.1/secret.png' })], 'Monuments'),
+        );
+      }
+      return jsonResponse(llmEnvelope([imageCandidate()], 'Monuments de Paris'));
+    });
+
+    const previewService = new PreviewService({
+      fetchFn: previewFetch as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    server = buildServer({
+      authConfig,
+      openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
+      openAiModel: 'gpt-test',
+      openAiBaseUrl: 'https://llm.example/v1',
+      llmFetch: llmFetch as unknown as typeof fetch,
+      youtubeSearch,
+      previewService,
+      imageFetch: imageFetch as unknown as typeof fetch,
+      imageLookup,
+    });
+    await server.quizRepo.upsertUser('admin', hashPassword('admin'));
+    await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
+    port = (server.httpServer.address() as AddressInfo).port;
+    cookie = await login(port);
+  });
+
+  beforeEach(() => {
+    llmMode = 'image_success';
+    llmFetch.mockClear();
+    imageFetch.mockClear();
+    imageLookup.mockClear();
+    previewFetch.mockClear();
+    youtubeSearch.mockClear();
+  });
+
+  afterAll(async () => {
+    server.io.close();
+    await new Promise<void>((resolve) => server.httpServer.close(() => resolve()));
+  });
+
+  const generate = (body: unknown, withCookie = true) =>
+    fetch(`http://localhost:${port}/api/quizzes/generate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(withCookie ? { Cookie: cookie } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  it('génère des manches image sans audio, les persiste via /api/quizzes sans fuiter la clé', async () => {
+    llmMode = 'image_success';
+    const res = await generate({
+      theme: 'Monuments de Paris',
+      mediaMode: 'image',
+      count: 1,
+      durationSeconds: 12,
+      title: 'Quiz visuel',
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body).toMatchObject({
+      title: 'Quiz visuel',
+      theme: 'Monuments de Paris',
+      mode: 'theme',
+      mediaMode: 'image',
+      requestedCount: 1,
+      count: 1,
+      sources: { preview: 0, youtube: 0, image: 1 },
+      skipped: [],
+    });
+    expect(body.rounds).toHaveLength(1);
+    expect(body.rounds[0]).toMatchObject({
+      youtube: '',
+      image: 'https://images.test/clue.png',
+      durationSeconds: 12,
+      question: 'Quel monument est représenté ?',
+      options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Tour Eiffel',
+    });
+    expect(body.rounds[0].audioSource).toBeUndefined();
+    expect(body.rounds[0].previewProvider).toBeUndefined();
+    expect(body.rounds[0].previewUrl).toBeUndefined();
+    expect(imageFetch).toHaveBeenCalledTimes(1);
+    expect(previewFetch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+    expect(JSON.stringify(body)).not.toContain('sk-test-ne-doit-pas-fuiter');
+
+    const saved = await fetch(`http://localhost:${port}/api/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: body.title, rounds: body.rounds }),
+    });
+    expect(saved.status).toBe(201);
+    const { id } = (await saved.json()) as { id: string };
+    const loaded = (await (
+      await fetch(`http://localhost:${port}/api/quizzes/${id}`, { headers: { Cookie: cookie } })
+    ).json()) as any;
+    expect(loaded.rounds).toHaveLength(1);
+    expect(loaded.rounds[0]).toMatchObject({
+      youtubeId: '',
+      imageUrl: 'https://images.test/clue.png',
+      durationSeconds: 12,
+      options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+      answerLabel: 'Paris — Tour Eiffel',
+    });
+    expect(loaded.rounds[0].audioSource).toBeUndefined();
+    expect(loaded.rounds[0].previewProvider).toBeUndefined();
+  });
+
+  it('répond 422 quand aucune image n’est vérifiable, avec skip image_unavailable et sans appel image bloqué', async () => {
+    llmMode = 'image_unavailable';
+    const res = await generate({ theme: 'Monuments', mediaMode: 'image', count: 1 });
+    expect(res.status).toBe(422);
+    const body = (await res.json()) as any;
+    expect(body.error).toBe('no_rounds_generated');
+    expect(body.message).toMatch(/image/i);
+    expect(body.rounds).toBeUndefined();
+    expect(body.skipped).toContainEqual(
+      expect.objectContaining({
+        title: 'Tour Eiffel',
+        reason: 'image_unavailable',
+        detail: expect.stringMatching(/refusée/),
+      }),
+    );
+    expect(imageFetch).not.toHaveBeenCalled();
   });
 });

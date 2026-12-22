@@ -12,6 +12,7 @@ import {
   AI_MAX_CANDIDATES,
 } from './ai-quiz';
 import { PreviewService } from './previews';
+import { ImageResolver } from './images';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -99,6 +100,7 @@ function makeGenerator(
     maxLlmCalls?: number;
     maxRetries?: number;
     timeoutMs?: number;
+    imageResolver?: ImageResolver;
   } = {},
 ) {
   const previewService = new PreviewService({
@@ -116,6 +118,7 @@ function makeGenerator(
     maxRetries: opts.maxRetries ?? 0,
     retryDelayMs: 0,
     timeoutMs: opts.timeoutMs ?? 5000,
+    imageResolver: opts.imageResolver,
   });
 }
 
@@ -880,5 +883,265 @@ describe('QuizGenerator — appels LLM bornés et erreurs contrôlées', () => {
     });
     expect(result.title).toBe('Mon titre');
     expect(result.theme).toHaveLength(300);
+  });
+});
+
+
+describe('QuizGenerator — manches image sans audio', () => {
+  function imageResponse(bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])): Response {
+    return new Response(bytes, { status: 200, headers: { 'content-type': 'image/png' } });
+  }
+
+  function publicLookup() {
+    return vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]);
+  }
+
+  function imageCandidate(overrides: Record<string, unknown> = {}) {
+    return {
+      title: 'Tour Eiffel',
+      artist: 'Paris',
+      question: 'Quel monument est représenté ?',
+      options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Tour Eiffel',
+      imageUrl: 'https://images.test/eiffel.png',
+      ...overrides,
+    };
+  }
+
+  function makeImageResolver(fetchFn: ReturnType<typeof vi.fn>) {
+    return new ImageResolver({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      lookupFn: publicLookup(),
+    });
+  }
+
+  it('génère une manche image vérifiée, sans audio, sans preview ni recherche YouTube', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([imageCandidate()], 'Monuments de Paris')));
+    const previewFetchMock = vi.fn(async () => {
+      throw new Error('La preview audio ne doit pas être appelée en mode image.');
+    });
+    const youtubeSearch = vi.fn(async () => {
+      throw new Error('YouTube ne doit pas être appelé en mode image.');
+    });
+    const imageFetch = vi.fn(async () => imageResponse());
+    const previewService = new PreviewService({
+      fetchFn: previewFetchMock as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const generator = new QuizGenerator({
+      apiKey: 'sk-test-secret',
+      model: 'modele-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      youtubeSearch,
+      imageResolver: makeImageResolver(imageFetch),
+      maxLlmCalls: 1,
+      maxRetries: 0,
+    });
+
+    const result = await generator.generate({
+      theme: 'Monuments de Paris',
+      count: 1,
+      mediaMode: 'image',
+      durationSeconds: 15,
+    });
+
+    expect(result.mediaMode).toBe('image');
+    expect(result.count).toBe(1);
+    expect(result.sources).toEqual({ preview: 0, youtube: 0, image: 1 });
+    expect(result.skipped).toEqual([]);
+    expect(result.rounds).toHaveLength(1);
+    const round = result.rounds[0];
+    expect(round).toMatchObject({
+      youtube: '',
+      image: 'https://images.test/eiffel.png',
+      durationSeconds: 15,
+      question: 'Quel monument est représenté ?',
+      options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Tour Eiffel',
+    });
+    expect(round.audioSource).toBeUndefined();
+    expect(round.previewProvider).toBeUndefined();
+    expect(round.previewUrl).toBeUndefined();
+    expect(round.previewProviderId).toBeUndefined();
+    expect(previewFetchMock).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+    expect(imageFetch).toHaveBeenCalledTimes(1);
+    expect(String((imageFetch.mock.calls[0] as unknown as [string])[0])).toBe(
+      'https://images.test/eiffel.png',
+    );
+
+    const body = JSON.parse(String((llmFetch.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+    expect(body.messages[0].content).toMatch(/SANS AUDIO/);
+    expect(body.messages[1].content).toContain('"mediaMode":"image"');
+  });
+
+  it('accepte une manche image sans artiste et répond à une recherche libre imageQuery', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope(
+          [
+            {
+              title: 'Tour Eiffel',
+              question: 'Quel monument est représenté ?',
+              options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+              correctIndex: 0,
+              answerLabel: 'Tour Eiffel',
+              imageUrl: undefined,
+              imageQuery: 'Tour Eiffel Paris',
+            },
+          ],
+          'Monuments',
+        ),
+      ),
+    );
+    const imageFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('commons.wikimedia.org')) {
+        expect(url).toContain('Tour+Eiffel');
+        return jsonResponse({
+          query: {
+            pages: {
+              1: { imageinfo: [{ mime: 'image/jpeg', thumburl: 'https://cdn.test/eiffel.jpg' }] },
+            },
+          },
+        });
+      }
+      if (url === 'https://cdn.test/eiffel.jpg') return imageResponse();
+      throw new Error(`URL d'image inattendue : ${url}`);
+    });
+    const generator = makeGenerator(llmFetch, {
+      previews: {},
+      maxLlmCalls: 1,
+      imageResolver: makeImageResolver(imageFetch),
+    });
+
+    const result = await generator.generate({
+      theme: 'Monuments',
+      count: 1,
+      mediaMode: 'image',
+    });
+    expect(result.rounds[0]).toMatchObject({
+      youtube: '',
+      image: 'https://cdn.test/eiffel.jpg',
+      answerLabel: 'Tour Eiffel',
+    });
+    expect(result.rounds[0].audioSource).toBeUndefined();
+    expect(result.sources).toEqual({ preview: 0, youtube: 0, image: 1 });
+  });
+
+  it('écarte les manches image invalides, sans image ou introuvables avec des raisons honnêtes', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          // Aucun champ image alors que le mode image l'exige.
+          imageCandidate({ imageUrl: undefined }),
+          // URL directe inaccessible (404).
+          imageCandidate({
+            title: 'Louvre',
+            imageUrl: 'https://images.test/missing.png',
+            options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+            answerLabel: 'Paris — Louvre',
+          }),
+          // URL bloquée par l'anti-SSRF.
+          imageCandidate({
+            title: 'Versailles',
+            imageUrl: 'http://127.0.0.1/secret.png',
+            options: ['Versailles', 'Louvre', 'Orsay', 'Pompidou'],
+            answerLabel: 'Versailles — Versailles',
+          }),
+          // QCM incohérent (options dupliquées).
+          imageCandidate({
+            title: 'Notre-Dame',
+            options: ['Notre-Dame', 'Notre-Dame', 'Louvre', 'Orsay'],
+            answerLabel: 'Paris — Notre-Dame',
+          }),
+          // answerLabel incohérent avec le titre.
+          imageCandidate({
+            title: 'Arc de Triomphe',
+            options: ['Arc de Triomphe', 'Louvre', 'Orsay', 'Pompidou'],
+            answerLabel: 'Paris — Tour Eiffel',
+          }),
+        ]),
+      ),
+    );
+    const imageFetch = vi.fn(async (input: string | URL | Request) => {
+      if (String(input) === 'https://images.test/missing.png') {
+        return new Response('missing', { status: 404, headers: { 'content-type': 'text/plain' } });
+      }
+      throw new Error(`URL d'image inattendue : ${String(input)}`);
+    });
+    const previewFetchMock = vi.fn(async () => {
+      throw new Error('La preview audio ne doit pas être appelée en mode image.');
+    });
+    const previewService = new PreviewService({
+      fetchFn: previewFetchMock as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const generator = new QuizGenerator({
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      youtubeSearch: null,
+      imageResolver: makeImageResolver(imageFetch),
+      maxLlmCalls: 1,
+      maxRetries: 0,
+    });
+
+    const failure = await generator
+      .generate({ theme: 'Monuments', count: 1, mediaMode: 'image' })
+      .catch((err) => err);
+    expect(failure).toBeInstanceOf(NoRoundsGeneratedError);
+    expect(failure).toMatchObject({
+      name: 'NoRoundsGeneratedError',
+      message: "Aucune manche image n'a pu être associée à une image vérifiée.",
+    });
+    const skipped = (failure as NoRoundsGeneratedError).skipped;
+    expect(skipped.map((entry) => entry.reason)).toEqual([
+      'invalid_llm_round',
+      'image_unavailable',
+      'image_unavailable',
+      'invalid_llm_round',
+      'invalid_llm_round',
+    ]);
+    expect(skipped[1].detail).toMatch(/HTTP 404/);
+    expect(skipped[2].detail).toMatch(/refusée/);
+    // Une seule requête image (l'URL publique) : la manche sans image et l'URL bloquée ne déclenchent rien.
+    expect(imageFetch).toHaveBeenCalledTimes(1);
+    expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('conserve le mode audio par défaut et écarte une manche image fournie en mode audio', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(envelope([imageCandidate(), candidate()], 'Spécial Queen')),
+    );
+    const imageFetch = vi.fn(async () => imageResponse());
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunes: [itunesTrack()] },
+      maxLlmCalls: 1,
+      imageResolver: makeImageResolver(imageFetch),
+    });
+
+    const result = await generator.generate({ theme: 'Queen', count: 1 });
+    expect(result.mediaMode).toBe('audio');
+    expect(result.rounds).toHaveLength(1);
+    expect(result.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      answerLabel: 'Queen — Bohemian Rhapsody',
+    });
+    expect(result.sources).toEqual({ preview: 1, youtube: 0 });
+    expect(result.sources).not.toHaveProperty('image');
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Tour Eiffel',
+        reason: 'invalid_llm_round',
+        detail: 'Image non autorisée dans ce mode de génération.',
+      }),
+    ]);
+    expect(imageFetch).not.toHaveBeenCalled();
   });
 });
