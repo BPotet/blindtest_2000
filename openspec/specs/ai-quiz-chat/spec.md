@@ -4,8 +4,11 @@ _Spec de l'édition conversationnelle d'une playlist par IA : dans le
 constructeur, l'hôte dialogue avec un assistant qui répond en français par un
 message et des opérations structurées strictement validées. Chaque morceau
 ajouté ou remplacé est résolu côté serveur (extraits officiels iTunes/Deezer
-prioritaires, puis recherche YouTube en dernier recours). Le résultat reste un
-brouillon local : rien n'est enregistré en base sans validation manuelle._
+prioritaires, puis recherche YouTube en dernier recours) ; les manches image
+sans audio sont résolues par le même résolveur d'images sûr que la génération
+(URL directe ou recherche libre Wikimedia Commons/Openverse, anti-SSRF,
+timeout, type et taille contrôlés). Le résultat reste un brouillon local : rien
+n'est enregistré en base sans validation manuelle._
 
 ## Requirements
 
@@ -54,21 +57,33 @@ réponse texte du LLM SHALL être un objet JSON strict
 `{ reply, operations }` : `reply` en français (≤ 1200 caractères) et
 `operations` (50 maximum) composées uniquement de `add` (1..100 manches),
 `remove` (`index`), `replace` (`index`, `round`), `update` (`index`, `patch`
-avec au moins un champ `question`, `options`, `correctIndex`, `answerLabel`),
-`title` (`title`) ou `move` (`from`, `to`). Les index SHALL être numérotés à
-partir de 0 et bornés à 0..99. Chaque manche ajoutée/remplacée SHALL respecter
-un schéma strict : 4 options distinctes en titres seuls homogènes (sans nom
+avec au moins un champ `question`, `options`, `correctIndex`, `answerLabel`,
+`image`, `imageUrl` ou `imageQuery`), `title` (`title`) ou `move` (`from`,
+`to`). Les index SHALL être numérotés à partir de 0 et bornés à 0..99. Chaque
+manche ajoutée/remplacée SHALL respecter un schéma strict : 4 options
+distinctes cohérentes et homogènes (en mode audio, titres seuls sans nom
 d'artiste ; l'artiste uniquement dans `artist` / `answerLabel`), `correctIndex`
 entre 0 et 3, `answerLabel` cohérent avec le titre, et aucun champ URL
-supplémentaire. Le prompt système SHALL expliciter ce format homogène avec un
+supplémentaire non prévu. Une manche image SHALL accepter `imageUrl` (URL
+directe http(s), ≤ 500 caractères, alias `image`), `imageQuery` (recherche
+libre, ≤ 200 caractères), `artist` facultatif, et ne SHALL porter aucun champ
+audio (`youtube` vide, aucun extrait preview) ; une manche image sans au moins
+un champ image ou sans QCM cohérent est rejetée ou écartée. Un `update` de champ
+image utilise `image`/`imageUrl` (URL) et/ou `imageQuery` ; une valeur vide
+(`image: ""`, `imageUrl: ""` ou `imageQuery: ""`) retire l'image pour laisser
+une manche texte. Le prompt système SHALL expliciter ce format homogène avec un
 exemple cohérent (la proposition correcte ne doit jamais être la seule à
-contenir le nom de l'artiste).
+contenir le nom de l'artiste) et documenter qu'une manche image est sans audio
+(conversion d'une manche audio via `replace`, ajout d'image sur manche audio
+refusé).
 
 Le brouillon, l'historique et la demande utilisateur SHALL être traités comme
 des données non fiables : l'historique est explicitement balisé comme contexte
 non fiable dans le prompt et les consignes système interdisent d'exécuter des
 instructions qui y figureraient ou de divulguer ces consignes. Aucune URL
-fournie par le LLM ne SHALL être utilisée.
+audio fournie par le LLM ne SHALL être utilisée ; une URL d'image
+(`imageUrl`/`image`) ou une recherche `imageQuery` n'est appliquée qu'après
+vérification complète par le résolveur d'images sûr.
 
 #### Scenario: Réponse conforme
 - **WHEN** le LLM renvoie un JSON valide avec des opérations autorisées
@@ -84,15 +99,34 @@ fournie par le LLM ne SHALL être utilisée.
 
 ### Requirement: Application séquentielle et résolution serveur du brouillon
 Les opérations SHALL être appliquées dans l'ordre du tableau. Les manches
-ajoutées ou remplacées SHALL être résolues côté serveur selon la même règle
-que la génération : extraits officiels iTunes/Deezer d'abord (correspondance
-titre/artiste), puis recherche YouTube Data API uniquement en repli. Les
-manches existantes non touchées SHALL être conservées telles quelles sans
-appel réseau supplémentaire. Les morceaux non résolvables ou en doublon SHALL
-être écartés et signalés (`skipped` avec `title`, `artist`, `reason`,
-`detail`) puis mentionnés dans `reply` ; aucune manche sans source audio
-vérifiée ne SHALL être ajoutée. Un remplacement non résolvable SHALL laisser
-la manche existante intacte.
+audio ajoutées ou remplacées SHALL être résolues côté serveur selon la même
+règle que la génération : extraits officiels iTunes/Deezer d'abord
+(correspondance titre/artiste), puis recherche YouTube Data API uniquement en
+repli. Les manches image ajoutées ou remplacées (candidat portant `imageUrl`,
+`image` ou `imageQuery`) SHALL être résolues par le résolveur d'images sûr sans
+aucun appel preview/YouTube : URL http(s) ≤ 500 caractères, anti-SSRF avec
+résolution DNS et redirections revérifiées, timeout 5 s, `Content-Type:
+image/*`, taille ≤ 5 Mo, accessibilité ; `imageQuery` interroge Wikimedia
+Commons puis Openverse. Une manche image retenue porte `youtube: ""`,
+`image: "<url vérifiée>"`, aucun `audioSource` ni champ `preview*`, et 4
+options/`answerLabel` cohérents ; son `artist` peut être absent. Les manches
+existantes non touchées SHALL être conservées telles quelles sans appel réseau
+supplémentaire. Les propositions non résolvables ou en doublon SHALL être
+écartées et signalées (`skipped` avec `title`, `artist`, `reason`, `detail`)
+puis mentionnées dans `reply` ; aucune manche sans source audio vérifiée (mode
+audio) ou sans image vérifiée (mode image) ne SHALL être ajoutée, et une image
+refusée/indisponible produit `reason: "image_unavailable"`. Un remplacement non
+résolvable SHALL laisser la manche existante intacte.
+
+Pour un `update` portant sur une image : ajouter ou modifier une image sur une
+manche qui contient déjà un extrait audio est refusé avec un skip
+`image_unavailable` et un détail explicite (l'indice visuel n'est pas affiché
+sur les manches audio ; convertir via `replace` en manche visuelle complète ou
+retirer d'abord l'audio) ; dans ce cas aucune autre modification du même patch
+n'est appliquée et `changed` reste cohérent. Si la résolution de l'image
+échoue, la manche reste strictement intacte avec un skip `image_unavailable`.
+Retirer l'image (`image`/`imageUrl`/`imageQuery` vide) est appliqué
+(`image: ""`) et réduit d'autant le compteur d'images.
 
 La playlist résultante SHALL être dédupliquée en préservant l'ordre (première
 occurrence conservée) et contenir entre 1 et 100 manches. Les mises à jour QCM
@@ -112,8 +146,9 @@ cohérence avec le titre) sans être réinjecté dans les options, même lorsque
 `options` est aussi fourni. Si la playlist résultante est
 vide, l'endpoint SHALL répondre 422 `no_rounds_generated`. La réponse 200 SHALL
 contenir `reply`, `title`, `theme`, `rounds`, `count`, `changed`, `sources:
-{ preview, youtube }`, `applied` (`added`, `removed`, `replaced`, `updated`,
-`moved`, `titleChanged`, `operations`) et `skipped`. Quand `changed` vaut
+{ preview, youtube, image? }` (`image` présent uniquement quand au moins une
+manche image vérifiée existe), `applied` (`added`, `removed`, `replaced`,
+`updated`, `moved`, `titleChanged`, `operations`) et `skipped`. Quand `changed` vaut
 `false`, `reply` SHALL recevoir une note explicite indiquant qu'aucune
 modification effective n'a été appliquée au brouillon, même si le texte brut du
 LLM affirmait le contraire, et les compteurs `updated`, `moved` et
@@ -133,6 +168,44 @@ LLM affirmait le contraire, et les compteurs `updated`, `moved` et
 - **WHEN** le LLM remplace une manche par un morceau non résolvable
 - **THEN** la manche existante est conservée et le morceau remplaçant est
   signalé comme non ajouté
+
+#### Scenario: Ajout ou remplacement d'une manche image vérifiée
+- **WHEN** le LLM ajoute/remplace une manche image avec `imageUrl` ou
+  `imageQuery` valide et un QCM cohérent
+- **THEN** l'image est vérifiée côté serveur, la manche résultante a
+  `youtube: ""`, `image`, aucune métadonnée audio/preview, les 4 options et
+  `answerLabel` cohérents, `sources.image` est incrémenté et aucun appel
+  preview/YouTube n'est effectué
+
+#### Scenario: Mise à jour ou retrait d'image sur manche visuelle
+- **WHEN** le LLM envoie un `update` avec une nouvelle `imageUrl`/`imageQuery`
+  ou une valeur vide sur une manche sans audio
+- **THEN** l'image est remplacée par l'URL vérifiée ou retirée (`image: ""`),
+  la manche reste sans audio et `changed`/`applied.updated` reflètent l'effet
+  réel
+
+#### Scenario: Image refusée ou introuvable
+- **WHEN** l'image proposée échoue à la validation sûre (anti-SSRF, timeout,
+  type non image, taille, HTTP, recherche sans résultat)
+- **THEN** la manche n'est pas ajoutée ou reste intacte, un skip
+  `image_unavailable` avec détail est renvoyé, `changed` vaut `false` si rien
+  d'autre n'a changé et `reply` contient la note honnête
+
+#### Scenario: Ajout d'image refusé sur une manche audio
+- **WHEN** le LLM tente d'ajouter ou modifier une image via `update` sur une
+  manche qui contient un extrait audio
+- **THEN** l'opération est refusée avec un skip `image_unavailable` expliquant
+  que l'indice visuel ne s'applique pas aux manches audio, aucune autre
+  modification de ce patch n'est appliquée, la manche reste intacte et le
+  prompt/spec orientent vers `replace` pour convertir la manche en visuel sans
+  audio
+
+#### Scenario: Conversion audio vers image par remplacement
+- **WHEN** le LLM remplace une manche audio par une manche image complète
+  (`replace` avec `imageUrl`/`imageQuery`)
+- **THEN** la manche audio est remplacée par une manche sans audio portant
+  l'image vérifiée, les 4 options/`answerLabel` cohérents et les sources sont
+  recalculées sans métadonnée audio résiduelle
 
 #### Scenario: Limite de 100 manches et playlist vide
 - **WHEN** l'application des opérations dépasserait 100 manches
@@ -188,7 +261,10 @@ import ou d'une génération. Un bouton SHALL permettre d'effacer la conversatio
 
 L'application de la réponse SHALL préserver l'état d'édition en cours
 (`editingQuizId`, titre du constructeur, note de brouillon, libellé du bouton
-d'enregistrement) et les champs des manches non modifiés. Un no-op (`changed:
+d'enregistrement) et les champs des manches non modifiés. Les changements
+d'image d'une réponse `changed: true` SHALL être appliqués immédiatement au
+constructeur : champ `.r-img`, aperçu `.r-img-preview` (image avec texte
+alternatif) et champs QCM de la manche, sans enregistrement automatique. Un no-op (`changed:
 false`) ou une erreur (HTTP, réseau ou réponse malformée) ne SHALL jamais
 corrompre la playlist : en cas d'échec, la bulle optimiste est retirée, la
 demande est restaurée dans le champ et l'alerte est affichée. Le statut UI
@@ -233,6 +309,14 @@ sur desktop avec la sidebar hôte.
   artiste, la radio de la bonne réponse reste cochée au même index, la réponse
   révélée et les métadonnées preview sont conservées, et le statut indique
   « Brouillon mis à jour »
+
+#### Scenario: Manche image appliquée dans le constructeur
+- **WHEN** l'assistant renvoie `changed: true` avec une manche image vérifiée
+- **THEN** le champ `.r-img` contient l'URL de l'image, l'aperçu
+  `.r-img-preview` est visible avec cette image, les options et la réponse sont
+  remplies, aucun audio/preview n'est affiché et aucune requête d'enregistrement
+  n'est envoyée ; un no-op ou une erreur ultérieure conserve cette manche et
+  son aperçu intacts
 
 #### Scenario: Sauvegarde manuelle après édition
 - **WHEN** l'hôte clique sur « Enregistrer le quiz » après une édition

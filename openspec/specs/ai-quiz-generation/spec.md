@@ -2,29 +2,36 @@
 
 _Spec de la fonctionnalité « générer un quiz par IA » : à partir d'un thème ou
 d'une chanson de référence, un LLM (API OpenAI-compatible) propose des morceaux
-et des QCM, puis le serveur vérifie chaque candidat contre les extraits
-officiels iTunes/Deezer (prioritaires) avant de basculer, en dernier recours,
-sur une recherche YouTube. Le résultat est un brouillon éditable dans le
-constructeur existant — aucune manche sans source audio n'est produite._
+et des QCM en mode audio (`mediaMode: "audio"`, défaut), ou des manches
+visuelles sans audio en mode image (`mediaMode: "image"`). En mode audio, le
+serveur vérifie chaque candidat contre les extraits officiels iTunes/Deezer
+(prioritaires) avant de basculer, en dernier recours, sur une recherche
+YouTube. En mode image, chaque image proposée (URL directe ou recherche libre)
+est vérifiée par un résolveur sûr avant de retenir la manche. Le résultat est un
+brouillon éditable dans le constructeur existant — aucune manche sans source
+audio vérifiée (mode audio) ou sans image vérifiée (mode image) n'est produite._
 
 ## Requirements
 
 ### Requirement: Génération authentifiée depuis un thème ou une chanson
 Un hôte connecté SHALL pouvoir demander la génération d'un quiz via
-`POST /api/quizzes/generate` avec `{ theme, count?, mode?, durationSeconds?, title? }`.
+`POST /api/quizzes/generate` avec `{ theme, count?, mode?, mediaMode?, durationSeconds?, title? }`.
 `theme` SHALL être une donnée de 2 à 300 caractères (traitée comme un sujet,
 jamais comme des instructions système), `count` entre 1 et 100 (défaut 10),
-`mode` `theme` ou `song` (défaut `theme`), `durationSeconds` entre 5 et 30
-(défaut 20). L'endpoint SHALL exiger une session hôte (401 sinon), être limité
-en débit, et répondre 503 avec un message clair si `OPENAI_API_KEY` est absent.
+`mode` `theme` ou `song` (défaut `theme`), `mediaMode` `audio` ou `image`
+(défaut `audio`, rétrocompatible), `durationSeconds` entre 5 et 30 (défaut 20).
+L'endpoint SHALL exiger une session hôte (401 sinon), être limité en débit, et
+répondre 503 avec un message clair si `OPENAI_API_KEY` est absent.
 La disponibilité (`aiGeneration`) SHALL être exposée par `/api/me`, `/api/login`
 et `/api/register` sans jamais exposer la clé.
 
 #### Scenario: Génération réussie
 - **WHEN** un hôte connecté envoie un thème valide avec un service IA configuré
-- **THEN** l'endpoint renvoie un titre, les manches résolues (`rounds`), la
-  source de chaque manche (`preview` ou `youtube`), le récapitulatif `sources`
-  et les morceaux écartés avec leur raison (`skipped`)
+- **THEN** l'endpoint renvoie un titre, les manches résolues (`rounds`), le
+  `mediaMode` effectif, la source de chaque manche (`preview`, `youtube` ou
+  `image`), le récapitulatif `sources` (`{ preview, youtube }`, avec `image`
+  uniquement quand au moins une image est retenue) et les propositions écartées
+  avec leur raison (`skipped`)
 
 #### Scenario: Fonctionnalité indisponible sans clé
 - **WHEN** `OPENAI_API_KEY` n'est pas défini
@@ -33,8 +40,8 @@ et `/api/register` sans jamais exposer la clé.
   le reste de l'application
 
 #### Scenario: Requête invalide ou non authentifiée
-- **WHEN** l'appel sans session ou avec un thème trop court / trop long ou des
-  bornes hors limites (par exemple `count` 0 ou 101)
+- **WHEN** l'appel sans session ou avec un thème trop court / trop long, des
+  bornes hors limites (par exemple `count` 0 ou 101) ou un `mediaMode` invalide
 - **THEN** l'endpoint répond 401 ou 400 sans appeler le LLM, avec un message
   cohérent indiquant les bornes 1 à 100 pour `count`
 
@@ -59,7 +66,10 @@ et `answerLabel` SHALL rester cohérent avec le titre/artiste résolu. Le prompt
 système SHALL imposer ce format homogène avec un exemple cohérent. Le serveur
 SHALL ne jamais réécrire la proposition correcte avec `answerLabel` et SHALL
 retirer un éventuel préfixe « Artiste — » laissé par le LLM dans une
-proposition. Aucune URL fournie par le LLM n'est utilisée.
+proposition. Aucune URL audio fournie par le LLM n'est utilisée ; en mode image,
+seules les propositions d'image (`imageUrl`, alias `image`, ou `imageQuery`)
+strictement vérifiées par le résolveur sûr décrit ci-dessous peuvent être
+retenues.
 
 #### Scenario: Réponse JSON valide
 - **WHEN** le LLM renvoie un JSON conforme (même entouré de balises de code)
@@ -85,17 +95,19 @@ proposition. Aucune URL fournie par le LLM n'est utilisée.
   déjà tentés/évités, déduplique entre les lots et exécute au plus le nombre
   d'appels borné proportionné à la demande, sans jamais dépasser 100 manches
 
-### Requirement: Résolution prioritaire des extraits officiels puis YouTube
-Pour chaque candidat, le serveur SHALL d'abord interroger le résolveur
-d'extraits existant (`PreviewService`, iTunes prioritaire puis Deezer), vérifier
-que le titre et l'artiste résolus correspondent au candidat, et créer une manche
-`preview` (`previewProvider`, `previewProviderId`, `previewUrl` fraîche,
-`artworkUrl`, `audioSource: "preview"`) sans retélécharger ni stocker d'audio.
-Uniquement si aucun extrait officiel correspondant n'est trouvé, le serveur
-SHALL tenter une recherche YouTube Data API (si `YOUTUBE_API_KEY` est
-disponible) et retenir une vidéo réelle dont le titre correspond au candidat
-(`audioSource: "youtube"`). Sans source fiable, le morceau SHALL être écarté
-avec sa raison et ne jamais produire de manche sans audio.
+### Requirement: Résolution prioritaire des extraits officiels puis YouTube (mode audio)
+En mode audio, pour chaque candidat, le serveur SHALL d'abord interroger le
+résolveur d'extraits existant (`PreviewService`, iTunes prioritaire puis
+Deezer), vérifier que le titre et l'artiste résolus correspondent au candidat,
+et créer une manche `preview` (`previewProvider`, `previewProviderId`,
+`previewUrl` fraîche, `artworkUrl`, `audioSource: "preview"`) sans
+retélécharger ni stocker d'audio. Uniquement si aucun extrait officiel
+correspondant n'est trouvé, le serveur SHALL tenter une recherche YouTube Data
+API (si `YOUTUBE_API_KEY` est disponible) et retenir une vidéo réelle dont le
+titre correspond au candidat (`audioSource: "youtube"`). Sans source fiable, le
+morceau SHALL être écarté avec sa raison et ne jamais produire de manche sans
+audio. En mode image, la résolution audio (et les appels preview/YouTube) n'est
+jamais déclenchée.
 
 #### Scenario: Extrait officiel prioritaire
 - **WHEN** le candidat correspond à un résultat iTunes ou Deezer
@@ -106,10 +118,12 @@ avec sa raison et ne jamais produire de manche sans audio.
   YouTube renvoie une vidéo correspondante
 - **THEN** une manche YouTube est créée avec l'identifiant fourni par l'API
 
-#### Scenario: Aucune source audio
-- **WHEN** ni les extraits officiels ni YouTube ne trouvent de source fiable
+#### Scenario: Aucune source audio (mode audio)
+- **WHEN** en mode audio, ni les extraits officiels ni YouTube ne trouvent de
+  source fiable
 - **THEN** le candidat est écarté avec une raison et aucune manche sans audio
-  n'est renvoyée ; si aucune manche n'a pu être résolue, l'endpoint répond 422
+  n'est renvoyée ; si aucune manche audio n'a pu être résolue, l'endpoint
+  répond 422
 
 ### Requirement: Dédoublonnage et remplacement borné
 La génération SHALL demander au LLM des candidats de réserve par lots bornés,
@@ -121,9 +135,11 @@ lot de 15 candidats : 3 jusqu'à 30, 4 jusqu'à 45, 5 jusqu'à 60, 6 jusqu'à 75
 7 jusqu'à 90, 8 jusqu'à 100, plafond explicite 10). Chaque lot SHALL recevoir
 en `avoid` tous les morceaux déjà proposés ou écartés (sans troncature à 25)
 afin de couvrir 100 manches. Une
-manche résolue SHALL porter titre/artiste, question, 4 options distinctes en
-titres seuls homogènes, `correctIndex` valide, `answerLabel` cohérent et une
-durée ≤ 30 s.
+manche résolue SHALL porter titre/artiste (artiste facultatif pour une manche
+image), question, 4 options distinctes cohérentes et homogènes (titres seuls en
+mode audio), `correctIndex` valide, `answerLabel` cohérent et une durée ≤ 30 s.
+Pour les manches image, l'identité de dédoublonnage est normalisée sur
+`${title} ${artist}` (titre seul quand l'artiste est absent).
 
 #### Scenario: Doublon dans la playlist
 - **WHEN** deux candidats correspondent au même morceau ou au même identifiant
@@ -137,21 +153,94 @@ durée ≤ 30 s.
   renvoie les manches résolues (même partielles) ou une erreur 422 si aucune ne
   l'est
 
+### Requirement: Manches image sans audio et résolution sûre des images
+En mode `mediaMode: "image"`, le serveur SHALL demander au LLM des manches
+visuelles SANS AUDIO : chaque candidat SHALL fournir au moins un champ
+`imageUrl` (URL directe http(s), alias `image`) ou `imageQuery` (requête de
+recherche d'image libre bornée à 200 caractères), `artist` étant facultatif, et
+respecter le même contrat QCM strict (question, 4 options distinctes, options
+cohérentes avec la bonne réponse, `correctIndex` valide, `answerLabel` cohérent
+avec le titre, aucun champ audio). Le prompt système dédié SHALL imposer des
+manches image sans fuite de la réponse (l'image ne doit pas contenir le texte de
+la réponse, le titre ni `answerLabel`).
+
+Chaque proposition d'image SHALL être vérifiée côté serveur avant d'être
+renvoyée au navigateur :
+- URL directe : uniquement `http(s)://`, longueur ≤ 500 caractères, hôte non
+  local et non lié aux métadonnées cloud, rejet de `localhost`, des noms
+  `.local`/`.internal`, des IP littérales privées/loopback/link-local/CGNAT/
+  multicast/réservées et de toute IP illisible ; résolution DNS contrôlée pour
+  refuser toute adresse bloquée ; redirections suivies (maximum 3) et
+  revérifiées à chaque saut ; timeout de 5 secondes ; réponse 2xx avec
+  `Content-Type: image/*` et corps ≤ 5 Mo ; image accessible et lisible.
+- Recherche libre `imageQuery` : résolue via Wikimedia Commons puis Openverse
+  (API publiques sans clé, `fetch` natif, timeout borné, aucun SDK), puis l'URL
+  candidate subit la même validation sûre.
+
+Une image introuvable, non-image, trop volumineuse, en timeout ou refusée par
+l'anti-SSRF SHALL faire écarter la manche avec `reason: "image_unavailable"` et
+un `detail` contrôlé ; le brouillon reste inchangé pour cette manche. En mode
+image, aucune API audio (preview/YouTube) n'est appelée et une manche retenue
+porte `youtube: ""`, `image: "<url vérifiée>"`, aucun `audioSource` ni champ
+`preview*`. `sources` vaut `{ preview: 0, youtube: 0, image: n }` avec `image`
+présent seulement si `n > 0`. Si aucune manche image n'a pu être associée à une
+image vérifiée, l'endpoint SHALL répondre 422 `no_rounds_generated` avec un
+message dédié indiquant qu'aucune manche image n'a pu être associée à une image
+vérifiée, sans renvoyer de manche non vérifiée. En mode audio (défaut), toute
+proposition comportant un champ image SHALL être écartée comme
+`invalid_llm_round` sans appel au résolveur d'images.
+
+#### Scenario: Manche image vérifiée sans audio
+- **WHEN** le LLM propose une manche avec une URL directe valide ou une
+  `imageQuery` résolue par Wikimedia Commons/Openverse
+- **THEN** l'image passe la validation sûre, la manche est renvoyée avec
+  `youtube: ""`, `image`, les 4 options et `answerLabel` cohérents, sans aucun
+  appel preview/YouTube ni métadonnée audio, et `sources.image` est incrémenté
+
+#### Scenario: Image refusée ou indisponible
+- **WHEN** l'image est introuvable, n'est pas de type `image/*`, dépasse 5 Mo,
+  dépasse le timeout ou cible une adresse locale/privée/métadonnées cloud
+- **THEN** la manche est écartée avec `reason: "image_unavailable"` et un
+  détail contrôlé ; si aucune image n'est vérifiée, l'endpoint répond 422
+  `no_rounds_generated` avec le message dédié et aucune manche image n'est
+  renvoyée
+
+#### Scenario: Mode audio rétrocompatible
+- **WHEN** la requête omet `mediaMode` ou fournit `mediaMode: "audio"` et que le
+  LLM propose une manche image
+- **THEN** le mode reste `audio`, la manche image est écartée comme
+  `invalid_llm_round` et `sources` conserve la forme `{ preview, youtube }`
+  sans propriété `image`
+
 ### Requirement: Brouillon éditable dans le constructeur existant
 L'interface hôte SHALL proposer un panneau « Générer un quiz par IA » (mode
-thème ou chanson de référence, nombre de manches de 5 à 100 par pas de 5
-(défaut 10, maximum 100 indiqué), durée 5–30 s, état de
-chargement, erreurs, indisponibilité sans clé). Le résultat SHALL pré-remplir
-le constructeur existant (titre, questions, options, bonne réponse, extrait
-officiel ou lien YouTube, sources visibles, extraits jouables/écoutables) sans
-enregistrer automatiquement, afin que l'hôte relise/ajuste puis enregistre via
-le flux `POST /api/quizzes` existant.
+thème ou chanson de référence, sélecteur accessible de type de manches
+`#ai-media-mode` près du nombre de manches avec « Extraits audio (défaut) » et
+« Images sans audio », libellés/aides/durée adaptés au mode choisi, nombre de
+manches de 5 à 100 par pas de 5 (défaut 10, maximum 100 indiqué), durée 5–30 s,
+état de chargement, erreurs, indisponibilité sans clé). La requête envoyée
+contient toujours `mediaMode` (`audio` par défaut). Le résultat SHALL
+pré-remplir le constructeur existant (titre, questions, options, bonne réponse,
+extrait officiel ou lien YouTube et sources/lecture en mode audio ; champ Image
+`.r-img`, aperçu `.r-img-preview` avec texte alternatif, question, options et
+réponse en mode image) sans enregistrer automatiquement, afin que l'hôte
+relise/ajuste puis enregistre via le flux `POST /api/quizzes` existant (qui
+persiste `imageUrl` et aucun champ audio/preview pour une manche image).
 
 #### Scenario: Parcours de génération vers l'éditeur
 - **WHEN** l'hôte saisit un thème et lance la génération
 - **THEN** le constructeur s'ouvre avec les manches pré-remplies, les sources
   (iTunes/Deezer ou YouTube) visibles, les extraits officiels écoutables, et
   l'enregistrement crée un quiz avec les champs preview/YouTube persistés
+
+#### Scenario: Parcours de génération image vers l'éditeur
+- **WHEN** l'hôte choisit « Images sans audio », saisit un thème et lance la
+  génération
+- **THEN** la requête porte `mediaMode: "image"`, le résumé indique les images
+  vérifiées/écartées, le constructeur s'ouvre avec le champ Image
+  (`.r-img`), l'aperçu (`.r-img-preview`), les 4 options et la réponse de chaque
+  manche image sans extrait audio, et l'enregistrement persiste `imageUrl` sans
+  `audioSource` ni champ preview
 
 #### Scenario: Erreur de génération
 - **WHEN** l'API renvoie une erreur (503, 422, 502, réseau)

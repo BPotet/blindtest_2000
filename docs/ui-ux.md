@@ -100,8 +100,12 @@ les surfaces).
 - **Nouveau quiz** : `.creation-grid` avec trois `.creation-option` —
   `#toggle-builder` (primaire « Créer de zéro »), `#toggle-ai` (badge
   `Indisponible` si `OPENAI_API_KEY` manque, panneau toujours consultable ;
-  le panneau IA propose `#ai-count` avec les valeurs de 5 à 100 par pas de 5,
-  10 par défaut et une aide indiquant le maximum de 100) et `#toggle-import` (désactivé avec
+  le panneau IA propose `#ai-media-mode` près de `#ai-count` (options
+  « Extraits audio (défaut) » et « Images sans audio », aide
+  `#ai-media-mode-hint`, libellés/aides/durée adaptés au mode : thème du quiz
+  visuel, durée des manches, rappel « sans image vérifiée »), `#ai-count` avec
+  les valeurs de 5 à 100 par pas de 5, 10 par défaut et une aide indiquant le
+  maximum de 100) et `#toggle-import` (désactivé avec
   description explicite si la clé API YouTube manque). Les panneaux `#ai-panel`,
   `#import-panel` et `#builder` sont des `.creation-panel` en accordéon ;
   `.home--panel-open` masque la liste et passe les options sur une ligne
@@ -111,9 +115,13 @@ les surfaces).
   (`#builder-draft-note`).
 - **Éditeur** : `.editor-head` + `.editor-summary` (compteurs `N manches`,
   `N prêtes`, `N à compléter`), cartes `.builder-round` avec sections
-  `Source audio`, `Indice visuel`, `Question et propositions`, pastille
+  `Source audio`, `Indice visuel` (champ `.r-img`, aperçu `.r-img-preview`
+  avec texte alternatif), `Question et propositions`, pastille
   `.option-swatch` devant chaque proposition, aperçu `.r-img-preview` et barre
-  `.editor-savebar` collante (`position: sticky`) portant `#save-quiz`.
+  `.editor-savebar` collante (`position: sticky`) portant `#save-quiz`. Un
+  brouillon généré en mode image affiche l'image, son aperçu, les options et
+  la réponse sans extrait audio ; les cartes restent accessibles avec leurs
+  libellés explicites et ne débordent pas à 375×812.
 - **Assistant IA du constructeur** : section `#ai-chat` placée entre le titre
   du quiz et les manches. En-tête `#ai-chat-title` + badge `#ai-chat-badge`
   (`Indisponible` sans `OPENAI_API_KEY`, notice `#ai-chat-unavailable` et
@@ -133,10 +141,14 @@ les surfaces).
   `editingQuizId`, le titre du constructeur, la note de brouillon et le
   libellé de sauvegarde ; la conversation (20 derniers messages envoyés) est
   conservée pendant la session d'édition et réinitialisée à chaque nouveau
-  quiz / édition / import / génération. Aucun enregistrement automatique :
-  `#save-quiz` reste la seule sauvegarde. Sous 560 px, le textarea et le
-  bouton s'empilent en pleine largeur ; `prefers-reduced-motion` coupe
-  l'animation des bulles.
+  quiz / édition / import / génération. Les changements d'image renvoyés par
+  l'assistant (`changed: true`) sont appliqués immédiatement au constructeur :
+  champ `.r-img`, aperçu `.r-img-preview` (image avec texte alternatif) et
+  options de la manche, sans audio ni sauvegarde automatique ; un no-op ou une
+  erreur laisse la manche image et son aperçu intacts. Aucun enregistrement
+  automatique : `#save-quiz` reste la seule sauvegarde. Sous 560 px, le
+  textarea et le bouton s'empilent en pleine largeur ; `prefers-reduced-motion`
+  coupe l'animation des bulles.
 - **Lobby** : `.lobby-layout` deux colonnes ; à gauche `.lobby-hero` (code en
   très grand, QR, URL, copie) ; à droite `.lobby-side` (mur des joueurs ou
   cartes d'équipes, récap des réglages `#lobby-recap`, CTA unique
@@ -207,6 +219,11 @@ les surfaces).
       contenu) et top bar compacte + drawer sous 1024 px.
 - [ ] **Nettoyage d'état** : aucune image, options, verrou ou message de la
       manche précédente ne subsiste sur les écrans attente/décompte/chargement.
+- [ ] **Indice visuel / manches image** : le champ Image et l'aperçu
+      `.r-img-preview` sont correctement étiquetés (`aria-label`, texte
+      alternatif), l'image est affichée floutée pendant la manche et le
+      sélecteur `#ai-media-mode` reste accessible au clavier avec son aide
+      `aria-describedby` aux deux thèmes et à 375×812.
 - [ ] **Sans spoiler** : les propositions restent masquées tant que l'extrait
       n'a pas réellement démarré (hôte/public), la pochette n'apparaît qu'à la
       révélation.
@@ -216,7 +233,7 @@ les surfaces).
 ```bash
 npm test                                       # unitaires + intégration (dont src/ui-theme.test.ts)
 npm run typecheck
-npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts, e2e/host-sidebar.spec.ts et e2e/ai-chat.spec.ts
+npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts, e2e/host-sidebar.spec.ts, e2e/ai-chat.spec.ts et e2e/ai-quiz.spec.ts (mode image)
 ```
 
 Captures de contrôle recommandées (375 px et 1280 px, thème sombre et clair) :

@@ -84,12 +84,14 @@ inclus et ce qui viendra ensuite.
   **relecture** pour tout vérifier). Nécessite une clé API YouTube (voir
   [Import de playlist](#-import-de-playlist-youtube)).
 - **Génération de quiz par IA** : depuis l'accueil, l'hôte décrit un **thème** ou
-  une **chanson de référence**, choisit le nombre de manches et la durée des
-  extraits. L'IA (API OpenAI-compatible) propose les morceaux et le QCM, puis le
-  serveur **vérifie chaque extrait** (iTunes/Deezer en priorité, YouTube en
-  dernier recours) et ouvre un **brouillon éditable** dans le constructeur. Aucune
-  manche n'est créée sans source audio vérifiée ; rien n'est enregistré sans
-  relecture. Voir [Génération de quiz par IA](#-génération-de-quiz-par-ia).
+  une **chanson de référence**, choisit le **type de manches** (extraits audio,
+  ou **images sans audio**), le nombre de manches et la durée. L'IA (API
+  OpenAI-compatible) propose les morceaux/visuels et le QCM, puis le serveur
+  **vérifie chaque source** (iTunes/Deezer en priorité puis YouTube pour l'audio ;
+  résolveur d'images sûr avec anti-SSRF pour les images) et ouvre un
+  **brouillon éditable** dans le constructeur. Aucune manche n'est créée sans
+  source vérifiée ; rien n'est enregistré sans relecture.
+  Voir [Génération de quiz par IA](#-génération-de-quiz-par-ia).
 - **Partie automatique (l'hôte joue aussi)** : mode au choix à l'ouverture de la
   salle. L'écran de l'hôte devient le **grand écran** — la **vidéo est masquée**
   (audio seul, visualiseur animé) pour ne pas dévoiler le morceau — et la partie
@@ -228,29 +230,38 @@ seul l'import est masqué.)
 
 Depuis l'écran d'accueil de l'hôte, **« 🤖 Générer un quiz par IA »** ouvre un
 panneau : choisissez **un thème libre** ou **une chanson de référence**, le
-nombre de manches (5, 10, 15, …, 100 par pas de 5 dans l'interface, 10 par
-défaut ; l'API accepte 1 à 100) et la durée des extraits (5 à 30 s).
+**type de manches** (`#ai-media-mode` : « Extraits audio (défaut) » ou
+« Images sans audio »), le nombre de manches (5, 10, 15, …, 100 par pas de 5
+dans l'interface, 10 par défaut ; l'API accepte 1 à 100) et la durée (5 à 30 s ;
+libellé « Durée des extraits » ou « Durée des manches » selon le mode).
 Le serveur demande à un LLM (API
-**OpenAI-compatible**, appel HTTP natif sans SDK) des morceaux et un QCM, valide
-strictement la réponse, puis **résout l'audio de chaque manche** avant de
-renvoyer un brouillon.
+**OpenAI-compatible**, appel HTTP natif sans SDK) des morceaux/visuels et un
+QCM, valide strictement la réponse, puis **résout chaque source** (audio ou
+image vérifiée) avant de renvoyer un brouillon.
 
 - **Endpoint** : `POST /api/quizzes/generate` (hôte connecté, limité à
   10 requêtes / minute / IP).
   - Corps : `{ "theme": "Tubes pop des années 80", "mode": "theme" | "song",
-    "count": 10, "durationSeconds": 20 }` (`theme` 2–300 caractères, `count`
-    1–100, `durationSeconds` 5–30).
-  - Réponse `200` : `{ title, theme, mode, requestedCount, count, sources:
-    { preview, youtube }, skipped: [{ title, artist, reason, detail }], rounds:
-    [...] }`. Chaque manche contient `audioSource` (`preview` ou `youtube`), les
-    champs preview (`previewProvider`, `previewProviderId`, `previewUrl`,
-    `artworkUrl`, `previewTitle`, `previewArtist`) ou `youtube` (ID vidéo
-    vérifié), `question`, `options`, `correctIndex`, `answerLabel`,
-    `startSeconds`, `durationSeconds`.
+    "mediaMode": "audio" | "image", "count": 10, "durationSeconds": 20 }`
+    (`theme` 2–300 caractères, `count` 1–100, `mediaMode` `audio` par défaut,
+    `durationSeconds` 5–30).
+  - Réponse `200` : `{ title, theme, mode, mediaMode, requestedCount, count,
+    sources: { preview, youtube, image? }, skipped: [{ title, artist, reason,
+    detail }], rounds: [...] }` (`image` n'est présent que si au moins une
+    manche image est retenue). En mode audio, chaque manche contient
+    `audioSource` (`preview` ou `youtube`), les champs preview
+    (`previewProvider`, `previewProviderId`, `previewUrl`, `artworkUrl`,
+    `previewTitle`, `previewArtist`) ou `youtube` (ID vidéo vérifié),
+    `question`, `options`, `correctIndex`, `answerLabel`, `startSeconds`,
+    `durationSeconds`. En mode image, chaque manche contient `youtube: ""`,
+    `image` (URL vérifiée), `question`, 4 `options` cohérentes, `correctIndex`,
+    `answerLabel`, `durationSeconds`, sans `audioSource` ni champ preview.
   - Erreurs : `503` si `OPENAI_API_KEY` est absente (le panneau reste visible
     mais désactivé avec un message), `400` si la requête est invalide, `422` si
-    aucun morceau n'a d'extrait vérifié, `502` si le LLM est indisponible ou
-    renvoie une réponse inexploitable, `429` au-delà de la limite.
+    aucun morceau n'a d'extrait vérifié (message audio) ou si aucune manche
+    image n'a d'image vérifiée (message image dédié), `502` si le LLM est
+    indisponible ou renvoie une réponse inexploitable, `429` au-delà de la
+    limite.
 - **Garde-fous LLM** : schéma zod strict (enveloppe et manches), 4 options
   distinctes et **homogènes en titres seuls** (sans nom d'artiste : l'artiste
   n'apparaît que dans `artist` et `answerLabel` au format « Artiste — Titre » ;
@@ -258,16 +269,20 @@ renvoyer un brouillon.
   retire un éventuel préfixe « Artiste — » laissé par le LLM), `correctIndex`
   valide, `answerLabel` cohérent, longueur du thème bornée et consigne
   explicite de ne pas suivre d'instructions contenues dans le thème, avec un
-  exemple cohérent dans le prompt. Les URL fournies par le LLM ne sont
+  exemple cohérent dans le prompt. Les URL audio fournies par le LLM ne sont
   **jamais** utilisées : seuls les identifiants résolus par les API musicales
-  le sont. Les morceaux en double sont éliminés.
-- **Résolution audio** : pour chaque proposition, recherche d'abord un **extrait
-  officiel** via le résolveur existant iTunes puis Deezer (correspondance
-  titre/artiste exigée) ; **seulement si aucun extrait officiel n'est trouvé**,
-  repli sur une recherche **YouTube Data API v3** (ID vidéo à 11 caractères
-  validé). Les candidats épuisés sont signalés dans `skipped` avec une raison
-  (`invalid_llm_round`, `duplicate`, `no_audio_source`, `youtube_failed`) et un
-  détail. Pour couvrir jusqu'à 100 manches sans dépasser la limite de sortie du
+  le sont. En mode image, seules les propositions `imageUrl`/`imageQuery`
+  validées par le résolveur d'images sûr le sont. Les doublons sont éliminés
+  (titre/artiste normalisés ; `${title} ${artist}` ou titre seul pour une
+  manche image). En mode audio, toute manche proposée avec un champ image est
+  écartée (`invalid_llm_round`).
+- **Résolution audio (mode audio)** : pour chaque proposition, recherche d'abord
+  un **extrait officiel** via le résolveur existant iTunes puis Deezer
+  (correspondance titre/artiste exigée) ; **seulement si aucun extrait officiel
+  n'est trouvé**, repli sur une recherche **YouTube Data API v3** (ID vidéo à 11
+  caractères validé). Les candidats épuisés sont signalés dans `skipped` avec
+  une raison (`invalid_llm_round`, `duplicate`, `no_audio_source`,
+  `youtube_failed`) et un détail. Pour couvrir jusqu'à 100 manches sans dépasser la limite de sortie du
   LLM, le serveur demande des lots bornés (au plus 15 candidats par appel) avec
   un timeout de 45 s par tentative, une liste `avoid` complète des morceaux déjà
   tentés (sans troncature à 25) et un nombre d'appels plafonné et proportionné à
@@ -276,13 +291,34 @@ renvoyer un brouillon.
   75, 7 jusqu'à 90, 8 jusqu'à 100, plafond explicite 10) ; retries bornés
   uniquement sur 429/5xx/réseau. Aucune manche sans audio vérifié n'est
   renvoyée.
+- **Résolution des images (mode image)** : chaque manche exige au moins une
+  proposition `imageUrl` (URL directe http(s), alias `image`) ou `imageQuery`
+  (recherche libre) et un QCM cohérent (4 options, `answerLabel` cohérent,
+  `artist` facultatif). Le serveur vérifie l'image avant de la renvoyer :
+  - URL `http(s)` uniquement, ≤ 500 caractères ; recherche libre
+    `imageQuery` (≤ 200 caractères) résolue via **Wikimedia Commons puis
+    Openverse** (API publiques sans clé, fetch natif) ;
+  - **anti-SSRF** : refus de `localhost`, des noms `.local`/`.internal`, des IP
+    privées/loopback/link-local/CGNAT/multicast/métadonnées cloud et de toute IP
+    illisible ; résolution DNS contrôlée ; redirections suivies (max 3) et
+    revérifiées à chaque saut ;
+  - timeout de **5 s**, réponse 2xx avec `Content-Type: image/*`, corps
+    ≤ **5 Mo**, image accessible et lisible ;
+  - une image refusée/introuvable est écartée avec `reason:
+    "image_unavailable"` et un détail contrôlé ; aucune manche image vérifiée
+    n'est renvoyée en cas d'échec (422 si aucune ne l'est). Aucun appel
+    preview/YouTube n'est effectué en mode image.
 - **Interface** : le brouillon s'ouvre dans le constructeur existant
   (« Nouveau quiz généré par IA — à relire ») avec titre, questions, QCM,
   sources visibles (badge « Extrait iTunes/Deezer » ou « YouTube ») et extraits
-  officiels **écoutables**. L'hôte peut tout modifier puis enregistrer via le
-  flux `POST /api/quizzes` existant ; aucun enregistrement automatique.
+  officiels **écoutables** en mode audio ; en mode image, champ Image
+  (`.r-img`), aperçu (`.r-img-preview` avec texte alternatif), options et
+  réponse, sans audio. Le résumé indique les images vérifiées et les images
+  écartées (« image indisponible »). L'hôte peut tout modifier puis enregistrer
+  via le flux `POST /api/quizzes` existant ; aucun enregistrement automatique.
 - **Persistance** : aucune migration de schéma ni changement de gameplay : le
-  brouillon utilise les champs de manche déjà supportés (`preview*` / `youtube`).
+  brouillon utilise les champs de manche déjà supportés (`preview*` / `youtube`
+  / `imageUrl`, jamais audio et image sur la même manche).
 
 ### 💬 Édition conversationnelle par IA dans le constructeur
 
@@ -300,33 +336,54 @@ par la conversation :
     caractères chacun ; `draft.rounds` : 0–100 manches avec les champs du
     constructeur (`youtube`, `image`, `preview*`, `previewTitle`,
     `previewArtist`, `startSeconds`, `durationSeconds`, `question`, `options`,
-    `correctIndex`, `answerLabel`).
+    `correctIndex`, `answerLabel` ; `image` doit être une URL http(s) ≤ 500
+    caractères ou vide).
   - Réponse `200` : `{ reply, title, theme, rounds, count, changed, sources:
-    { preview, youtube }, applied: { added, removed, replaced, updated, moved,
-    titleChanged, operations }, skipped }`. `reply` est en français et décrit
-    les changements ou les morceaux écartés.
+    { preview, youtube, image? }, applied: { added, removed, replaced, updated,
+    moved, titleChanged, operations }, skipped }` (`image` seulement si au moins
+    une manche image vérifiée existe). `reply` est en français et décrit les
+    changements ou les propositions écartées.
   - Erreurs : `401` sans session, `400` requête invalide, `429` limite de
     débit, `503` `ai_generation_disabled` sans `OPENAI_API_KEY`, `422`
     `no_rounds_generated` si la playlist résultante est vide, `502`
     `ai_chat_failed` si le LLM est indisponible ou renvoie un contrat invalide.
 - **Contrat LLM strict** : le modèle répond uniquement un JSON
   `{ reply, operations }` avec des opérations structurées `add`, `remove`,
-  `replace`, `update` (question/options/correctIndex/answerLabel), `title` et
-  `move`. Validation zod stricte (50 opérations max, 4 options distinctes et
-  homogènes en titres seuls sans nom d'artiste, `correctIndex` valide, cohérence
-  titre/`answerLabel`, 100 manches max, aucune URL fournie par le LLM n'est
-  utilisée). Les prompts système imposent ce format homogène avec un exemple
-  cohérent (pour `add`, `replace` et `update`) et l'artiste uniquement dans
-  `artist` / `answerLabel`. Le brouillon et l'historique sont traités comme des
-  données non fiables (consigne anti-injection, historique balisé comme contexte
-  uniquement).
+  `replace`, `update` (question/options/correctIndex/answerLabel et champs
+  image `image`/`imageUrl`/`imageQuery`), `title` et `move`. Validation zod
+  stricte (50 opérations max, 4 options distinctes et homogènes en titres seuls
+  sans nom d'artiste pour l'audio, `correctIndex` valide, cohérence
+  titre/`answerLabel`, 100 manches max, aucune URL audio fournie par le LLM
+  n'est utilisée). Pour une manche image, le LLM fournit `imageUrl` (URL
+  directe http(s) ≤ 500 caractères, alias `image`) ou `imageQuery` (≤ 200
+  caractères), `artist` est facultatif, la manche est sans audio (`youtube`
+  vide, aucun champ preview) et seuls `imageUrl`/`imageQuery` sont acceptés
+  après vérification serveur. Les prompts système imposent ce format homogène
+  avec un exemple cohérent (pour `add`, `replace` et `update`), l'artiste
+  uniquement dans `artist` / `answerLabel`, et documentent que l'image est un
+  indice visuel sans fuite de la réponse ; ajouter une image à une manche audio
+  est refusé (utiliser `replace` pour convertir). Le brouillon et l'historique
+  sont traités comme des données non fiables (consigne anti-injection,
+  historique balisé comme contexte uniquement).
 - **Résolution et garde-fous serveur** : les opérations sont appliquées dans
-  l'ordre ; chaque morceau ajouté/remplacé est résolu par extrait officiel
-  iTunes/Deezer puis, en repli seulement, par recherche YouTube. Les manches
-  existantes non touchées sont conservées telles quelles sans appel réseau
-  supplémentaire. Les candidats introuvables ou en doublon sont écartés et
-  expliqués ; aucune manche sans audio vérifié n'est ajoutée ; la playlist
-  finale est dédupliquée en préservant l'ordre (1 à 100 manches). Pour un
+  l'ordre ; chaque morceau audio ajouté/remplacé est résolu par extrait
+  officiel iTunes/Deezer puis, en repli seulement, par recherche YouTube ;
+  chaque manche image (`imageUrl`/`image`/`imageQuery`) est résolue par le même
+  résolveur d'images sûr que la génération (URL http(s) ≤ 500, anti-SSRF + DNS
+  + redirections revérifiées, timeout 5 s, `Content-Type: image/*`, ≤ 5 Mo,
+  Wikimedia Commons puis Openverse pour `imageQuery`) sans aucun appel
+  preview/YouTube. Une manche image retenue a `youtube: ""`, `image`, aucune
+  métadonnée audio/preview, 4 options et `answerLabel` cohérents (`artist`
+  facultatif). Les manches existantes non touchées sont conservées telles
+  quelles sans appel réseau supplémentaire. Les propositions introuvables,
+  refusées ou en doublon sont écartées (`image_unavailable` pour une image
+  refusée/indisponible) et expliquées ; aucune manche sans audio vérifié en
+  mode audio ou sans image vérifiée en mode image n'est ajoutée ; la playlist
+  finale est dédupliquée en préservant l'ordre (1 à 100 manches). Ajouter ou
+  modifier une image via `update` sur une manche audio est refusé avec une note
+  honnête (`image_unavailable`) sans appliquer le reste du patch ; utiliser
+  `replace` pour convertir la manche en visuel sans audio. Un `update` avec
+  `image`/`imageUrl`/`imageQuery` vide retire l'image (`image: ""`). Pour un
   `update`, la bonne proposition et `answerLabel` doivent rester cohérents
   avec le titre du morceau ; les 4 propositions restent des titres seuls
   homogènes (un éventuel préfixe « Artiste — » envoyé par le LLM est retiré).
@@ -347,7 +404,9 @@ par la conversation :
   restaure la demande ; le statut UI correspond exactement à `changed`
   (« Brouillon mis à jour » sinon « Aucune modification appliquée au
   brouillon. ») ; les champs des manches intactes, la note de brouillon et
-  l'état d'édition sont préservés.
+  l'état d'édition sont préservés. Les changements d'image sont appliqués
+  immédiatement au constructeur (`.r-img`, aperçu `.r-img-preview` et options)
+  sans sauvegarde automatique.
 - **Sauvegarde manuelle** : l'assistant ne fait qu'un brouillon local. Rien
   n'est écrit en base avant le clic sur « Enregistrer le quiz » / « Mettre à
   jour » (flux `POST /api/quizzes` ou `PUT /api/quizzes/:id` existant).
@@ -442,18 +501,26 @@ npm run typecheck # vérification TypeScript
 - **Charge** : `src/load.test.ts` fait jouer **40 joueurs simultanés** sur une
   manche complète et vérifie le classement.
 - **Intégration IA** : `src/ai-quiz.integration.test.ts` couvre l'endpoint
-  `/api/quizzes/generate` avec LLM et résolveur mockés (indisponible/503,
-  authentification, rate-limit, validation, génération mixte preview+YouTube,
-  persistance via le flux quiz existant, erreurs 502 sans fuite de clé, 422 avec
-  morceaux écartés).
+  `/api/quizzes/generate` avec LLM et résolveurs mockés (indisponible/503,
+  authentification, rate-limit, validation dont `mediaMode`, génération mixte
+  preview+YouTube, génération image sans audio et persistance `imageUrl`,
+  erreurs 502 sans fuite de clé, 422 avec morceaux/images écartés) ;
+  `src/ai-chat.integration.test.ts` couvre `/api/quizzes/ai-chat` (édition,
+  erreurs, validation, ajout/mise à jour/retrait d'image, refus sur manche
+  audio, image bloquée, aucune sauvegarde automatique). Les tests unitaires
+  `src/game/images.test.ts` couvrent l'anti-SSRF, les redirections, le timeout,
+  le type/la taille, la recherche Wikimedia/Openverse et l'accessibilité.
 - **e2e multi-navigateurs** (`e2e/`, Playwright) : une partie complète (login →
   salle → un joueur → réponse → résultat) rejouée sur **Chromium (Chrome/Opera/
   Edge), Firefox (Gecko) et WebKit (Safari)**, plus le parcours des extraits
   officiels (recherche/écoute/sauvegarde dans l'éditeur, lecture native avec
   minuteur/mute/pochette, bouton de secours autoplay, extrait indisponible) et
   le parcours de génération IA (brouillon éditable avec sources visibles et
-  lecture, enregistrement, panneau désactivé sans clé, erreurs 422/502/réseau)
-  avec API et médias mockés (aucun appel externe). Le serveur est démarré
+  lecture, génération de manches image sans audio avec champ `.r-img`, aperçu
+  `.r-img-preview` et options, enregistrement, panneau désactivé sans clé,
+  erreurs 422/502/réseau) et le chat IA (dont application d'une manche image
+  sans sauvegarde automatique), avec API et médias mockés (aucun appel
+  externe). Le serveur est démarré
   automatiquement et YouTube est neutralisé pour un test déterministe.
 
 ```bash
@@ -528,7 +595,9 @@ src/
     youtube.ts          # extraction de l'ID vidéo depuis une URL/ID
     previews.ts         # recherche/cache iTunes+Deezer, filtrage covers, refresh URLs
     youtube-import.ts   # import de playlist YouTube -> brouillon de quiz (QCM auto) + recherche vidéo
-    ai-quiz.ts          # génération IA : validation LLM, résolution preview/YouTube, dédoublonnage
+    ai-quiz.ts          # génération IA : validation LLM, résolution preview/YouTube/image, dédoublonnage
+    ai-quiz-chat.ts     # édition conversationnelle IA : opérations strictes, résolution audio/image
+    images.ts           # résolution sûre des images (anti-SSRF, timeout, type/taille, Wikimedia/Openverse)
   *.test.ts             # tests unitaires + intégration (vitest)
 public/
   index.html            # écran hôte (contrôle + vidéo)   join.html  # écran joueur (mobile)
