@@ -142,6 +142,8 @@
 
   // --- Confettis (canvas, sans dépendance) --------------------------------
   function confetti(durationMs) {
+    // Respecte « réduire les animations » : pas de pluie de confettis animée.
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const canvas = document.createElement('canvas');
     canvas.className = 'confetti-canvas';
     document.body.appendChild(canvas);
