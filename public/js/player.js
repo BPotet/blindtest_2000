@@ -6,7 +6,7 @@
   const state = {
     code: null, playerId: null, pseudo: null, answered: false, lastChoice: null, timer: null,
     awaiting: false, mode: 'solo', teamId: null, teamName: null,
-    options: [], myVote: null, teamLocked: false, teamAnswerIndex: null, streak: 0, paused: false,
+    options: [], myVote: null, teamLocked: false, teamAnswerIndex: null, teamVoted: 0, streak: 0, paused: false,
     autoNextTimer: null,
     // Son sur le téléphone (si l'hôte l'a activé).
     playerAudio: false, ytReady: false, yt: null, audioVideoId: null, audioStart: 0, audioFallbackTimer: null,
@@ -139,7 +139,20 @@
     if (state.answered) return;
     state.answered = true;
     $$('#q-options .option').forEach((b) => { b.disabled = true; });
+    const lockBtn = $('#team-lock-btn');
+    if (lockBtn) lockBtn.disabled = true;
     $('#q-status').textContent = '⏱️ Temps écoulé !';
+  }
+
+  // Masque les éléments de la manche précédente (image, audio, verrouillage)
+  // pendant l'écran d'attente « Prépare-toi… » ou le décompte.
+  function resetQuestionVisuals() {
+    const qImg = $('#q-image');
+    if (qImg) { qImg.onerror = null; qImg.hidden = true; qImg.removeAttribute('src'); }
+    const audioSection = $('#player-audio-section');
+    if (audioSection) audioSection.style.display = 'none';
+    const lockBtn = $('#team-lock-btn');
+    if (lockBtn) { lockBtn.style.display = 'none'; lockBtn.disabled = true; }
   }
 
   // Pré-remplissage du code depuis l'URL (QR code -> /join?code=XXXXX).
@@ -244,6 +257,7 @@
     state.myVote = null;
     state.teamLocked = false;
     state.teamAnswerIndex = null;
+    state.teamVoted = 0;
     show('screen-question');
     $('#q-progress').textContent = `Manche ${pr.roundIndex + 1} / ${pr.totalRounds}`;
     const streakBadge = $('#q-streak');
@@ -306,7 +320,10 @@
       enterQuestion(p.publicRound);
       if (p.alreadyAnswered) lockOptions('Réponse déjà envoyée ✓ En attente des autres…');
     } else if (p.state === 'playing' && p.loading) {
+      stopTimer();
+      stopAudio();
       show('screen-question');
+      resetQuestionVisuals();
       $('#q-timer').textContent = '…';
       $('#q-bar').style.width = '100%';
       $('#q-text').textContent = '🎵 Prépare-toi…';
@@ -341,6 +358,7 @@
     state.lastChoice = null;
     state.awaiting = true;
     show('screen-question');
+    resetQuestionVisuals();
     $('#q-progress').textContent = `Manche ${p.roundIndex + 1} / ${p.totalRounds}`;
     $('#q-timer').textContent = '…';
     $('#q-bar').style.width = '100%';
@@ -357,6 +375,7 @@
       // Si la manche s'est déjà ouverte pendant le décompte, ne rien écraser.
       if (!state.awaiting) return;
       show('screen-question');
+      resetQuestionVisuals();
       $('#q-timer').textContent = '…';
       $('#q-bar').style.width = '100%';
       $('#q-text').textContent = '🎧 Écoute !';
@@ -372,6 +391,8 @@
     state.paused = true;
     stopTimer();
     $$('#q-options .option').forEach((b) => { b.disabled = true; });
+    const lockBtn = $('#team-lock-btn');
+    if (lockBtn) lockBtn.disabled = true;
     $('#q-status').textContent = '⏸️ En pause…';
   });
 
@@ -381,6 +402,8 @@
     const canAnswer = state.mode === 'teams' ? !state.teamLocked : !state.answered;
     if (canAnswer) {
       $$('#q-options .option').forEach((b) => { b.disabled = false; });
+      const lockBtn = $('#team-lock-btn');
+      if (lockBtn && state.mode === 'teams') lockBtn.disabled = state.teamVoted === 0;
       $('#q-status').textContent = state.mode === 'teams' ? '🗳️ Votez, puis verrouillez' : 'À toi de jouer !';
     }
   });
@@ -391,10 +414,15 @@
     state.paused = false;
     show('screen-feedback');
     $('#feedback-banner').className = 'result-banner';
+    $('#feedback-flame').hidden = true;
+    $('#feedback-flame').textContent = '';
     $('#feedback-title').textContent = '⏭️ Manche passée';
     $('#feedback-points').textContent = '';
     $('#feedback-streak').textContent = '';
     $('#feedback-answer').textContent = '';
+    const thumb = $('#feedback-thumb');
+    thumb.hidden = true;
+    thumb.removeAttribute('src');
     $('#feedback-distribution').innerHTML = '';
     renderLeaderboard($('#feedback-leaderboard'), p.leaderboard, lbId());
   });
@@ -426,6 +454,7 @@
   // Mode équipes : tally de vote en direct ; un membre verrouille quand il veut.
   socket.on(BT_EVENTS.PLAYER_TEAM_VOTES, (p) => {
     const counts = p.counts || [];
+    state.teamVoted = p.voted || 0;
     renderVoteCounts(counts);
     renderTeamVoters(p.voters);
     const lockBtn = $('#team-lock-btn');
@@ -519,6 +548,8 @@
   socket.on(BT_EVENTS.ROUND_TIME_UP, () => {
     stopTimer();
     $$('#q-options .option').forEach((b) => { b.disabled = true; });
+    const lockBtn = $('#team-lock-btn');
+    if (lockBtn) lockBtn.disabled = true;
     $('#q-status').textContent = '⏱️ Temps écoulé — en attente de la révélation…';
   });
 
@@ -574,6 +605,7 @@
       chip.type = 'button';
       chip.className = 'team-chip' + (t.name === prevSelected ? ' selected' : '');
       chip.dataset.name = t.name;
+      chip.setAttribute('aria-pressed', t.name === prevSelected ? 'true' : 'false');
       const nameEl = document.createElement('span');
       nameEl.className = 'team-chip__name';
       nameEl.textContent = t.name;
@@ -582,8 +614,12 @@
       countEl.textContent = `${t.memberCount} joueur${t.memberCount > 1 ? 's' : ''}`;
       chip.append(nameEl, countEl);
       chip.onclick = () => {
-        $$('#team-chips .team-chip').forEach((c) => c.classList.remove('selected'));
+        $$('#team-chips .team-chip').forEach((c) => {
+          c.classList.remove('selected');
+          c.setAttribute('aria-pressed', 'false');
+        });
         chip.classList.add('selected');
+        chip.setAttribute('aria-pressed', 'true');
         $('#new-team').value = '';
         $('#team-error').textContent = '';
       };
@@ -666,7 +702,10 @@
   $('#player-audio-btn').onclick = () => playAudio(state.audioVideoId, state.audioStart);
   $('#join-btn').onclick = doJoin;
   $('#new-team').addEventListener('input', () => {
-    $$('#team-chips .team-chip').forEach((c) => c.classList.remove('selected'));
+    $$('#team-chips .team-chip').forEach((c) => {
+      c.classList.remove('selected');
+      c.setAttribute('aria-pressed', 'false');
+    });
     $('#team-error').textContent = '';
   });
   $('#join-code').addEventListener('input', () => { $('#code-error').textContent = ''; });
