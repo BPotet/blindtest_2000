@@ -10,6 +10,11 @@ import vm from 'node:vm';
 interface QuizFormRound {
   youtube: string;
   imageUrl: string;
+  audioSource: string;
+  previewProvider: string;
+  previewProviderId: string;
+  previewUrl: string;
+  artworkUrl: string;
   startSeconds: number;
   durationSeconds: number;
   question: string;
@@ -25,6 +30,7 @@ interface QuizForm {
   };
   parseYtId(input: unknown): string | null;
   fromApiRound(round: Record<string, unknown>): QuizFormRound;
+  isPreviewRound(round: unknown): boolean;
 }
 
 let form: QuizForm;
@@ -118,6 +124,11 @@ describe('fromApiRound — manche API vers formulaire du constructeur', () => {
     expect(form.fromApiRound(round)).toEqual({
       youtube: '',
       imageUrl: 'https://example.com/indice.jpg',
+      audioSource: '',
+      previewProvider: '',
+      previewProviderId: '',
+      previewUrl: '',
+      artworkUrl: '',
       startSeconds: 12,
       durationSeconds: 30,
       question: 'Quel est ce morceau ?',
@@ -129,10 +140,43 @@ describe('fromApiRound — manche API vers formulaire du constructeur', () => {
     expect(form.fromApiRound(round).options).not.toBe(round.options);
   });
 
+  it('conserve les champs d\'extrait officiel (preview)', () => {
+    const round = {
+      youtubeId: '',
+      audioSource: 'preview',
+      previewProvider: 'deezer',
+      previewProviderId: '4091937401',
+      previewUrl: 'https://cdnt-preview.dzcdn.net/x.mp3',
+      artworkUrl: 'https://cdn-images.dzcdn.net/cover.jpg',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Q ?',
+      options: ['A', 'B'],
+      correctIndex: 0,
+      answerLabel: 'Queen',
+    };
+    expect(form.fromApiRound(round)).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'deezer',
+      previewProviderId: '4091937401',
+      previewUrl: 'https://cdnt-preview.dzcdn.net/x.mp3',
+      artworkUrl: 'https://cdn-images.dzcdn.net/cover.jpg',
+    });
+    expect(form.isPreviewRound(round)).toBe(true);
+    expect(form.isPreviewRound({ audioSource: 'preview' })).toBe(false);
+    expect(form.isPreviewRound({ previewProvider: 'itunes', previewProviderId: '1' })).toBe(true);
+    expect(form.isPreviewRound({ youtubeId: 'dQw4w9WgXcQ' })).toBe(false);
+  });
+
   it('retombe sur des valeurs neutres pour une manche incomplète', () => {
     expect(form.fromApiRound({})).toEqual({
       youtube: '',
       imageUrl: '',
+      audioSource: '',
+      previewProvider: '',
+      previewProviderId: '',
+      previewUrl: '',
+      artworkUrl: '',
       startSeconds: 0,
       durationSeconds: 20,
       question: '',

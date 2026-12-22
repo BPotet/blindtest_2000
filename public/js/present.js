@@ -192,9 +192,12 @@
       $('#p-audio-label').textContent = roundHasClip ? '🎵 À l\'écoute…' : '❓ À vous de jouer !';
       setRoundState(roundHasClip ? "♪ À l'écoute" : 'À vous de jouer !', 'good');
       renderOptions(lastRoundOptions);
-      // Précharge la miniature du payoff (cache chaud) pour qu'elle s'affiche
+      // Précharge l'image du payoff (cache chaud) pour qu'elle s'affiche
       // instantanément à la révélation. Non affichée ici : aucun spoiler.
-      if (m && m.preloadThumbId) {
+      if (m && typeof m.preloadArtworkUrl === 'string' && /^https?:\/\//i.test(m.preloadArtworkUrl)) {
+        const img = new Image();
+        img.src = m.preloadArtworkUrl;
+      } else if (m && m.preloadThumbId) {
         const img = new Image();
         img.src = `https://img.youtube.com/vi/${m.preloadThumbId}/hqdefault.jpg`;
       }
@@ -219,7 +222,10 @@
       $('#p-result-answer').textContent = m.skipped ? (m.title || '⏭ Manche passée') : m.answerLabel;
       // Payoff : miniature du morceau dévoilée seulement maintenant (pas de spoiler avant).
       const thumb = $('#p-result-thumb');
-      if (!m.skipped && m.youtubeId) {
+      if (!m.skipped && typeof m.artworkUrl === 'string' && /^https?:\/\//i.test(m.artworkUrl)) {
+        thumb.src = m.artworkUrl;
+        thumb.hidden = false;
+      } else if (!m.skipped && m.youtubeId) {
         thumb.src = `https://img.youtube.com/vi/${m.youtubeId}/hqdefault.jpg`;
         thumb.hidden = false;
       } else {

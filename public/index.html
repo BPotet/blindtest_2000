@@ -93,8 +93,9 @@
             <button id="add-round" class="btn btn--ghost">➕ Ajouter une manche</button>
             <button id="save-quiz" class="btn btn--success">💾 Enregistrer le quiz</button>
           </div>
-          <p class="hint">Astuce : colle une URL YouTube (ou juste l'ID). L'extrait est joué sur cet écran ;
-            les joueurs répondent au QCM sur leur téléphone.</p>
+          <p class="hint">Astuce : colle une URL YouTube (ou juste l'ID), ou recherche un extrait officiel
+            de 30 s (iTunes/Deezer) par titre/artiste. L'extrait est joué sur cet écran ; les joueurs
+            répondent au QCM sur leur téléphone.</p>
         </div>
       </div>
     </section>
@@ -137,6 +138,15 @@
           <div class="round-topline">
             <span class="pill" id="round-progress">Manche</span>
             <span class="pill pill--green"><span class="live-dot" aria-hidden="true"></span>En direct</span>
+          </div>
+          <!-- Manche avec extrait officiel de 30 s : lecture native sur cet écran. -->
+          <div id="round-preview-stage" class="preview-stage" hidden>
+            <div class="eq" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <p class="audio-stage__label" id="preview-stage-label">🎧 Extrait officiel — à l'écoute…</p>
+            <button id="preview-unlock-btn" type="button" class="btn btn--lg btn--success" style="display:none;">🔈 Appuie ici pour lancer le son</button>
           </div>
           <img id="round-image" class="round-media-img" alt="Indice visuel" hidden />
           <div class="yt-wrap" id="round-yt-wrap">
@@ -196,6 +206,7 @@
       <div class="card center">
         <p class="muted">La réponse était</p>
         <h1 id="result-answer"></h1>
+        <img id="result-artwork" class="reveal-thumb reveal-thumb--sm" alt="" hidden decoding="async" />
       </div>
       <div class="card">
         <div class="round-head">
@@ -310,6 +321,10 @@
       </div>
     </div>
   </div>
+
+  <!-- Lecteurs natifs : extrait officiel de la manche + aperçu dans l'éditeur. -->
+  <audio id="preview-audio" preload="auto" playsinline></audio>
+  <audio id="editor-preview-audio" preload="auto" playsinline></audio>
 
   <script src="https://www.youtube.com/iframe_api"></script>
   <script src="/socket.io/socket.io.js"></script>

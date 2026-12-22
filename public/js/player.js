@@ -546,9 +546,12 @@
     const myRank = (p.leaderboard || []).find((e) => e.playerId === lbId())?.rank;
     if (myRank >= 1 && myRank <= 3) banner.classList.add(`rank-halo-${myRank}`);
     $('#feedback-answer').textContent = `La réponse : ${p.answerLabel}`;
-    // Payoff : miniature du morceau (dévoilée seulement maintenant).
+    // Payoff : pochette de l'extrait officiel ou miniature YouTube (dévoilée seulement maintenant).
     const thumb = $('#feedback-thumb');
-    if (p.youtubeId) {
+    if (typeof p.artworkUrl === 'string' && /^https?:\/\//i.test(p.artworkUrl)) {
+      thumb.src = p.artworkUrl;
+      thumb.hidden = false;
+    } else if (p.youtubeId) {
       thumb.src = `https://img.youtube.com/vi/${p.youtubeId}/hqdefault.jpg`;
       thumb.hidden = false;
     } else {

@@ -48,12 +48,18 @@
   }
 
   // Convertit une manche au format API (`youtubeId`, `imageUrl`…) vers la forme
-  // attendue par le constructeur (`youtube`, `imageUrl`…) — sans perdre l'indice visuel.
+  // attendue par le constructeur (`youtube`, `imageUrl`…) — sans perdre l'indice
+  // visuel ni l'extrait officiel éventuel.
   function fromApiRound(r) {
     var src = r && typeof r === 'object' ? r : {};
     return {
       youtube: src.youtubeId || '',
       imageUrl: src.imageUrl || '',
+      audioSource: src.audioSource || '',
+      previewProvider: src.previewProvider || '',
+      previewProviderId: src.previewProviderId || '',
+      previewUrl: src.previewUrl || '',
+      artworkUrl: src.artworkUrl || '',
       startSeconds: src.startSeconds != null ? src.startSeconds : 0,
       durationSeconds: src.durationSeconds != null ? src.durationSeconds : 20,
       question: src.question != null ? src.question : '',
@@ -63,9 +69,15 @@
     };
   }
 
+  function isPreviewRound(r) {
+    var src = r && typeof r === 'object' ? r : {};
+    return !!(src.previewProvider && src.previewProviderId);
+  }
+
   root.BT_quizForm = {
     mapOptions: mapOptions,
     parseYtId: parseYtId,
     fromApiRound: fromApiRound,
+    isPreviewRound: isPreviewRound,
   };
 })(typeof window !== 'undefined' ? window : this);

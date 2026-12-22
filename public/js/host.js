@@ -18,6 +18,10 @@
     clipStarted: false,
     clipFallback: null,
     clipStopTimer: null, // borne dure : met l'extrait en pause à la fin de sa durée
+    primingAudio: false, // déverrouillage autoplay (WAV silencieux) en cours
+    primeToken: 0,
+    previewUsingYoutube: false, // repli YouTube d'une manche preview
+    previewFailedHandled: false,
     total: 0,
     remaining: 0,
     paused: false,
@@ -35,6 +39,203 @@
 
   const clampAutoDelay = (v) => Math.max(2, Math.min(30, Math.round(Number(v)) || 6));
   const AUTO_SKIP_MS = 3000; // mode auto : délai avant révélation quand tous ont répondu
+
+  // --- Audio natif des extraits officiels (iTunes/Deezer) -----------------
+  function isPreviewRound(r) {
+    return BT_quizForm.isPreviewRound(r);
+  }
+
+  // WAV silencieux (0,05 s) : joué sur un geste utilisateur pour débloquer
+  // l'autoplay du navigateur avant de charger la vraie URL d'extrait.
+  const PREVIEW_SILENT_WAV =
+    'data:audio/wav;base64,UklGRrQBAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YZABAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA=';
+
+  function previewAudioEl() { return $('#preview-audio'); }
+  function editorAudioEl() { return $('#editor-preview-audio'); }
+
+  // Le bouton mute global (common.js) pilote aussi le son des extraits natifs.
+  function syncAudioMute() {
+    const enabled = !!(window.App && window.App.Sound && window.App.Sound.enabled);
+    const pa = previewAudioEl();
+    if (pa) pa.muted = !enabled;
+    const ea = editorAudioEl();
+    if (ea) ea.muted = !enabled;
+  }
+
+  function unlockPreviewAudio() {
+    const audio = previewAudioEl();
+    if (!audio) return;
+    // Ne pas interrompre un extrait déjà en cours de lecture.
+    if (!audio.paused && audio.src && !audio.src.startsWith('data:audio/wav')) return;
+    state.primeToken += 1;
+    const token = state.primeToken;
+    state.primingAudio = true;
+    try {
+      audio.muted = true;
+      audio.src = PREVIEW_SILENT_WAV;
+      audio.load();
+      const p = audio.play();
+      const finish = () => {
+        if (token !== state.primeToken) return; // une manche a pris le relais
+        state.primingAudio = false;
+        try { audio.pause(); audio.currentTime = 0; } catch (_) {}
+        audio.removeAttribute('src');
+        try { audio.load(); } catch (_) {}
+        syncAudioMute();
+      };
+      if (p && typeof p.then === 'function') p.then(finish).catch(finish);
+      else setTimeout(finish, 120);
+    } catch (_) {
+      if (token === state.primeToken) state.primingAudio = false;
+      syncAudioMute();
+    }
+  }
+
+  function setupPreviewAudio() {
+    const audio = previewAudioEl();
+    if (!audio) return;
+    audio.addEventListener('playing', () => {
+      if (state.primingAudio) return;
+      if (state.round && isPreviewRound(state.round) && !state.previewUsingYoutube) {
+        onClipStarted();
+      }
+    });
+    audio.addEventListener('error', () => {
+      if (state.primingAudio) return;
+      if (!state.round || !isPreviewRound(state.round) || state.previewUsingYoutube) return;
+      if (!state.clipStarted) handlePreviewAudioFailure();
+    });
+    syncAudioMute();
+  }
+
+  function hidePreviewUnlock() {
+    const btn = $('#preview-unlock-btn');
+    if (btn) btn.style.display = 'none';
+  }
+
+  function onPreviewPlayRejected() {
+    if (state.clipStarted || state.previewFailedHandled || state.previewUsingYoutube) return;
+    const btn = $('#preview-unlock-btn');
+    if (btn) btn.style.display = '';
+    const label = $('#preview-stage-label');
+    if (label) label.textContent = '🔈 Son bloqué par le navigateur';
+    clearTimeout(state.clipFallback);
+    state.clipFallback = setTimeout(onClipStarted, 12000);
+  }
+
+  function tryPlayPreviewAudio(audio) {
+    let p;
+    try {
+      p = audio.play();
+    } catch (_) {
+      onPreviewPlayRejected();
+      return;
+    }
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        hidePreviewUnlock();
+        onClipStarted();
+      }).catch(() => onPreviewPlayRejected());
+    } else {
+      hidePreviewUnlock();
+      onClipStarted();
+    }
+  }
+
+  function handlePreviewAudioFailure() {
+    if (state.clipStarted || !state.round || state.previewFailedHandled) return;
+    state.previewFailedHandled = true;
+    clearTimeout(state.clipFallback);
+    hidePreviewUnlock();
+    const r = state.round;
+    if (r.youtubeId) {
+      state.previewUsingYoutube = true;
+      const stage = $('#round-preview-stage');
+      if (stage) stage.hidden = true;
+      const status = $('#round-status');
+      if (status) status.textContent = 'Extrait officiel indisponible — lecture de secours YouTube.';
+      playYouTubeClip(r);
+      return;
+    }
+    const label = $('#preview-stage-label');
+    if (label) label.textContent = '⚠️ Extrait indisponible — la manche continue sans son.';
+    const status = $('#round-status');
+    if (status) status.textContent = '⚠️ Extrait audio indisponible — la manche continue.';
+    state.clipFallback = setTimeout(onClipStarted, 500);
+  }
+
+  function loadPreviewClip(r) {
+    state.primeToken += 1;
+    state.primingAudio = false;
+    state.previewUsingYoutube = false;
+    state.previewFailedHandled = false;
+    clearTimeout(state.clipFallback);
+    clearTimeout(state.clipStopTimer);
+    try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
+    const stage = $('#round-preview-stage');
+    if (stage) stage.hidden = false;
+    const label = $('#preview-stage-label');
+    if (label) label.textContent = '🎧 Extrait officiel — à l\'écoute…';
+    hidePreviewUnlock();
+    const ytWrap = $('#round-yt-wrap');
+    if (ytWrap) ytWrap.style.display = 'none';
+    const audio = previewAudioEl();
+    if (!audio || !r.previewUrl) {
+      if (r.youtubeId) {
+        state.previewUsingYoutube = true;
+        if (stage) stage.hidden = true;
+        playYouTubeClip(r);
+        return;
+      }
+      if (label) label.textContent = '⚠️ Extrait indisponible — la manche continue sans son.';
+      const status = $('#round-status');
+      if (status) status.textContent = '⚠️ Extrait audio indisponible — la manche continue.';
+      state.clipFallback = setTimeout(onClipStarted, 400);
+      return;
+    }
+    try { audio.pause(); } catch (_) {}
+    audio.muted = !(window.App && window.App.Sound && window.App.Sound.enabled);
+    audio.src = r.previewUrl;
+    try { audio.currentTime = 0; } catch (_) {}
+    audio.load();
+    tryPlayPreviewAudio(audio);
+    state.clipFallback = setTimeout(onClipStarted, 12000);
+  }
+
+  function playYouTubeClip(r) {
+    clearTimeout(state.clipFallback);
+    clearTimeout(state.clipStopTimer);
+    const stage = $('#round-preview-stage');
+    if (stage) stage.hidden = true;
+    const ytWrap = $('#round-yt-wrap');
+    if (ytWrap) ytWrap.style.display = '';
+    const ytCover = $('#yt-cover');
+    if (ytCover) ytCover.style.display = state.autoplay && r.youtubeId ? 'flex' : 'none';
+    if (state.ytReady && window.YT && window.YT.Player) {
+      try {
+        if (!state.yt) {
+          state.yt = new YT.Player('yt-player', {
+            videoId: r.youtubeId,
+            playerVars: { start: r.startSeconds, autoplay: 1, controls: 1, rel: 0, modestbranding: 1 },
+            events: {
+              onReady: (e) => { try { e.target.seekTo(state.round.startSeconds, true); e.target.playVideo(); } catch (_) {} },
+              onStateChange: (e) => { if (e.data === 1) onClipStarted(); }, // 1 = PLAYING
+              onError: () => onClipStarted(),
+            },
+          });
+        } else {
+          state.yt.loadVideoById({ videoId: r.youtubeId, startSeconds: r.startSeconds });
+          state.yt.playVideo();
+        }
+      } catch (_) { onClipStarted(); }
+    } else {
+      // Pas de lecteur YouTube disponible : on ouvre la manche directement.
+      setTimeout(onClipStarted, 400);
+    }
+    // Sécurité : si la lecture ne démarre jamais (bloquée, autoplay refusé…), on
+    // ouvre la manche après 12 s pour ne pas rester coincé.
+    state.clipFallback = setTimeout(onClipStarted, 12000);
+  }
 
   // --- Écran public (fenêtre projetée/partagée) ---------------------------
   // Piloté par BroadcastChannel (même origine, même navigateur) : la vidéo
@@ -111,38 +312,29 @@
   // l'événement PLAYING), pour ne pas voler de secondes aux joueurs.
   function loadClip() {
     const r = state.round;
+    if (!r) return;
     clearInterval(state.timer);
     resetTimerDisplay();
+    if (isPreviewRound(r)) {
+      loadPreviewClip(r);
+      return;
+    }
+    // Manche YouTube / quiz pur : on s'assure que l'audio natif est arrêté.
+    state.primeToken += 1;
+    state.primingAudio = false;
+    const pa = previewAudioEl();
+    if (pa) { try { pa.pause(); } catch (_) {} }
+    const stage = $('#round-preview-stage');
+    if (stage) stage.hidden = true;
+    hidePreviewUnlock();
     if (!r.youtubeId) {
       // Manche « quiz pur » (sans lien YouTube) : pas d'extrait, on ouvre la manche tout de suite.
+      const ytWrap = $('#round-yt-wrap');
+      if (ytWrap) ytWrap.style.display = 'none';
       onClipStarted();
       return;
     }
-    if (state.ytReady && window.YT && window.YT.Player) {
-      try {
-        if (!state.yt) {
-          state.yt = new YT.Player('yt-player', {
-            videoId: r.youtubeId,
-            playerVars: { start: r.startSeconds, autoplay: 1, controls: 1, rel: 0, modestbranding: 1 },
-            events: {
-              onReady: (e) => { try { e.target.seekTo(state.round.startSeconds, true); e.target.playVideo(); } catch (_) {} },
-              onStateChange: (e) => { if (e.data === 1) onClipStarted(); }, // 1 = PLAYING
-              onError: () => onClipStarted(),
-            },
-          });
-        } else {
-          state.yt.loadVideoById({ videoId: r.youtubeId, startSeconds: r.startSeconds });
-          state.yt.playVideo();
-        }
-      } catch (_) { onClipStarted(); }
-    } else {
-      // Pas de lecteur YouTube disponible : on ouvre la manche directement.
-      setTimeout(onClipStarted, 400);
-    }
-    // Sécurité : si la lecture ne démarre jamais (bloquée, autoplay refusé…), on
-    // ouvre la manche après 12 s pour ne pas rester coincé.
-    clearTimeout(state.clipFallback);
-    state.clipFallback = setTimeout(onClipStarted, 12000);
+    playYouTubeClip(r);
   }
 
   // Appelé au vrai démarrage de l'extrait : ouvre la manche (joueurs + minuteur).
@@ -163,7 +355,11 @@
   function presentRoundGo() {
     if (pres.scene === 'round') {
       pres.data.started = true;
-      sendPresent({ type: 'roundGo', preloadThumbId: state.round && state.round.youtubeId });
+      sendPresent({
+        type: 'roundGo',
+        preloadThumbId: state.round && state.round.youtubeId,
+        preloadArtworkUrl: state.round && state.round.artworkUrl,
+      });
     }
   }
 
@@ -200,6 +396,8 @@
     // l'hôte pourra le rejouer via « Rejouer » avant de révéler.
     clearTimeout(state.clipStopTimer);
     try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
+    const audio = previewAudioEl();
+    if (audio) { try { audio.pause(); } catch (_) {} }
     $('#round-timer').textContent = '⏱️';
     $('#round-timer').classList.remove('timer--low');
     $('#round-bar').style.width = '0%';
@@ -221,6 +419,8 @@
     const secs = Math.max(1, Number(state.round && state.round.durationSeconds) || 0);
     state.clipStopTimer = setTimeout(() => {
       try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
+      const audio = previewAudioEl();
+      if (audio) { try { audio.pause(); } catch (_) {} }
     }, secs * 1000);
   }
 
@@ -229,7 +429,16 @@
     const status = $('#round-status');
     if (state.paused) {
       state.paused = false;
-      try { if (state.yt) state.yt.playVideo(); } catch (_) {}
+      try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
+      if (state.round && isPreviewRound(state.round) && !state.previewUsingYoutube) {
+        const audio = previewAudioEl();
+        if (audio && audio.src && audio.paused) {
+          const p = audio.play();
+          if (p && typeof p.catch === 'function') p.catch(() => onPreviewPlayRejected());
+        }
+      } else {
+        try { if (state.yt) state.yt.playVideo(); } catch (_) {}
+      }
       runCountdown();
       socket.emit(BT_EVENTS.HOST_RESUME_ROUND, { remainingSeconds: state.remaining });
       pauseBtn.textContent = '⏸ Pause';
@@ -240,6 +449,8 @@
       state.paused = true;
       clearInterval(state.timer);
       try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
+      const audio = previewAudioEl();
+      if (audio) { try { audio.pause(); } catch (_) {} }
       socket.emit(BT_EVENTS.HOST_PAUSE_ROUND);
       pauseBtn.textContent = '▶ Reprendre';
       pauseBtn.setAttribute('aria-pressed', 'true');
@@ -254,6 +465,9 @@
     clearTimeout(state.clipStopTimer);
     state.clipStarted = true; // empêche un démarrage tardif après clôture
     try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
+    const audio = previewAudioEl();
+    if (audio) { try { audio.pause(); } catch (_) {} }
+    hidePreviewUnlock();
   }
 
   function updateTimer(remaining, total) {
@@ -451,6 +665,18 @@
       `<input class="r-yt" style="flex:1" placeholder="Lien/ID YouTube, ou vide pour un quiz sans son" aria-label="Lien YouTube (facultatif)" value="${escapeHtml(d?.youtube ?? '')}" />` +
       `<button type="button" class="btn btn--ghost btn--sm r-preview" title="Écouter l'extrait pour te rappeler le morceau">▶️ Aperçu</button>` +
       `</div>` +
+      `<label>Extrait officiel 30 s <span class="muted">(recherche titre/artiste — iTunes/Deezer, prioritaire sur YouTube)</span></label>` +
+      `<div class="preview-search-row">` +
+      `<input class="r-search" placeholder="Ex. Queen Bohemian Rhapsody" aria-label="Rechercher un extrait officiel (titre ou artiste)" />` +
+      `<button type="button" class="btn btn--ghost btn--sm r-search-btn">🔎 Chercher</button>` +
+      `</div>` +
+      `<div class="r-search-results" aria-live="polite"></div>` +
+      `<div class="r-preview-selected" hidden></div>` +
+      `<input type="hidden" class="r-audio-source" value="${escapeHtml(d?.audioSource ?? '')}" />` +
+      `<input type="hidden" class="r-preview-provider" value="${escapeHtml(d?.previewProvider ?? '')}" />` +
+      `<input type="hidden" class="r-preview-provider-id" value="${escapeHtml(d?.previewProviderId ?? '')}" />` +
+      `<input type="hidden" class="r-preview-url" value="${escapeHtml(d?.previewUrl ?? '')}" />` +
+      `<input type="hidden" class="r-artwork-url" value="${escapeHtml(d?.artworkUrl ?? '')}" />` +
       `<label>Image <span class="muted">(URL, facultatif — indice visuel à la place de la vidéo)</span></label>` +
       `<input class="r-img" placeholder="https://.../image.jpg" aria-label="Image (URL facultative, indice visuel)" value="${escapeHtml(d?.imageUrl ?? '')}" />` +
       `<div class="field-row">` +
@@ -463,7 +689,68 @@
       `</div>` +
       `<label>Réponse révélée — facultatif <span style="font-weight:400; color:var(--text-muted)">(vide = la bonne proposition)</span></label><input class="r-answer" aria-label="Réponse révélée (facultative)" placeholder="Laisse vide, ou détaille : Artiste — Titre (année)" value="${escapeHtml(d?.answerLabel ?? '')}" />`;
     $('#builder-rounds').appendChild(block);
+    renderSelectedPreview(block);
     renumberRounds();
+  }
+
+  function providerLabel(provider) {
+    return provider === 'itunes' ? 'iTunes' : provider === 'deezer' ? 'Deezer' : 'Extrait officiel';
+  }
+
+  // Affiche la sélection d'extrait courant d'une manche (pochette, titre, écoute).
+  function renderSelectedPreview(block) {
+    const box = $('.r-preview-selected', block);
+    const dur = $('.r-dur', block);
+    if (!box) return;
+    const provider = $('.r-preview-provider', block).value;
+    const providerId = $('.r-preview-provider-id', block).value;
+    if (!provider || !providerId) {
+      box.hidden = true;
+      box.innerHTML = '';
+      if (dur) dur.max = '60';
+      return;
+    }
+    if (dur) {
+      dur.max = '30';
+      if (Number(dur.value) > 30) dur.value = '30';
+    }
+    const artwork = $('.r-artwork-url', block).value;
+    const title = block.dataset.previewTitle || $('.r-answer', block).value.trim() || 'Extrait officiel';
+    const artist = block.dataset.previewArtist || providerLabel(provider);
+    box.hidden = false;
+    box.innerHTML = '';
+    if (/^https?:\/\//i.test(artwork)) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = artwork;
+      img.onerror = () => { img.hidden = true; };
+      box.appendChild(img);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'preview-selected__meta';
+    const titleEl = document.createElement('strong');
+    titleEl.className = 'preview-result__title';
+    titleEl.textContent = title;
+    const sub = document.createElement('span');
+    sub.className = 'preview-result__sub';
+    sub.textContent = `${artist} · ${providerLabel(provider)}`;
+    meta.appendChild(titleEl);
+    meta.appendChild(sub);
+    box.appendChild(meta);
+    const actions = document.createElement('div');
+    actions.className = 'preview-selected__actions';
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.className = 'btn btn--ghost btn--sm r-preview-play';
+    play.textContent = '▶️ Écouter';
+    play.title = "Écouter l'extrait dans l'éditeur";
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'btn btn--ghost btn--sm r-preview-remove';
+    remove.textContent = '✖️ Retirer';
+    actions.appendChild(play);
+    actions.appendChild(remove);
+    box.appendChild(actions);
   }
 
   function optionInput(n, i, value, checked) {
@@ -509,7 +796,146 @@
     renumberRounds();
   }
 
-  // Délégation des clics sur les contrôles de manche (↑ ↓ 🗑️).
+  // --- Recherche et aperçu d'extraits officiels dans le constructeur ------
+  function stopEditorPreview() {
+    const audio = editorAudioEl();
+    if (!audio) return;
+    try { audio.pause(); audio.currentTime = 0; } catch (_) {}
+  }
+
+  function playEditorPreview(url) {
+    const audio = editorAudioEl();
+    if (!audio || !url) return;
+    stopEditorPreview();
+    audio.muted = !(window.App && window.App.Sound && window.App.Sound.enabled);
+    audio.dataset.src = url;
+    audio.src = url;
+    audio.load();
+    const p = audio.play();
+    if (p && typeof p.catch === 'function') p.catch(() => toast('Lecture impossible dans l\'éditeur.', 'error'));
+  }
+
+  function toggleEditorPreview(block) {
+    const audio = editorAudioEl();
+    const url = $('.r-preview-url', block).value;
+    if (!audio) return;
+    if (!url) {
+      toast('Aucun extrait sélectionné — recherche un morceau d\'abord.', 'error');
+      return;
+    }
+    if (audio.dataset.src === url && !audio.paused) {
+      audio.pause();
+      return;
+    }
+    audio.muted = !(window.App && window.App.Sound && window.App.Sound.enabled);
+    if (audio.dataset.src !== url) {
+      audio.dataset.src = url;
+      audio.src = url;
+      audio.load();
+    }
+    try { audio.currentTime = 0; } catch (_) {}
+    const p = audio.play();
+    if (p && typeof p.catch === 'function') p.catch(() => toast('Lecture impossible dans l\'éditeur.', 'error'));
+  }
+
+  function clearPreviewSelection(block) {
+    $('.r-audio-source', block).value = '';
+    $('.r-preview-provider', block).value = '';
+    $('.r-preview-provider-id', block).value = '';
+    $('.r-preview-url', block).value = '';
+    $('.r-artwork-url', block).value = '';
+    delete block.dataset.previewTitle;
+    delete block.dataset.previewArtist;
+    stopEditorPreview();
+    renderSelectedPreview(block);
+  }
+
+  function pickPreviewResult(block, index) {
+    const results = block._previewResults || [];
+    const r = results[index];
+    if (!r) return;
+    $('.r-audio-source', block).value = 'preview';
+    $('.r-preview-provider', block).value = r.provider || '';
+    $('.r-preview-provider-id', block).value = r.providerId || '';
+    $('.r-preview-url', block).value = r.previewUrl || '';
+    $('.r-artwork-url', block).value = r.artworkUrl || '';
+    block.dataset.previewTitle = r.title || '';
+    block.dataset.previewArtist = r.artist || '';
+    const answer = $('.r-answer', block);
+    if (answer && !answer.value.trim()) answer.value = `${r.title} — ${r.artist}`;
+    $('.r-search-results', block).innerHTML = '';
+    renderSelectedPreview(block);
+    playEditorPreview(r.previewUrl);
+  }
+
+  async function searchPreview(block) {
+    const input = $('.r-search', block);
+    const box = $('.r-search-results', block);
+    if (!input || !box) return;
+    const q = input.value.trim();
+    if (q.length < 2) {
+      toast('Tape au moins 2 caractères pour chercher un extrait.', 'error');
+      return;
+    }
+    box.innerHTML = '<p class="muted">Recherche d\'extraits…</p>';
+    try {
+      const res = await fetch(`/api/previews/search?q=${encodeURIComponent(q)}`);
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        box.innerHTML = '';
+        const msg = document.createElement('p');
+        msg.className = 'muted';
+        msg.textContent = body.message || 'Recherche indisponible pour le moment.';
+        box.appendChild(msg);
+        return;
+      }
+      const results = Array.isArray(body.results) ? body.results : [];
+      block._previewResults = results;
+      box.innerHTML = '';
+      if (results.length === 0) {
+        const msg = document.createElement('p');
+        msg.className = 'muted';
+        msg.textContent = 'Aucun extrait trouvé. Essaie « Artiste Titre ».';
+        box.appendChild(msg);
+        return;
+      }
+      results.forEach((r, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'preview-result r-pick';
+        btn.dataset.index = String(idx);
+        btn.setAttribute('aria-label', `Choisir ${r.title || 'extrait'} — ${r.artist || providerLabel(r.provider)}`);
+        if (r.artworkUrl && /^https?:\/\//i.test(r.artworkUrl)) {
+          const img = document.createElement('img');
+          img.alt = '';
+          img.src = r.artworkUrl;
+          img.onerror = () => { img.hidden = true; };
+          btn.appendChild(img);
+        }
+        const meta = document.createElement('span');
+        meta.className = 'preview-result__meta';
+        const title = document.createElement('span');
+        title.className = 'preview-result__title';
+        title.textContent = r.title || 'Sans titre';
+        const sub = document.createElement('span');
+        sub.className = 'preview-result__sub';
+        const dur = r.duration ? ` · ${r.duration}s` : '';
+        sub.textContent = `${r.artist || ''} · ${providerLabel(r.provider)}${dur}`;
+        meta.appendChild(title);
+        meta.appendChild(sub);
+        btn.appendChild(meta);
+        const pick = document.createElement('span');
+        pick.className = 'preview-provider-badge';
+        pick.textContent = 'Choisir';
+        btn.appendChild(pick);
+        box.appendChild(btn);
+      });
+    } catch (_) {
+      box.innerHTML = '<p class="muted">Erreur réseau pendant la recherche.</p>';
+    }
+  }
+
+  // Délégation des clics sur les contrôles de manche (↑ ↓ 🗑️, recherche, aperçu).
   function onBuilderRoundsClick(e) {
     const btn = e.target.closest('button');
     if (!btn) return;
@@ -518,10 +944,23 @@
     if (btn.classList.contains('r-up')) moveRound(block, -1);
     else if (btn.classList.contains('r-down')) moveRound(block, 1);
     else if (btn.classList.contains('r-del')) removeRound(block);
+    else if (btn.classList.contains('r-search-btn')) searchPreview(block);
+    else if (btn.classList.contains('r-pick')) pickPreviewResult(block, Number(btn.dataset.index));
+    else if (btn.classList.contains('r-preview-play')) toggleEditorPreview(block);
+    else if (btn.classList.contains('r-preview-remove')) clearPreviewSelection(block);
     else if (btn.classList.contains('r-preview')) previewRound(block);
   }
 
+  function onBuilderRoundsKeydown(e) {
+    if (e.key !== 'Enter' || !e.target.classList.contains('r-search')) return;
+    const block = e.target.closest('.builder-round');
+    if (!block) return;
+    e.preventDefault();
+    searchPreview(block);
+  }
+
   function setBuilderOpen(open) {
+    if (!open) stopEditorPreview();
     const builder = $('#builder');
     if (builder) builder.style.display = open ? 'block' : 'none';
     const btn = $('#toggle-builder');
@@ -549,6 +988,7 @@
     addRoundBlock();
     $('#save-quiz').textContent = '💾 Enregistrer le quiz';
     $('#builder-heading').textContent = 'Nouveau quiz';
+    stopEditorPreview();
   }
 
   async function editQuiz(id) {
@@ -690,9 +1130,21 @@
         return { value: $('.r-opt', row).value, checked: !!(radio && radio.checked) };
       });
       const { options, correctIndex } = BT_quizForm.mapOptions(rows);
+      const previewProvider = $('.r-preview-provider', block).value.trim();
+      const previewProviderId = $('.r-preview-provider-id', block).value.trim();
+      const previewUrl = $('.r-preview-url', block).value.trim();
+      const artworkUrl = $('.r-artwork-url', block).value.trim();
+      const hasPreview = !!(previewProvider && previewProviderId);
       rounds.push({
         youtube: $('.r-yt', block).value.trim(),
         image: $('.r-img', block).value.trim(),
+        ...(hasPreview ? {
+          audioSource: 'preview',
+          previewProvider,
+          previewProviderId,
+          ...(previewUrl ? { previewUrl } : {}),
+          ...(artworkUrl ? { artworkUrl } : {}),
+        } : {}),
         startSeconds: Number($('.r-start', block).value) || 0,
         durationSeconds: Number($('.r-dur', block).value) || 20,
         question: $('.r-q', block).value.trim(),
@@ -714,6 +1166,20 @@
       }
       if (r.image && !/^https?:\/\/.+/i.test(r.image)) {
         toast(`Manche ${num} : URL d'image invalide (doit commencer par http:// ou https://).`, 'error'); return;
+      }
+      if (r.audioSource === 'preview') {
+        if (!r.previewProvider || !r.previewProviderId) {
+          toast(`Manche ${num} : extrait officiel incomplet — relance la recherche et choisis un résultat.`, 'error'); return;
+        }
+        if (r.previewUrl && !/^https?:\/\/.+/i.test(r.previewUrl)) {
+          toast(`Manche ${num} : URL d'extrait invalide.`, 'error'); return;
+        }
+        if (r.artworkUrl && !/^https?:\/\/.+/i.test(r.artworkUrl)) {
+          toast(`Manche ${num} : URL de pochette invalide.`, 'error'); return;
+        }
+        if (r.durationSeconds > 30) {
+          toast(`Manche ${num} : un extrait officiel est limité à 30 secondes.`, 'error'); return;
+        }
       }
       if (r.options.length < 2) { toast(`Manche ${num} : ajoute au moins 2 propositions.`, 'error'); return; }
       if (!r.question) { toast(`Manche ${num} : écris la question posée.`, 'error'); return; }
@@ -816,6 +1282,8 @@
       // En pleine partie : on montre le classement, l'hôte relance la manche suivante.
       show('screen-result');
       $('#result-answer').textContent = 'Reprise de la partie…';
+      const resumedArtwork = $('#result-artwork');
+      if (resumedArtwork) { resumedArtwork.hidden = true; resumedArtwork.removeAttribute('src'); }
       renderLeaderboard($('#result-leaderboard'), p.leaderboard, null);
       $('#next-round').style.display = '';
       $('#end-game').style.display = '';
@@ -835,16 +1303,27 @@
     state.paused = false;
     $('#pause-round').textContent = '⏸ Pause';
     $('#pause-round').setAttribute('aria-pressed', 'false');
+    state.previewUsingYoutube = false;
+    state.previewFailedHandled = false;
+    clearTimeout(state.clipFallback);
     $('#pause-round').disabled = false;
     $('#round-status').textContent = '';
     $('#round-pending').textContent = '';
     $('#round-live-dist').innerHTML = '';
     resetTimerDisplay();
     show('screen-round');
-    // Manche « quiz pur » (sans lien YouTube) : aucune zone vidéo.
-    const hasClip = !!p.hostRound.youtubeId;
+    // Manche avec extrait officiel (lecture native) ou YouTube ; sinon « quiz pur ».
+    const previewMode = isPreviewRound(p.hostRound);
+    const hasClip = !!(p.hostRound.youtubeId || previewMode);
     const ytWrap = $('#round-yt-wrap');
-    if (ytWrap) ytWrap.style.display = hasClip ? '' : 'none';
+    if (ytWrap) ytWrap.style.display = !previewMode && p.hostRound.youtubeId ? '' : 'none';
+    const previewStage = $('#round-preview-stage');
+    if (previewStage) previewStage.hidden = !previewMode;
+    if (previewMode) {
+      const label = $('#preview-stage-label');
+      if (label) label.textContent = "🎧 Extrait officiel — à l'écoute…";
+      hidePreviewUnlock();
+    }
     // Indice visuel (image) : affiché à la place de la vidéo, s'il y en a un.
     const imageUrl = !hasClip && p.hostRound.imageUrl ? p.hostRound.imageUrl : '';
     const imgEl = $('#round-image');
@@ -859,7 +1338,7 @@
     }
     // Mode auto : la vidéo est masquée (l'écran de l'hôte est projeté et l'hôte
     // joue), les contrôles manuels disparaissent (tout s'enchaîne tout seul).
-    $('#yt-cover').style.display = state.autoplay && hasClip ? 'flex' : 'none';
+    $('#yt-cover').style.display = state.autoplay && hasClip && !previewMode ? 'flex' : 'none';
     $('#manual-controls').style.display = state.autoplay ? 'none' : '';
     $('#reveal-answer').style.display = state.autoplay ? 'none' : '';
     const actionCard = $('#round-action-card');
@@ -931,6 +1410,16 @@
       show('screen-result');
       window.App.Sound.reveal();
       $('#result-answer').textContent = p.answerLabel;
+      const artwork = $('#result-artwork');
+      if (artwork) {
+        if (typeof p.artworkUrl === 'string' && /^https?:\/\//i.test(p.artworkUrl)) {
+          artwork.src = p.artworkUrl;
+          artwork.hidden = false;
+        } else {
+          artwork.hidden = true;
+          artwork.removeAttribute('src');
+        }
+      }
       window.App.renderDistribution($('#result-distribution'), {
         options: p.options,
         distribution: p.distribution,
@@ -953,6 +1442,7 @@
         totalPlayers: p.totalPlayers,
         leaderboard: p.leaderboard,
         youtubeId: p.youtubeId,
+        artworkUrl: p.artworkUrl,
         fastest: p.fastest,
         slowest: p.slowest,
         atBuzzer: p.atBuzzer,
@@ -971,6 +1461,8 @@
     stopClip();
     show('screen-result');
     $('#result-answer').textContent = '⏭️ Manche passée';
+    const skippedArtwork = $('#result-artwork');
+    if (skippedArtwork) { skippedArtwork.hidden = true; skippedArtwork.removeAttribute('src'); }
     $('#result-distribution').innerHTML = '';
     $('#result-correct-count').textContent = '';
     renderLeaderboard($('#result-leaderboard'), p.leaderboard, null);
@@ -1291,10 +1783,17 @@
 
   function closePreview() {
     $('#preview-player').innerHTML = ''; // vide l'iframe -> stoppe la lecture
+    stopEditorPreview();
     closeModal('preview-modal');
   }
 
   function previewRound(block) {
+    const provider = $('.r-preview-provider', block).value.trim();
+    const providerId = $('.r-preview-provider-id', block).value.trim();
+    if (provider && providerId) {
+      toggleEditorPreview(block);
+      return;
+    }
     const id = BT_quizForm.parseYtId($('.r-yt', block).value);
     if (!id) { toast('Lien YouTube invalide — colle une URL ou un ID valide.', 'error'); return; }
     openPreview(id, $('.r-start', block).value);
@@ -1322,19 +1821,37 @@
   $('#import-url').addEventListener('input', () => { $('#import-error').textContent = ''; });
   $('#add-round').onclick = () => addRoundBlock();
   $('#builder-rounds').addEventListener('click', onBuilderRoundsClick);
+  $('#builder-rounds').addEventListener('keydown', onBuilderRoundsKeydown);
   $('#save-quiz').onclick = saveQuiz;
-  $('#start-game').onclick = () => socket.emit(BT_EVENTS.HOST_START_ROUND);
+  setupPreviewAudio();
+  // Le bouton mute global (common.js) bascule aussi les lecteurs natifs.
+  const muteBtn = $('#mute-btn');
+  if (muteBtn) muteBtn.addEventListener('click', syncAudioMute);
+  $('#start-game').onclick = () => { unlockPreviewAudio(); socket.emit(BT_EVENTS.HOST_START_ROUND); };
   $('#reveal-answer').onclick = () => { $('#reveal-answer').disabled = true; stopClip(); socket.emit(BT_EVENTS.HOST_END_ROUND); };
   // « Rejouer » = refaire la manche en cours : nouvelle chance pour tout le monde
   // (réponses effacées, minuteur relancé). Confirmation pour éviter un clic malheureux.
   $('#replay-clip').onclick = () => {
     if (window.confirm('Rejouer la manche ? Les réponses en cours seront effacées et tout le monde rejoue.')) {
+      unlockPreviewAudio();
       socket.emit(BT_EVENTS.HOST_REPLAY_ROUND);
     }
   };
   $('#pause-round').onclick = togglePause;
   $('#skip-round').onclick = () => { if (window.confirm('Passer cette manche (aucun point) ?')) socket.emit(BT_EVENTS.HOST_SKIP_ROUND); };
-  $('#next-round').onclick = () => socket.emit(BT_EVENTS.HOST_START_ROUND);
+  $('#next-round').onclick = () => { unlockPreviewAudio(); socket.emit(BT_EVENTS.HOST_START_ROUND); };
+  const previewUnlockBtn = $('#preview-unlock-btn');
+  if (previewUnlockBtn) {
+    previewUnlockBtn.onclick = () => {
+      const audio = previewAudioEl();
+      if (!audio || !state.round) return;
+      clearTimeout(state.clipFallback);
+      if (!audio.src) { loadPreviewClip(state.round); return; }
+      audio.muted = !(window.App && window.App.Sound && window.App.Sound.enabled);
+      try { audio.currentTime = 0; } catch (_) {}
+      tryPlayPreviewAudio(audio);
+    };
+  }
   $('#end-game').onclick = () => { cancelAutoNext(); socket.emit(BT_EVENTS.HOST_END_GAME); };
   $('#cancel-game').onclick = cancelGame;
   $('#cancel-game-2').onclick = cancelGame;
