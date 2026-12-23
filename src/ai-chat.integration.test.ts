@@ -1662,4 +1662,94 @@ describe('Chat IA — diagnostics structurés, logs corrélés et doublons', () 
     });
     expect(dedupeLog?.accountId).toBeTruthy();
   });
+
+  it('harmonise 40 manches en une requête HTTP (40 update) sans rejet de budget et trace l’opération', async () => {
+    const rounds = Array.from({ length: 40 }, (_, i) =>
+      draftRound({
+        previewProviderId: `mass-${i}`,
+        previewTitle: `Titre ${i}`,
+        previewArtist: `Artiste ${i}`,
+        answerLabel: `Artiste ${i} — Titre ${i}`,
+        question: 'Quel est ce morceau ?',
+        options: [`Titre ${i}`, `Leurre A ${i}`, `Leurre B ${i}`, `Leurre C ${i}`],
+        correctIndex: 0,
+      }),
+    );
+    llmHandler = () =>
+      llmReply({
+        reply: "J'ai harmonisé les questions des 40 manches.",
+        operations: rounds.map((_, i) => ({
+          op: 'update',
+          index: i,
+          patch: { question: `Question harmonisée ${i + 1} ?` },
+        })),
+      });
+    const res = await chat({
+      message: 'Repasse sur les 40 manches pour harmoniser toutes les questions',
+      scope: 'quiz:quiz-mass-40',
+      draft: { title: 'Quiz de masse', rounds },
+    });
+    expect(res.status).toBe(200);
+    const requestId = res.headers.get('x-request-id');
+    const body = (await res.json()) as any;
+    expect(body.changed).toBe(true);
+    expect(body.count).toBe(40);
+    expect(body.skipped).toEqual([]);
+    expect(body.applied).toMatchObject({ updated: 40, operations: 40 });
+    expect(body.rounds).toHaveLength(40);
+    expect(body.rounds.every((r: any, i: number) => r.question === `Question harmonisée ${i + 1} ?`)).toBe(
+      true,
+    );
+    expect(body.rounds[39]).toMatchObject({
+      options: ['Titre 39', 'Leurre A 39', 'Leurre B 39', 'Leurre C 39'],
+      answerLabel: 'Artiste 39 — Titre 39',
+    });
+    expect(logs.some((entry) => entry.event === 'ai_chat_failure')).toBe(false);
+    const result = logs.find(
+      (entry) => entry.requestId === requestId && entry.event === 'ai_chat_result',
+    );
+    expect(result).toMatchObject({
+      requestId,
+      scope: 'quiz:quiz-mass-40',
+      code: 'applied',
+      details: { operationCount: 40, changed: true, roundCount: 40 },
+    });
+  });
+
+  it('refuse en 502 seulement un vrai dépassement de la borne de 200 opérations, avec raison et réf. logs', async () => {
+    llmHandler = () =>
+      llmReply({
+        reply: 'Trop de titres.',
+        operations: Array.from({ length: 201 }, (_, i) => ({
+          op: 'title',
+          title: `Titre ${i}`,
+        })),
+      });
+    const res = await chat({
+      message: 'Change 201 fois le titre',
+      scope: 'quiz:quiz-mass-201',
+      draft: { title: 'Quiz', rounds: [draftRound()] },
+    });
+    expect(res.status).toBe(502);
+    const requestId = res.headers.get('x-request-id');
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      error: 'ai_chat_failed',
+      code: 'too_many_operations',
+      failureType: 'too_many_operations',
+      requestId,
+    });
+    expect(String(body.message)).toMatch(/trop d'opérations/i);
+    expect(String(body.message)).toContain('200');
+    expect(String(body.message)).toContain(`Réf. logs : ${requestId}.`);
+    const failure = logs.find(
+      (entry) => entry.requestId === requestId && entry.event === 'ai_chat_failure',
+    );
+    expect(failure).toMatchObject({
+      failureType: 'too_many_operations',
+      code: 'too_many_operations',
+      scope: 'quiz:quiz-mass-201',
+      details: { operationCount: 201, maxOperations: 200 },
+    });
+  });
 });

@@ -47,7 +47,17 @@ import type { PreviewProvider } from '../types';
 export const AI_CHAT_MAX_HISTORY_MESSAGES = 20;
 export const AI_CHAT_MAX_MESSAGE_LENGTH = 1000;
 export const AI_CHAT_MAX_REPLY_LENGTH = 1200;
-export const AI_CHAT_MAX_OPERATIONS = 50;
+// Plafond dur généreux, aligné sur la taille maximale d'un quiz : un quiz
+// peut contenir jusqu'à AI_QUIZ_MAX_ROUNDS (100) manches, et une repasse
+// globale (harmonisation des questions/propositions) exige un `update` par
+// manche, soit 100 opérations, plus une marge pour `dedupe`, le titre ou les
+// déplacements. L'ancien plafond de 50, posé comme garde-fou contre les
+// réponses LLM géantes/tronquées, bloquait les demandes de masse sur les quiz
+// longs et les expansions d'indices groupés sans protéger davantage : la
+// playlist finale reste bornée à AI_QUIZ_MAX_ROUNDS et les opérations le sont
+// par ce plafond dur (2 × 100). Au-delà, le message d'erreur reste exact et
+// actionnable (découper la demande ou utiliser `dedupe`).
+export const AI_CHAT_MAX_OPERATIONS = 200;
 export const AI_CHAT_DEFAULT_TEMPERATURE = 0.4;
 
 export interface ChatDraftRoundInput {
@@ -1196,6 +1206,13 @@ function normalizeChatEnvelope(raw: unknown, roundCount?: number): unknown {
   if (!Array.isArray(operationsRaw)) {
     return { reply, operations: operationsRaw };
   }
+  // Garde-fou de coût avant normalisation : chaque opération brute produit au
+  // moins une opération normalisée (les groupes ne font qu'étendre). Au-delà
+  // du plafond, on laisse le diagnostic « trop d'opérations » rejeter
+  // immédiatement sans parcourir une liste potentiellement énorme.
+  if (operationsRaw.length > AI_CHAT_MAX_OPERATIONS) {
+    return { reply, operations: operationsRaw };
+  }
   const oneBasedFallback = detectOneBasedFallback(operationsRaw);
   const normalizedOps: unknown[] = [];
   for (const rawOp of operationsRaw) {
@@ -1212,7 +1229,7 @@ function normalizeChatEnvelope(raw: unknown, roundCount?: number): unknown {
  * entouré de balises), normalisation tolérante des variantes de forme
  * raisonnables (alias de champs/opérations, champs supplémentaires ignorés,
  * update à plat ou groupé, index `number`/`id`), puis schéma strict :
- * enveloppe { reply, operations }, opérations bornées (50 max), QCM à 4 options
+ * enveloppe { reply, operations }, opérations bornées (200 max), QCM à 4 options
  * distinctes et cohérence titre / bonne réponse / answerLabel. Aucune source
  * audio fournie par le LLM n'est jamais acceptée ni utilisée.
  */
@@ -1293,7 +1310,10 @@ export function parseLlmChatResponse(
             .map((op) =>
               isPlainObject(op) ? boundedExcerpt(op.op ?? readChatOpName(op) ?? '?', 24) : '?',
             ),
-          normalizedExcerpt: boundedExcerpt(normalized, 320),
+          normalizedExcerpt: boundedExcerpt(
+            normalizedOperations.slice(0, AI_CHAT_MAX_OPERATIONS + 1),
+            320,
+          ),
         },
       },
     );
@@ -1432,7 +1452,7 @@ const CHAT_SYSTEM_PROMPT = [
   '- {"op":"title","title":"Nouveau titre du quiz"}',
   '- {"op":"move","from":0,"to":2}',
   '- {"op":"dedupe"} (retire automatiquement les doublons de manches en gardant la première occurrence : même morceau, ou même film/série/jeu vidéo/œuvre demandé par la question)',
-  "Format strict des opérations (n'invente jamais d'autre clé) : utilise toujours `op` (jamais `type`), `index` 0-based (jamais `number`/`id`), `correctIndex` (jamais `answerIndex`/`answer`), `options` (jamais `answers`/`choices`), `answerLabel` (jamais `answer`) et `patch` pour update. N'ajoute pas de champ `title`, `artist`, `year`, `reason` ou `old`/`new` dans un patch ni de champ inconnu à la racine. Pour modifier plusieurs manches, renvoie une opération `update` distincte par manche (index 0..N-1), pas un objet groupé ; pour un update, regroupe tous les champs modifiés de la manche dans un seul `patch`. Pour une modification de masse (plusieurs manches, par exemple 40 questions à adapter), reste compact : une opération `update` par manche avec uniquement les champs réellement modifiés dans `patch` (souvent juste `question`), sans recopier les champs inchangés ni ajouter de commentaire hors JSON afin d'éviter une réponse tronquée. Pour un quiz de 40 manches, ne dépasse jamais 50 opérations dans une même réponse : privilégie `dedupe` pour les doublons et des `update` ciblés, ou demande à l'hôte de découper en plusieurs demandes si plus de 50 opérations sont indispensables.",
+  "Format strict des opérations (n'invente jamais d'autre clé) : utilise toujours `op` (jamais `type`), `index` 0-based (jamais `number`/`id`), `correctIndex` (jamais `answerIndex`/`answer`), `options` (jamais `answers`/`choices`), `answerLabel` (jamais `answer`) et `patch` pour update. N'ajoute pas de champ `title`, `artist`, `year`, `reason` ou `old`/`new` dans un patch ni de champ inconnu à la racine. Pour modifier plusieurs manches, renvoie une opération `update` distincte par manche (index 0..N-1), pas un objet groupé ; pour un update, regroupe tous les champs modifiés de la manche dans un seul `patch`. Pour une modification de masse (plusieurs manches, par exemple 40 questions à adapter), reste compact : une opération `update` par manche avec uniquement les champs réellement modifiés dans `patch` (souvent juste `question`), sans recopier les champs inchangés ni ajouter de commentaire hors JSON afin d'éviter une réponse tronquée. Pour un quiz de 40 manches (ou jusqu'à 100 manches), renvoie une opération `update` par manche concernée : 40 ou 100 opérations tiennent dans le budget maximal de 200 opérations par réponse. Privilégie `dedupe` pour les doublons et ne dépasse jamais 200 opérations dans une même réponse ; au-delà, découpe en plusieurs demandes plus petites.",
   "Règles :",
   `- La playlist résultante doit contenir entre 1 et ${AI_QUIZ_MAX_ROUNDS} manches. Les index sont 0-based (manche 1 = index 0).`,
   "- Applique toujours les demandes d'édition légitimes avec les opérations adaptées : reformuler ou préciser les questions (update de `question` sur toutes les manches concernées, sans toucher aux options ni à answerLabel quand le type de réponse attendu ne change pas), changer le titre, déplacer/réordonner, retirer, changer une image, adapter les propositions. Ne refuse pas une demande légitime par principe.",
@@ -1440,8 +1460,8 @@ const CHAT_SYSTEM_PROMPT = [
   "- Pour update : les 4 propositions doivent former un format homogène (même format pour les 4, non vides et distinctes). Par défaut, ce sont des titres seuls ; si l'utilisateur demande explicitement un autre format homogène (noms d'artistes, noms de jeux vidéo, œuvres, etc.), fournis les 4 propositions dans ce format et mets answerLabel en cohérence (par exemple « Artiste — Jeu » ou le nom du jeu suivi du titre) afin que la bonne proposition corresponde à la réponse révélée. La proposition correcte ne doit pas être la seule à porter un artiste ou un qualificatif discriminant.",
   "- PROPOSITIONS COMPLÈTES ET RECONNAISSABLES : chaque proposition doit être un intitulé complet, précis et reconnaissable par un joueur (titre entier, jamais un sous-titre ni un fragment trop générique, et jamais la partie située après « : », « — » ou « - »). Exemples : écrire « Tron : L'héritage » et non « L'héritage » seul ; écrire « X-Files : Aux frontières du réel » et non « Aux frontières du réel » seul, y compris quand le titre du morceau ou la réponse révélée contient un suffixe (thème, série) ou un artiste. Toujours écrire la proposition avec le titre principal complet et reconnaissable. Les 4 propositions restent homogènes (même type/catégorie que la question, même format), distinctes, de longueur comparable et sans ambiguïté : ne mélange pas un titre complet et une autre proposition réduite à son sous-titre, à un surnom ou à un fragment incomplet. Cette règle vaut pour les films, jeux vidéo, séries, œuvres, albums, etc. (pour les morceaux, garder le titre complet).",
   "- NE CONFONDS JAMAIS LE TITRE DE L'ŒUVRE ET LE TITRE DU MORCEAU : quand la question demande un film, une série, un jeu vidéo, un animé, un album ou une œuvre, chaque proposition contient uniquement le titre complet de cette œuvre, sans y accoler le titre du morceau, un suffixe « Theme »/« Song »/« OST » ni le nom de l'artiste après « — ». Exemple pour « De quel film provient cette musique ? » : écrire « Star Wars, épisode V : L'Empire contre-attaque » (et non « L'Empire contre-attaque » seul ni « Star Wars, épisode V : L'Empire contre-attaque — The Imperial March »). La réponse révélée `answerLabel` garde sa convention existante (« Réponse attendue — Titre du morceau (Artiste) » ou libellé inchangé) ; une harmonisation des propositions ne doit pas transformer une option en mélange œuvre + morceau.",
-  "- DOUBLONS DE SÉRIES / FILMS / JEUX VIDÉOS / MORCEAUX : quand l'hôte demande de repasser sur tout le quiz et d'éviter ou retirer les doublons (par exemple « évite les doublons de séries/films/jeux vidéos » sur un quiz de 40 manches), utilise l'opération unique {\"op\":\"dedupe\"} qui supprime côté serveur les manches en double en conservant la première occurrence (même morceau, ou même film/série/jeu vidéo/œuvre demandé par la question). N'invente jamais d'opération de dédoublonnage autre que `dedupe` et ne renvoie pas des dizaines de `remove` manuels dépassant le budget de 50 opérations. Si des manches hors sujet doivent aussi être retirées ou adaptées, ajoute au plus quelques `update`/`remove` ciblés en plus de `dedupe` pour rester sous la limite de 50 opérations ; ne prétends jamais avoir retiré des doublons sans opération valide.",
-  "- HARMONISATION DES PROPOSITIONS : quand l'hôte demande de repasser sur « toutes les propositions », « toutes les manches » ou d'aligner/compléter les propositions, examine TOUTES les manches et renvoie une opération `update` avec les 4 `options` complètes et homogènes (et `correctIndex` / `answerLabel` si nécessaire) pour chaque manche concernée, pas seulement pour quelques exemples. Chaque changement annoncé dans `reply` DOIT être porté par une opération valide ; ne renvoie jamais `operations: []` en affirmant avoir modifié des manches. Regroupe les changements d'une même manche dans un seul `update` (budget maximal de 50 opérations par réponse).",
+  "- DOUBLONS DE SÉRIES / FILMS / JEUX VIDÉOS / MORCEAUX : quand l'hôte demande de repasser sur tout le quiz et d'éviter ou retirer les doublons (par exemple « évite les doublons de séries/films/jeux vidéos » sur un quiz de 40 manches), utilise l'opération unique {\"op\":\"dedupe\"} qui supprime côté serveur les manches en double en conservant la première occurrence (même morceau, ou même film/série/jeu vidéo/œuvre demandé par la question). N'invente jamais d'opération de dédoublonnage autre que `dedupe` et ne renvoie pas des dizaines de `remove` manuels : `dedupe` s'en charge en une seule opération. Si des manches hors sujet doivent aussi être retirées ou adaptées, ajoute des `update`/`remove` ciblés en plus de `dedupe` ; le budget maximal de 200 opérations par réponse laisse largement la place à une repasse complète sur 40 ou 100 manches. Ne prétends jamais avoir retiré des doublons sans opération valide.",
+  "- HARMONISATION DES PROPOSITIONS : quand l'hôte demande de repasser sur « toutes les propositions », « toutes les manches » ou d'aligner/compléter les propositions, examine TOUTES les manches et renvoie une opération `update` avec les 4 `options` complètes et homogènes (et `correctIndex` / `answerLabel` si nécessaire) pour chaque manche concernée, pas seulement pour quelques exemples. Chaque changement annoncé dans `reply` DOIT être porté par une opération valide ; ne renvoie jamais `operations: []` en affirmant avoir modifié des manches. Regroupe les changements d'une même manche dans un seul `update` (budget maximal de 200 opérations par réponse, donc une opération par manche suffit même sur un quiz de 100 manches).",
   "- COHÉRENCE QUESTION ↔ PROPOSITIONS ↔ RÉPONSE RÉVÉLÉE (impératif) : lorsqu'une demande change le type de réponse attendu par la question (nom de jeu vidéo, d'artiste, de film, de série, d'œuvre, d'album, de personnage, compositeur, année, etc.), tu dois IMPÉRATIVEMENT mettre à jour dans la même réponse la `question`, les 4 `options` (homogènes, de la catégorie demandée, sans suffixe « Theme »/« Song »/« OST » parasite, sans format « Artiste — Titre » ni nom d'artiste discriminant sur une seule option), `correctIndex` et `answerLabel` en cohérence. Exemple concret : demande « reformule les questions en : de quel jeu vidéo provient ce thème ? » sur une manche Halo → {\"op\":\"update\",\"index\":0,\"patch\":{\"question\":\"De quel jeu vidéo provient ce thème ?\",\"options\":[\"Halo\",\"Mass Effect\",\"The Elder Scrolls\",\"Uncharted\"],\"correctIndex\":0,\"answerLabel\":\"Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)\"}}. Ne laisse JAMAIS une question d'un type (jeu vidéo, film, artiste, année…) avec des propositions d'un autre type (titres de morceaux comme « Halo Theme ») : si tu ne peux pas déterminer la catégorie demandée pour une manche, explique-le honnêtement dans reply sans appliquer de question incohérente (aucune opération pour cette manche).",
   "- Distingue bien : une simple reformulation qui ne change pas le type de réponse attendu (par exemple « quel est ce morceau ? » → « ce thème est tiré d'un jeu vidéo : quel est ce morceau ? ») ne touche qu'à `question` et conserve les options ; une demande qui change le type de réponse attendu (par exemple « de quel jeu vidéo provient ce thème ? » au lieu de « quel est ce morceau ? ») exige de remplacer les options par 4 réponses du nouveau type et d'ajuster correctIndex/answerLabel en cohérence.",
   "Si patch.options est fourni sans answerLabel, conserve la proposition correcte telle que demandée sans la réécrire avec l'ancien answerLabel ; si patch.answerLabel est fourni, il remplace la réponse révélée sans être réinjecté dans les options.",

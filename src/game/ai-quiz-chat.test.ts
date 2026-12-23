@@ -3049,7 +3049,7 @@ describe('parseLlmChatResponse — diagnostics structurés des échecs', () => {
     expect(JSON.stringify(details.opExcerpt)).toContain('remove_duplicates_auto');
   });
 
-  it('compte exactement les opérations et refuse au-delà de 50 avec une action concrète', () => {
+  it('compte exactement les opérations et refuse au-delà de la borne généreuse avec une action concrète', () => {
     const operations = Array.from({ length: AI_CHAT_MAX_OPERATIONS + 1 }, (_, i) => ({
       op: 'title',
       title: `Titre ${i}`,
@@ -3060,6 +3060,7 @@ describe('parseLlmChatResponse — diagnostics structurés des échecs', () => {
     expect(err.diagnostic?.failureType).toBe('too_many_operations');
     expect(err.diagnostic?.code).toBe('too_many_operations');
     expect(err.message).toMatch(/trop d'opérations/i);
+    expect(AI_CHAT_MAX_OPERATIONS).toBeGreaterThanOrEqual(200);
     expect(err.message).toContain(String(AI_CHAT_MAX_OPERATIONS + 1));
     expect(err.message).toMatch(/dedupe/);
     const details = err.diagnostic?.details as Record<string, unknown>;
@@ -3275,7 +3276,7 @@ describe('AiQuizChat — dédoublonnage des œuvres et budget', () => {
     expect(finalLog?.details).toMatchObject({ removed: 1, roundCount: 1 });
   });
 
-  it('documente dedupe et le budget de 50 opérations dans le prompt', async () => {
+  it('documente dedupe et le budget généreux d’opérations dans le prompt', async () => {
     const llmFetch = vi.fn(async () => llmReply({ reply: 'Rien à modifier.', operations: [] }));
     const chat = new AiQuizChat({
       youtubeValidator: ACCEPT_YOUTUBE,
@@ -3296,7 +3297,9 @@ describe('AiQuizChat — dédoublonnage des œuvres et budget', () => {
     const systemPrompt = String(body.messages[0].content);
     expect(systemPrompt).toContain('"op":"dedupe"');
     expect(systemPrompt).toMatch(/DOUBLONS DE SÉRIES \/ FILMS \/ JEUX VIDÉOS/);
-    expect(systemPrompt).toMatch(/50 opérations/);
+    expect(systemPrompt).toMatch(/200 opérations/);
+    expect(systemPrompt).toMatch(/100 manches/);
+    expect(systemPrompt).not.toMatch(/50 opérations/);
   });
 });
 
@@ -3753,5 +3756,168 @@ describe('AiQuizChat — logs structurés, corrélation et revalidations', () =>
       failureType: 'no_op',
       level: 'warn',
     });
+  });
+});
+
+describe('AiQuizChat — demandes de masse et plafond d’opérations', () => {
+  const makeChat = (llmFetch: unknown) =>
+    new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test-mass',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as typeof fetch,
+      previewService: new PreviewService({
+        fetchFn: previewFetch({}) as unknown as typeof fetch,
+        cacheTtlMs: 0,
+      }),
+      maxRetries: 0,
+    });
+
+  it('accepte exactement la borne de 200 opérations et rejette proprement au-delà, avec détails bornés', () => {
+    const atLimit = parseLlmChatResponse(
+      JSON.stringify({
+        reply: 'Beaucoup de titres.',
+        operations: Array.from({ length: AI_CHAT_MAX_OPERATIONS }, (_, i) => ({
+          op: 'title',
+          title: `Titre ${i}`,
+        })),
+      }),
+    );
+    expect(atLimit.operations).toHaveLength(AI_CHAT_MAX_OPERATIONS);
+
+    const hugeErr = captureLlmError(() =>
+      parseLlmChatResponse(
+        JSON.stringify({
+          reply: 'Beaucoup trop de titres.',
+          operations: Array.from({ length: 1000 }, (_, i) => ({ op: 'title', title: `Titre ${i}` })),
+        }),
+      ),
+    );
+    expect(hugeErr.diagnostic?.failureType).toBe('too_many_operations');
+    expect(hugeErr.message).toMatch(/trop d'opérations/i);
+    expect(hugeErr.message).toContain(String(AI_CHAT_MAX_OPERATIONS));
+    const details = hugeErr.diagnostic?.details as Record<string, unknown>;
+    expect(details.operationCount).toBe(1000);
+    expect(details.maxOperations).toBe(AI_CHAT_MAX_OPERATIONS);
+    expect((details.operationTypes as unknown[]).length).toBe(AI_CHAT_MAX_OPERATIONS + 1);
+    expect(String(details.normalizedExcerpt).length).toBeLessThan(400);
+  });
+
+  it('applique une harmonisation complète de 40 manches puis de 100 manches (une opération par manche)', async () => {
+    const makeRounds = (count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        draftRound({
+          previewProviderId: `mass-${count}-${i}`,
+          previewTitle: `Titre ${i}`,
+          previewArtist: `Artiste ${i}`,
+          answerLabel: `Artiste ${i} — Titre ${i}`,
+          question: 'Quel est ce morceau ?',
+          options: [`Titre ${i}`, `Leurre A ${i}`, `Leurre B ${i}`, `Leurre C ${i}`],
+          correctIndex: 0,
+        }),
+      );
+
+    const run = async (count: number) => {
+      const rounds = makeRounds(count);
+      const llmFetch = vi.fn(async () =>
+        llmReply({
+          reply: `J'ai harmonisé les ${count} questions.`,
+          operations: rounds.map((_, i) => ({
+            op: 'update',
+            index: i,
+            patch: { question: `Question harmonisée ${i + 1} ?` },
+          })),
+        }),
+      );
+      const result = await makeChat(llmFetch).chat({
+        message: 'Repasse sur toutes les questions pour les harmoniser',
+        draft: emptyDraft(rounds),
+      });
+      return { result, llmFetch };
+    };
+
+    const { result: result40 } = await run(40);
+    expect(result40.changed).toBe(true);
+    expect(result40.skipped).toEqual([]);
+    expect(result40.count).toBe(40);
+    expect(result40.applied).toMatchObject({ updated: 40, operations: 40 });
+    expect(result40.rounds.every((r, i) => r.question === `Question harmonisée ${i + 1} ?`)).toBe(
+      true,
+    );
+    expect(result40.rounds[39]).toMatchObject({
+      answerLabel: 'Artiste 39 — Titre 39',
+      previewProviderId: 'mass-40-39',
+      options: ['Titre 39', 'Leurre A 39', 'Leurre B 39', 'Leurre C 39'],
+    });
+
+    const { result: result100 } = await run(100);
+    expect(result100.changed).toBe(true);
+    expect(result100.skipped).toEqual([]);
+    expect(result100.count).toBe(100);
+    expect(result100.applied).toMatchObject({ updated: 100, operations: 100 });
+    expect(result100.rounds.every((r, i) => r.question === `Question harmonisée ${i + 1} ?`)).toBe(
+      true,
+    );
+  });
+
+  it('combine une repasse de 40 manches et dedupe dans la même réponse (41 opérations) sans rejet', async () => {
+    const rounds = Array.from({ length: 40 }, (_, i) => {
+      const work = `Film ${(i % 20) + 1}`;
+      return draftRound({
+        previewProviderId: `combo-${i}`,
+        previewTitle: `Morceau ${i}`,
+        previewArtist: `Artiste ${i}`,
+        answerLabel: `Artiste ${i} — Morceau ${i}`,
+        question: 'De quel film provient cette musique ?',
+        options: [work, `${work} B`, `${work} C`, `${work} D`],
+        correctIndex: 0,
+      });
+    });
+    const logs: AiChatLogEntry[] = [];
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai harmonisé les questions et retiré les films en double.",
+        operations: [
+          ...rounds.map((_, i) => ({
+            op: 'update',
+            index: i,
+            patch: { question: 'De quel film provient ce thème ?' },
+          })),
+          { op: 'dedupe' },
+        ],
+      }),
+    );
+    const result = await makeChat(llmFetch).chat(
+      {
+        message:
+          'Repasse sur l’ensemble du quizz, harmonise les questions et évite les doublons de films',
+        draft: emptyDraft(rounds),
+      },
+      {
+        requestId: 'ai-mass-combo',
+        accountId: 'u_mass',
+        scope: 'quiz:q40',
+        logger: (entry) => logs.push(entry),
+      },
+    );
+    expect(result.changed).toBe(true);
+    expect(result.skipped).toEqual([]);
+    expect(result.count).toBe(20);
+    expect(result.applied).toMatchObject({ updated: 40, removed: 20, operations: 41 });
+    expect(result.rounds.map((r) => r.options[0])).toEqual(
+      Array.from({ length: 20 }, (_, i) => `Film ${i + 1}`),
+    );
+    expect(result.rounds.every((r) => r.question === 'De quel film provient ce thème ?')).toBe(
+      true,
+    );
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+    expect(logs.find((entry) => entry.code === 'dedupe_applied')).toMatchObject({
+      requestId: 'ai-mass-combo',
+      failureType: 'duplicate',
+      details: { removed: 20, roundCountBefore: 40, roundCountAfter: 20 },
+    });
+    expect(logs.some((entry) => entry.event === 'ai_chat_failure')).toBe(false);
+    expect(logs.find((entry) => entry.event === 'ai_chat_result' && entry.code === 'applied'))
+      .toMatchObject({ details: { operationCount: 41, changed: true } });
   });
 });
