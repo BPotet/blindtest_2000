@@ -212,7 +212,14 @@ cohérente avec `answerLabel`. Par défaut (et pour `add`/`replace`), les
 propositions restent des titres seuls homogènes et tout préfixe « Artiste — »
 correspondant à l'artiste du morceau est retiré pour empêcher que la bonne
 réponse soit la seule à porter l'artiste ; la cohérence avec le titre du
-morceau reste la règle par défaut pour `update`. Toutefois, si l'utilisateur
+morceau reste la règle par défaut pour `update`. Ce retrait de préfixe ne SHALL
+jamais rogner un titre d'œuvre complet sur un séparateur interne (notamment le
+« : » de « Star Wars, épisode V : L'Empire contre-attaque ») : le préfixe doit
+correspondre exactement à l'artiste, une option déjà égale au titre complet
+reste intacte, et pour une question attendant une œuvre (film, série, jeu,
+album…) la partie gauche de `answerLabel` (« Réponse attendue — Titre du
+morceau ») ne SHALL pas être traitée comme un nom d'artiste, y compris lorsque
+`patch.answerLabel` répète une réponse révélée inchangée. Toutefois, si l'utilisateur
 demande explicitement un autre format homogène (par exemple noms d'artistes,
 noms de jeux vidéo ou œuvres), `update` SHALL accepter les 4 propositions dans
 ce format dès lors que la bonne réponse est cohérente avec `answerLabel` (mis à
@@ -328,15 +335,19 @@ conservé.
 #### Scenario: Harmonisation d'une manche film avec titre complété
 - **WHEN** une manche demande « De quel film provient cette musique ? » avec
   une bonne proposition « L'Empire contre-attaque » et `answerLabel`
-  « L'Empire contre-attaque — The Imperial March », et le LLM renvoie un
-  `update` des 4 options dont la bonne devient « Star Wars, épisode V :
-  L'Empire contre-attaque » (titre complet homogène, sans suffixe de morceau)
-  sans modifier `answerLabel`
+  « Star Wars, épisode V : L'Empire contre-attaque — The Imperial March (John
+  Williams) » (ou « L'Empire contre-attaque — The Imperial March »), et le LLM
+  renvoie un `update` des 4 options dont la bonne devient « Star Wars, épisode
+  V : L'Empire contre-attaque » (titre complet homogène, sans suffixe de
+  morceau), avec ou sans `patch.answerLabel` répétant la réponse révélée
+  inchangée, y compris dans un quiz de 40 manches où la manche 2 (index 1) est
+  ciblée
 - **THEN** la manche est mise à jour (`changed: true`, `applied.updated`
-  incrémenté), la bonne proposition est le titre complet à l'index correct,
-  `answerLabel` et les métadonnées audio/preview restent inchangés, et le
-  constructeur affiche immédiatement les nouvelles options sans sauvegarde
-  automatique
+  incrémenté), la bonne proposition est le titre complet à l'index correct
+  (jamais réduite à « L'Empire contre-attaque » par la normalisation des
+  préfixes), `answerLabel` et les métadonnées audio/preview restent inchangés,
+  et le constructeur affiche immédiatement les nouvelles options sans
+  sauvegarde automatique
 
 #### Scenario: Succès partiel honnête
 - **WHEN** le LLM annonce avoir harmonisé toutes les propositions mais qu'une
