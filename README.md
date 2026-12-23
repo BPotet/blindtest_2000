@@ -339,8 +339,11 @@ image vérifiée) avant de renvoyer un brouillon.
   la demande (2 appels par défaut jusqu'à 15 manches, puis un appel de réserve
   par lot de 15 candidats : 3 jusqu'à 30, 4 jusqu'à 45, 5 jusqu'à 60, 6 jusqu'à
   75, 7 jusqu'à 90, 8 jusqu'à 100, plafond explicite 10) ; retries bornés
-  uniquement sur 429/5xx/réseau. Aucune manche sans audio vérifié n'est
-  renvoyée.
+  avec backoff exponentiel et jitter sur 429/5xx/réseau/timeout et réponses
+  HTTP 200 vides ou inexploitables (jamais 401/403), chaque retry variant la
+  requête (rappel système de tentative, abandon de `response_format` après une
+  réponse vide/inexploitable) et repli optionnel sur `OPENAI_FALLBACK_MODELS`.
+  Aucune manche sans audio vérifié n'est renvoyée.
 - **Résolution des images (mode image)** : chaque manche exige au moins une
   proposition `imageUrl` (URL directe http(s), alias `image`) ou `imageQuery`
   (recherche libre) et un QCM cohérent (4 options, `answerLabel` cohérent,
@@ -437,6 +440,19 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
     `reply` est en français et décrit les changements, les points à vérifier,
     les propositions réellement écartées et les numéros de manche à compléter
     quand des images manquent.
+  - Fiabilité LLM : les réponses HTTP 200 vides ou déguisées (`choices: []`,
+    `content: ""`/`null`, `finish_reason: "length"` sans contenu, absence de
+    `choices`, `error` fournisseur dans un corps 200, `reasoning_content` seul
+    sans JSON exploitable) ainsi que les 429/5xx/timeouts/erreurs réseau et le
+    JSON de corps invalide sont retryés avec backoff borné ; si
+    `reasoning_content` contient le JSON final exploitable, il est utilisé. En
+    cas d'épuisement (et des replis éventuels), la route renvoie `502`
+    `ai_chat_failed` avec `code`/`failureType` `llm_empty_response` (ou
+    `llm_provider_error`), le message contrôlé « Le service d'IA n'a pas
+    répondu (réponse vide), réessaie dans un instant. » suivi de
+    `Réf. logs : <requestId>.`, sans appliquer d'opération ni créer de faux
+    message assistant ; l'interface restaure la demande dans le composer et
+    conserve le `pendingTurn`.
   - Erreurs : `401` sans session, `400` requête invalide, `429` limite de
     débit, `503` `ai_generation_disabled` sans `OPENAI_API_KEY`, `422`
     `no_rounds_generated` si la playlist résultante est vide, `502`
@@ -446,8 +462,9 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
     service IA) et l'en-tête `X-Request-Id` égal à `requestId` (format
     `ai-<16 hex>`). Le `message` reste contrôlé et se termine par
     `Réf. logs : <requestId>.` ; `code` est stable et aligné sur le type
-    d'échec (`llm_truncated`, `json_invalid`, `unknown_operation`,
-    `schema_validation`, `empty_patch`, `forbidden_field`,
+    d'échec (`llm_empty_response`, `llm_provider_error`, `llm_truncated`,
+    `json_invalid`, `unknown_operation`, `schema_validation`, `empty_patch`,
+    `forbidden_field`,
     `invalid_candidate_round`, `too_many_operations`, `index_out_of_bounds`,
     `http_401`, `unauthenticated`, `rate_limited`, `ai_disabled`,
     `invalid_input`, etc.). Un JSON invalide ou tronqué renvoie un message
@@ -701,9 +718,13 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   (`ai_chat_failure`, `ai_chat_revalidation`, `ai_chat_result`), `level`,
   `requestId`, `accountId` (sans secret), `scope`, `failureType`, `code`,
   `message` et `details` bornés. On y trouve la vraie cause : statut HTTP LLM
-  et tentative, timeout/durée, erreur réseau, réponse vide, JSON invalide ou
-  tronqué (`finish_reason`, longueur, extrait début/fin borné, erreur de
-  parsing), validation zod (chemin, code, clé/opération fautive, type reçu,
+  et tentative (`attempt`, `maxAttempts`, `model`, `responseModel`, `provider`),
+  timeout/durée, erreur réseau, réponse vide ou erreur fournisseur en corps 200
+  (`finishReason`, `nativeFinishReason`, `usage`, `contentLength`,
+  `contentType`, `choicesCount`, `hasReasoningContent`, `reasoningLength`,
+  `emptyReason`, `responseLength`, `responseExcerpt`, `requestLength`,
+  `bodyError`), JSON invalide ou tronqué (`finish_reason`, longueur, extrait
+  début/fin borné, erreur de parsing), validation zod (chemin, code, clé/opération fautive, type reçu,
   nombre d'opérations, extrait borné), opération inconnue, index hors bornes,
   patch vide, champ interdit, manche candidate invalide, > 200 opérations,
   revalidations preview/YouTube/image (`stage`, `attempt`/`maxAttempts`,
@@ -732,6 +753,7 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
 | `OPENAI_API_KEY` | Clé API du service LLM, **strictement côté serveur** (jamais exposée au navigateur). Sans valeur : génération désactivée (503 + panneau désactivé). | — |
 | `OPENAI_MODEL` | Modèle à utiliser | `gpt-4o-mini` |
 | `OPENAI_BASE_URL` | URL de base d'une API OpenAI-compatible | `https://api.openai.com/v1` |
+| `OPENAI_FALLBACK_MODELS` (ou `OPENAI_FALLBACK_MODEL`) | Modèle(s) de repli optionnel(s) essayés après épuisement des retries du modèle principal (liste séparée par virgules, max 2, dédupliqués, différents du modèle principal) ; le modèle principal et le défaut restent inchangés | — |
 | `YOUTUBE_API_KEY` | Clé YouTube Data API v3, utilisée pour le repli de recherche vidéo (et l'import de playlist) | — |
 
 > Limites connues : la qualité dépend du catalogue public iTunes/Deezer/YouTube et
