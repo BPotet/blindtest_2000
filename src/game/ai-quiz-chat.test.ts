@@ -2828,6 +2828,10 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(systemPrompt).toMatch(/Tenet — The Plan \(Ludwig Göransson\)/);
     expect(systemPrompt).toMatch(/N'inverse jamais title/i);
     expect(systemPrompt).toMatch(/HARMONISATION DES PROPOSITIONS/);
+    expect(systemPrompt).toMatch(/PROPOSITIONS DISTINCTES SANS AMBIGUÏTÉ DE FRANCHISE/);
+    expect(systemPrompt).toMatch(/« Tron » et « Tron : L'héritage »/);
+    expect(systemPrompt).toMatch(/« Star Wars » et « Star Wars, épisode V : L'Empire contre-attaque »/);
+    expect(systemPrompt).toMatch(/une seule proposition de cette franchise/i);
     expect(systemPrompt).toMatch(/ne prétends jamais avoir modifié le brouillon/i);
     expect(systemPrompt).not.toMatch(/contrainte technique/i);
     expect(systemPrompt).not.toMatch(/décrit les changements effectués ou les refus/i);
