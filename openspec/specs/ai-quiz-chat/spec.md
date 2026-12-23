@@ -67,12 +67,16 @@ affaiblir les contrôles de sécurité ni les règles métier : alias d'envelopp
 `ops`/`actions`/`edits`/`changes`/`updates` pour `operations`, y compris un
 objet enveloppant `operations`), champs supplémentaires bénins ignorés
 (métadonnées `summary`, `notes`, `reason`, `title`/`artist`/`year` dans un
-patch ou une opération), alias d'opérations (`type`/`action`/`kind`, `edit`/
-`modify`/`change`/`patch`/`set` → `update`, etc.), `update` à plat ou via
+patch ou une opération), alias d'opérations (`type`/`action`/`kind`/`operation`, `edit`/
+`modify`/`change`/`patch`/`set`/`update_question`/`edit_round` → `update`, etc.,
+une opération unique renvoyée comme objet ou enveloppée dans `response`),
+`update` à plat ou via
 `patch`/`changes`/`change`/`update`/`data`/`fields`/`payload` ou `new` (les champs `old` sont ignorés),
 `index`/`roundIndex`/`idx` 0-based et `number`/`id`/`position`/`manche`/`round`
 1-based uniquement s'il n'existe aucun index 0 dans ces champs de repli,
-indices groupés (`indices`/`indexes`/`index[]`), mises à jour groupées
+indices groupés (`indices`/`indexes`/`index[]`, avec inférence 1-based
+uniquement si la borne haute égale le nombre de manches et que 0 est absent),
+mises à jour groupées
 (`updates`/`edits`/`items`/`rounds[]`), `all: true` ou `range`, alias de
 champs QCM (`choices`/`proposals`/`answers`, `answerIndex`/`correct`/`answer`
 numérique, `answer`/`correctAnswer` pour `answerLabel`, options en objets
@@ -156,7 +160,9 @@ système SHALL imposer de traiter chaque manche concernée par une opération
 remplacer/retirer une manche hors période), sans jamais inventer d'opération
 `filter`/`edit`/`group` ; il SHALL aussi imposer un format d'opération strict
 dans le prompt (`op`, `index` 0-based, `patch`, `correctIndex`, `options`,
-`answerLabel`) et rappeler qu'aucun changement annoncé dans `reply` ne doit
+`answerLabel`), une forme compacte pour les modifications de masse (un
+`update` par manche avec seulement les champs modifiés, pour éviter une
+réponse tronquée) et rappeler qu'aucun changement annoncé dans `reply` ne doit
 être absent des opérations.
 
 Le brouillon, l'historique et la demande utilisateur SHALL être traités comme

@@ -409,9 +409,12 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   réalistes de forme d'un LLM : alias d'enveloppe (`message`, `edits`, `ops`,
   etc.), champs supplémentaires bénins ignorés (métadonnées `reason`,
   `summary`, `title`/`artist`/`year` dans un patch…), alias d'opérations
-  (`type`/`action`, `edit`/`modify`/`set` → `update`), `update` à plat ou via
-  `patch`/`changes`/`new` (champs `old` ignorés), `number`/`id` 1-based (si aucun index 0 n'est
-  présent), indices ou mises à jour groupés, options en objets
+  (`type`/`action`/`kind`/`operation`, `edit`/`modify`/`set`/`update_question`/
+  `edit_round` → `update`), opération unique en objet ou enveloppée dans
+  `response`, `update` à plat ou via `patch`/`changes`/`new` (champs `old`
+  ignorés), `number`/`id` 1-based (si aucun index 0 n'est présent), indices ou
+  mises à jour groupés (liste 1-based inférée seulement si sa borne haute vaut
+  le nombre de manches sans index 0), options en objets
   `{ text, correct }`, `choices`/`answers`, `answerIndex`/`answer`, et
   troncature de `reply` à 1200 caractères. Les opérations inconnues
   (`filter`, `group`…), index hors bornes, patchs vides, plus de 50 opérations
@@ -466,9 +469,11 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   Star Wars et Terminator »), le prompt impose de traiter chaque manche
   concernée avec une opération `update` valide (ou `replace`/`remove` si
   l'hôte demande clairement de remplacer/retirer une manche hors période),
-  sans jamais inventer d'opération `filter`/`edit`/`group`, et de garder le
+  sans jamais inventer d'opération `filter`/`edit`/`group`, de garder le
   format strict des opérations (`op`, `index` 0-based, `patch`,
-  `correctIndex`, `options`, `answerLabel`). Le brouillon et l'historique sont traités comme des données
+  `correctIndex`, `options`, `answerLabel`) et de rester compact pour les
+  modifications de masse (un `update` par manche avec seulement les champs
+  modifiés) afin d'éviter une réponse JSON tronquée. Le brouillon et l'historique sont traités comme des données
   non fiables (consigne anti-injection, historique balisé comme contexte
   uniquement). Un dépassement du budget de 50 opérations renvoie un 502
   contrôlé précisant qu'aucune modification n'a été appliquée.
