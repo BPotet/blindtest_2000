@@ -408,6 +408,99 @@ describe('parseLlmChatResponse — contrat normalisé et strict', () => {
     expect(parsed.operations[2]).toEqual({ op: 'move', from: 0, to: 2 });
   });
 
+  it('accepte une opération unique en objet, les alias operation/operation_question et une enveloppe response imbriquée', () => {
+    const single = parseLlmChatResponse(
+      JSON.stringify({
+        reply: 'Question adaptée.',
+        operations: {
+          operation: 'update_question',
+          number: 2,
+          question: 'De quel jeu vidéo sorti entre 2000 et 2025 provient ce thème ?',
+        },
+      }),
+      { roundCount: 40 },
+    );
+    expect(single.operations).toEqual([
+      {
+        op: 'update',
+        index: 1,
+        patch: { question: 'De quel jeu vidéo sorti entre 2000 et 2025 provient ce thème ?' },
+      },
+    ]);
+
+    const nested = parseLlmChatResponse(
+      JSON.stringify({
+        response: {
+          message: 'Question 1 adaptée.',
+          operations: [
+            {
+              type: 'update_questions',
+              number: 1,
+              patch: { question: 'Question adaptée ?' },
+            },
+          ],
+        },
+      }),
+      { roundCount: 2 },
+    );
+    expect(nested.reply).toBe('Question 1 adaptée.');
+    expect(nested.operations).toEqual([
+      { op: 'update', index: 0, patch: { question: 'Question adaptée ?' } },
+    ]);
+  });
+
+  it('infère une liste groupée 1-based quand sa borne haute égale le nombre de manches sans index 0', () => {
+    const indices = Array.from({ length: 40 }, (_, i) => i + 1);
+    const updated = parseLlmChatResponse(
+      JSON.stringify({
+        reply: 'Les 40 questions sont adaptées.',
+        operations: [
+          {
+            op: 'update',
+            indices,
+            patch: { question: 'Question adaptée à la période 2000-2025 ?' },
+          },
+        ],
+      }),
+      { roundCount: 40 },
+    );
+    expect(updated.operations).toHaveLength(40);
+    expect(updated.operations[0]).toEqual({
+      op: 'update',
+      index: 0,
+      patch: { question: 'Question adaptée à la période 2000-2025 ?' },
+    });
+    expect(updated.operations[39]).toEqual({
+      op: 'update',
+      index: 39,
+      patch: { question: 'Question adaptée à la période 2000-2025 ?' },
+    });
+
+    // Un retrait groupé 1-based (manche 40) est également ramené à l'index 39.
+    const removed = parseLlmChatResponse(
+      JSON.stringify({
+        reply: 'Manche 40 retirée.',
+        operations: [{ op: 'remove', indices: [40] }],
+      }),
+      { roundCount: 40 },
+    );
+    expect(removed.operations).toEqual([{ op: 'remove', index: 39 }]);
+
+    // Liste explicitement 0-based : aucun décalage.
+    const zeroBased = parseLlmChatResponse(
+      JSON.stringify({
+        reply: 'Manches adaptées.',
+        operations: [
+          { op: 'update', indices: [0, 39], patch: { question: 'Question adaptée ?' } },
+        ],
+      }),
+      { roundCount: 40 },
+    );
+    expect(zeroBased.operations.map((op) => (op.op === 'update' ? op.index : -1))).toEqual([
+      0, 39,
+    ]);
+  });
+
   it('refuse les opérations inconnues, index hors bornes et champs audio interdits', () => {
     expect(() =>
       parseLlmChatResponse(JSON.stringify({ reply: 'ok', operations: [{ op: 'hack' }] })),
@@ -2003,6 +2096,8 @@ describe('AiQuizChat — édition conversationnelle', () => {
     // Le prompt transmet bien la demande telle quelle et rappelle le format
     // attendu sans exposer de détail technique à l'hôte.
     expect(capturedRequest).toContain('jeux vidéos, et animés');
+    expect(capturedRequest).toMatch(/reste compact/i);
+    expect(capturedRequest).toMatch(/DEMANDES DE PÉRIODE \/ FILTRE/);
   });
 
   it('rejette proprement une réponse LLM au schéma irréparable sans appliquer ni annoncer de modification', async () => {

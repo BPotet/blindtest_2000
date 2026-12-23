@@ -472,6 +472,26 @@ const CHAT_OP_ALIASES: Record<string, string> = {
   set: 'update',
   modifier: 'update',
   changer: 'update',
+  update_round: 'update',
+  update_rounds: 'update',
+  update_question: 'update',
+  update_questions: 'update',
+  edit_round: 'update',
+  edit_question: 'update',
+  edit_questions: 'update',
+  modify_question: 'update',
+  change_question: 'update',
+  set_question: 'update',
+  add_round: 'add',
+  add_rounds: 'add',
+  add_question: 'add',
+  remove_round: 'remove',
+  remove_rounds: 'remove',
+  remove_question: 'remove',
+  delete_round: 'remove',
+  replace_round: 'replace',
+  replace_rounds: 'replace',
+  replace_question: 'replace',
   title: 'title',
   rename: 'title',
   retitle: 'title',
@@ -488,6 +508,27 @@ function normalizeChatOpName(value: unknown): string | null {
   const key = value.trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (!key) return null;
   return CHAT_OP_ALIASES[key] ?? key;
+}
+
+const CHAT_OP_NAME_KEYS = [
+  'op',
+  'type',
+  'action',
+  'kind',
+  'operation',
+  'operationType',
+  'operation_type',
+  'opType',
+  'op_type',
+];
+
+function readChatOpName(raw: Record<string, unknown>): string | null {
+  for (const key of CHAT_OP_NAME_KEYS) {
+    if (raw[key] === undefined) continue;
+    const name = normalizeChatOpName(raw[key]);
+    if (name) return name;
+  }
+  return null;
 }
 
 const ZERO_BASED_INDEX_KEYS = ['index', 'roundIndex', 'round_index', 'idx'];
@@ -528,18 +569,50 @@ function pickSingleIndex(
 function detectOneBasedFallback(rawOps: unknown[]): boolean {
   let sawZero = false;
   let sawPositive = false;
-  for (const op of rawOps) {
-    if (!isPlainObject(op)) continue;
+  const scan = (obj: Record<string, unknown>) => {
     for (const key of FALLBACK_INDEX_KEYS) {
-      if (op[key] === undefined) continue;
-      if (key === 'round' && (isPlainObject(op[key]) || Array.isArray(op[key]))) continue;
-      const value = toIntegerIndex(op[key]);
+      if (obj[key] === undefined) continue;
+      if (key === 'round' && (isPlainObject(obj[key]) || Array.isArray(obj[key]))) continue;
+      const value = toIntegerIndex(obj[key]);
       if (value === undefined) continue;
       if (value === 0) sawZero = true;
       if (value > 0) sawPositive = true;
     }
+  };
+  for (const op of rawOps) {
+    if (!isPlainObject(op)) continue;
+    scan(op);
+    for (const listKey of ['updates', 'edits', 'items', 'replacements']) {
+      const list = op[listKey];
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (isPlainObject(item)) scan(item);
+      }
+    }
   }
   return sawPositive && !sawZero;
+}
+
+// Un LLM peut numéroter une liste groupée à partir de 1 (ex. indices 1..40
+// pour un quiz de 40 manches). On ne l'infère que si la borne haute vaut
+// exactement le nombre de manches et que 0 est absent : aucun risque de
+// décaler une liste clairement 0-based.
+function groupedOneBasedOffset(
+  rawIndices: unknown[],
+  roundCount: number | undefined,
+): number {
+  if (typeof roundCount !== 'number' || roundCount <= 1) return 0;
+  const values: number[] = [];
+  for (const item of rawIndices) {
+    const parsed = toIntegerIndex(item);
+    if (parsed === undefined) return 0;
+    values.push(parsed);
+  }
+  if (values.length === 0) return 0;
+  if (values.includes(0)) return 0;
+  if (!values.includes(roundCount)) return 0;
+  if (values.some((value) => value < 1 || value > roundCount)) return 0;
+  return 1;
 }
 
 function extractPatchObject(raw: Record<string, unknown>): Record<string, unknown> {
@@ -569,7 +642,7 @@ function normalizeChatOperation(
   opts: { oneBasedFallback: boolean; roundCount?: number },
 ): unknown[] {
   if (!isPlainObject(rawOp)) return [rawOp];
-  const opName = normalizeChatOpName(rawOp.op ?? rawOp.type ?? rawOp.action ?? rawOp.kind);
+  const opName = readChatOpName(rawOp);
   if (!opName) return [rawOp];
 
   if (opName === 'add') {
@@ -622,13 +695,14 @@ function normalizeChatOperation(
             ? rawOp.rounds
             : undefined;
     if (grouped) {
+      const offset = groupedOneBasedOffset(grouped, opts.roundCount);
       const indices: number[] = [];
       for (const item of grouped) {
         const idx = isPlainObject(item)
           ? pickSingleIndex(item, opts.oneBasedFallback)
           : toIntegerIndex(item);
         if (typeof idx !== 'number' || Number.isNaN(idx)) return [rawOp];
-        indices.push(idx);
+        indices.push(isPlainObject(item) ? idx : idx - offset);
       }
       // Un retrait groupé vise les indices d'origine : retirer du plus grand au
       // plus petit évite tout décalage.
@@ -731,6 +805,7 @@ function normalizeChatOperation(
             ? rawOp.roundIndexes
             : undefined;
     if (targets.length === 0 && groupedIndices) {
+      const offset = groupedOneBasedOffset(groupedIndices, opts.roundCount);
       for (const item of groupedIndices) {
         if (isPlainObject(item)) {
           const index = pickSingleIndex(item, opts.oneBasedFallback);
@@ -739,7 +814,11 @@ function normalizeChatOperation(
             patchRaw: mergeUpdatePatchRaw(basePatchRaw, rawSubUpdatePatch(item)),
           });
         } else {
-          targets.push({ index: toIntegerIndex(item), patchRaw: basePatchRaw });
+          const numericIndex = toIntegerIndex(item);
+          targets.push({
+            index: numericIndex !== undefined ? numericIndex - offset : undefined,
+            patchRaw: basePatchRaw,
+          });
         }
       }
     }
@@ -763,7 +842,8 @@ function normalizeChatOperation(
           ? toIntegerIndex(rangeRaw.to ?? rangeRaw.end)
           : undefined;
       if (rangeStart !== undefined && rangeEnd !== undefined && rangeEnd >= rangeStart) {
-        for (let i = rangeStart; i <= rangeEnd; i += 1) {
+        const offset = groupedOneBasedOffset([rangeStart, rangeEnd], opts.roundCount);
+        for (let i = rangeStart - offset; i <= rangeEnd - offset; i += 1) {
           targets.push({ index: i, patchRaw: basePatchRaw });
         }
       }
@@ -797,16 +877,32 @@ function pickMoveIndex(
 
 function normalizeChatEnvelope(raw: unknown, roundCount?: number): unknown {
   if (!isPlainObject(raw)) return raw;
+  // Certains modèles enveloppent toute la réponse dans un objet `response`.
+  const hasTopLevelEnvelopeFields =
+    raw.reply !== undefined ||
+    raw.message !== undefined ||
+    raw.operations !== undefined ||
+    raw.ops !== undefined ||
+    raw.actions !== undefined ||
+    raw.edits !== undefined ||
+    raw.changes !== undefined ||
+    raw.updates !== undefined;
+  const source = !hasTopLevelEnvelopeFields && isPlainObject(raw.response) ? raw.response : raw;
   const replyRaw =
-    raw.reply ?? raw.message ?? raw.response ?? raw.text ?? raw.comment ?? raw.explanation;
+    source.reply ?? source.message ?? source.response ?? source.text ?? source.comment ?? source.explanation;
   const reply =
     typeof replyRaw === 'string'
       ? replyRaw.trim().slice(0, AI_CHAT_MAX_REPLY_LENGTH)
       : replyRaw;
   let operationsRaw =
-    raw.operations ?? raw.ops ?? raw.actions ?? raw.edits ?? raw.changes ?? raw.updates;
-  if (isPlainObject(operationsRaw) && Array.isArray(operationsRaw.operations)) {
-    operationsRaw = operationsRaw.operations;
+    source.operations ?? source.ops ?? source.actions ?? source.edits ?? source.changes ?? source.updates;
+  if (isPlainObject(operationsRaw)) {
+    if (Array.isArray(operationsRaw.operations)) {
+      operationsRaw = operationsRaw.operations;
+    } else if (readChatOpName(operationsRaw)) {
+      // Le modèle a renvoyé une seule opération sous forme d'objet.
+      operationsRaw = [operationsRaw];
+    }
   }
   if (!Array.isArray(operationsRaw)) {
     return { reply, operations: operationsRaw };
@@ -886,7 +982,7 @@ const CHAT_SYSTEM_PROMPT = [
   '- {"op":"update","index":0,"patch":{"question":"...","options":["Titre du morceau","Autre titre","Autre titre","Autre titre"],"correctIndex":0,"answerLabel":"..."}} (un ou plusieurs champs parmi question, options, correctIndex, answerLabel, image, imageUrl, imageQuery)',
   '- {"op":"title","title":"Nouveau titre du quiz"}',
   '- {"op":"move","from":0,"to":2}',
-  "Format strict des opérations (n'invente jamais d'autre clé) : utilise toujours `op` (jamais `type`), `index` 0-based (jamais `number`/`id`), `correctIndex` (jamais `answerIndex`/`answer`), `options` (jamais `answers`/`choices`), `answerLabel` (jamais `answer`) et `patch` pour update. N'ajoute pas de champ `title`, `artist`, `year`, `reason` ou `old`/`new` dans un patch ni de champ inconnu à la racine. Pour modifier plusieurs manches, renvoie une opération `update` distincte par manche (index 0..N-1), pas un objet groupé ; pour un update, regroupe tous les champs modifiés de la manche dans un seul `patch`.",
+  "Format strict des opérations (n'invente jamais d'autre clé) : utilise toujours `op` (jamais `type`), `index` 0-based (jamais `number`/`id`), `correctIndex` (jamais `answerIndex`/`answer`), `options` (jamais `answers`/`choices`), `answerLabel` (jamais `answer`) et `patch` pour update. N'ajoute pas de champ `title`, `artist`, `year`, `reason` ou `old`/`new` dans un patch ni de champ inconnu à la racine. Pour modifier plusieurs manches, renvoie une opération `update` distincte par manche (index 0..N-1), pas un objet groupé ; pour un update, regroupe tous les champs modifiés de la manche dans un seul `patch`. Pour une modification de masse (plusieurs manches, par exemple 40 questions à adapter), reste compact : une opération `update` par manche avec uniquement les champs réellement modifiés dans `patch` (souvent juste `question`), sans recopier les champs inchangés ni ajouter de commentaire hors JSON afin d'éviter une réponse tronquée.",
   "Règles :",
   `- La playlist résultante doit contenir entre 1 et ${AI_QUIZ_MAX_ROUNDS} manches. Les index sont 0-based (manche 1 = index 0).`,
   "- Applique toujours les demandes d'édition légitimes avec les opérations adaptées : reformuler ou préciser les questions (update de `question` sur toutes les manches concernées, sans toucher aux options ni à answerLabel quand le type de réponse attendu ne change pas), changer le titre, déplacer/réordonner, retirer, changer une image, adapter les propositions. Ne refuse pas une demande légitime par principe.",

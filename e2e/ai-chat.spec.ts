@@ -438,6 +438,20 @@ test('un schéma LLM incompréhensible affiche une alerte claire sans nouvelle b
   await expect(page.locator('.builder-round').first().locator('.r-q')).toHaveValue('Quelle est la bonne réponse ?');
   await expect(page.locator('.builder-round').first().locator('.r-opt').nth(0)).toHaveValue('Alpha');
   await expect(page.locator('#quiz-title')).toHaveValue('Quiz science-fiction');
+
+  // Après rechargement, les bulles persistées restent le tour réussi précédent
+  // et la demande en échec revient dans le composer sans auto-envoi ni bulle en trop.
+  await page.reload();
+  await expect(page.locator('#screen-home')).toHaveClass(/screen--active/);
+  await page.click('#toggle-builder');
+  await expect(page.locator('#builder')).toBeVisible();
+  await expect(page.locator('.ai-chat__bubble--assistant')).toHaveCount(1);
+  await expect(page.locator('.ai-chat__bubble--assistant')).toContainText("J'ai reformulé la question.");
+  await expect(page.locator('.ai-chat__bubble--user')).toHaveCount(1);
+  await expect(page.locator('.ai-chat__bubble--user')).toContainText('Reformule la question');
+  await expect(page.locator('#ai-chat-input')).toHaveValue(ownerMessage);
+  await page.waitForTimeout(250);
+  expect(calls).toHaveLength(2);
 });
 
 test('applique le retrait de l’artiste dans les options du DOM et reste honnête sans changement effectif', async ({ page }) => {
