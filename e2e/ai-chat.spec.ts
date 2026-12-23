@@ -161,6 +161,7 @@ test('dialogue avec l assistant, met à jour le brouillon, garde le second tour 
     draft: { title: 'Quiz avant chat', rounds: [{ options: ['Alpha', 'Beta', 'Gamma', 'Delta'] }] },
   });
   expect(chatCalls[0].draft.rounds).toHaveLength(1);
+  expect(chatCalls[0].scope).toMatch(/^draft:[A-Za-z0-9_-]+$/);
 
   releaseFirst!();
   await expect(page.locator('.ai-chat__bubble--assistant')).toHaveCount(1);
@@ -221,6 +222,7 @@ test('dialogue avec l assistant, met à jour le brouillon, garde le second tour 
     previewTitle: 'Bohemian Rhapsody',
     previewArtist: 'Queen',
   });
+  expect(chatCalls[1].scope).toBe(chatCalls[0].scope);
   await expect(page.locator('.builder-round').nth(0).locator('.r-q'))
     .toHaveValue('Quelle proposition est correcte ?');
   await expect(page.locator('.builder-round').nth(1).locator('.r-preview-provider'))
@@ -1023,4 +1025,49 @@ test('applique une manche image du chat au brouillon sans sauvegarde automatique
   );
   expect(optionsAfter).toEqual(['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur']);
   expect(savePosts).toBe(0);
+});
+
+
+test('affiche une raison précise, le code et la référence de logs sans interpréter le HTML de l’erreur', async ({ page }) => {
+  const requestId = 'ai-0123456789abcdef';
+  const injected = '<img src=x onerror="window.__xss=1">';
+  const reason = `Le service d'IA a renvoyé une modification incompréhensible ou non prise en charge (champ « operations » invalide) : aucune modification n'a été appliquée. Reformule ta demande ou réessaie. ${injected}`;
+  const calls: any[] = [];
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    calls.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: 502,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        error: 'ai_chat_failed',
+        code: 'schema_validation',
+        failureType: 'schema_validation',
+        requestId,
+        message: reason,
+      }),
+    });
+  });
+
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Quiz diagnostic');
+  await page.fill('#ai-chat-input', 'Repasse sur les doublons de films');
+  await page.click('#ai-chat-send');
+
+  const error = page.locator('#ai-chat-error');
+  await expect(error).toBeVisible();
+  await expect(error).toContainText('incompréhensible ou non prise en charge');
+  await expect(error).toContainText('champ « operations » invalide');
+  await expect(error).toContainText('aucune modification n\'a été appliquée');
+  await expect(error).toContainText('Code : schema_validation.');
+  await expect(error).toContainText(`Réf. logs : ${requestId}.`);
+  await expect(error).toContainText(injected);
+  expect(await error.locator('img').count()).toBe(0);
+  expect(await page.evaluate(() => (window as any).__xss)).toBeUndefined();
+  expect(await error.evaluate((el) => el.innerHTML)).toContain('&lt;img');
+  await expect(page.locator('#ai-chat-input')).toHaveValue('Repasse sur les doublons de films');
+  await expect(page.locator('#ai-chat-send')).toBeEnabled();
+  await expect(page.locator('.ai-chat__bubble')).toHaveCount(0);
+  await expect(page.locator('#ai-chat-status')).toHaveText('');
+  expect(calls).toHaveLength(1);
+  expect(calls[0].scope).toMatch(/^draft:[A-Za-z0-9_-]+$/);
 });
