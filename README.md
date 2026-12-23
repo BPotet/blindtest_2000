@@ -433,9 +433,20 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   (« ce thème est tiré d'un jeu vidéo : quel est ce morceau ? ») garde les
   options intactes. Si la catégorie ne peut pas être déterminée pour une
   manche, l'assistant l'explique honnêtement sans appliquer de question
-  incohérente. Le brouillon et l'historique sont traités comme des données non
-  fiables (consigne anti-injection, historique balisé comme contexte
-  uniquement).
+  incohérente. Le prompt distingue explicitement le titre de l'œuvre demandée
+  (film, série, jeu vidéo, album…) du titre du morceau : pour « De quel film
+  provient cette musique ? », les propositions contiennent uniquement le titre
+  complet et homogène du film (« Star Wars, épisode V : L'Empire contre-attaque »,
+  jamais « … — The Imperial March » ni le seul sous-titre). Quand l'hôte demande
+  de repasser sur toutes les propositions/manches ou de les harmoniser,
+  l'assistant examine toutes les manches, renvoie un `update` complet par manche
+  concernée (regroupé dans une seule opération par manche, 50 opérations max) et
+  n'annonce dans `reply` que des modifications réellement portées par ses
+  opérations — sans jamais prétendre avoir modifié le brouillon avec
+  `operations: []`. Le brouillon et l'historique sont traités comme des données
+  non fiables (consigne anti-injection, historique balisé comme contexte
+  uniquement). Un dépassement du budget de 50 opérations renvoie un 502
+  contrôlé précisant qu'aucune modification n'a été appliquée.
 - **Résolution et garde-fous serveur** : les opérations sont appliquées dans
   l'ordre ; chaque morceau audio ajouté/remplacé est résolu par extrait
   officiel iTunes/Deezer puis, en repli seulement, par recherche YouTube ;
@@ -488,10 +499,23 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   exemple le titre seul sans l'artiste) et laisse `answerLabel` et les
   métadonnées audio/preview inchangés. Si `patch.answerLabel` est fourni, il
   remplace la réponse révélée sans être réinjecté dans les options (même
-  lorsque `options` est aussi fourni). Quand aucune modification effective
-  n'est appliquée (`changed: false`), la réponse reçoit une note honnête côté
-  serveur et côté UI afin de ne jamais laisser croire que le brouillon a
-  changé.
+  lorsque `options` est aussi fourni). Pour une question de catégorie œuvre
+  (film, série, jeu vidéo…), la cohérence de la bonne proposition avec
+  `answerLabel` prime sur le titre du morceau : compléter la proposition
+  correcte précédente en conservant tous ses mots (« L'Empire contre-attaque »
+  → « Star Wars, épisode V : L'Empire contre-attaque ») est accepté lorsque
+  `answerLabel` reste inchangé, tandis qu'une réduction (artiste ou sous-titre
+  seul) ou un `answerLabel` modifié incohérent reste écarté en
+  `incoherent_round`. Quand aucune modification effective n'est appliquée
+  (`changed: false`), la réponse reçoit une note honnête côté serveur et côté
+  UI et toute affirmation de modification du LLM est retirée (seuls une
+  explication honnête, les notes de manches écartées et la note d'absence de
+  modification sont conservés) afin de ne jamais laisser croire que le
+  brouillon a changé. En cas de succès partiel (`changed: true` avec des
+  manches écartées), le serveur remplace le texte du LLM par un bilan exact et
+  déterministe (« Modifications appliquées : 1 manche mise à jour. ») suivi de
+  la note des manches non modifiées ; en cas de succès complet, le texte du
+  LLM est conservé.
 - **API session persistée** : `GET`, `POST` et `DELETE /api/ai-chat/session`
   (hôte connecté, `scope` = `quiz:<id>` ou `draft:<id>`, zod strict) stockent
   `messages` ordonnés (`{ role, content, at }`), `pendingTurn` et un
@@ -680,8 +704,10 @@ npm run typecheck # vérification TypeScript
   preview+YouTube, génération image sans audio et persistance `imageUrl`,
   erreurs 502 sans fuite de clé, 422 avec morceaux/images écartés) ;
   `src/ai-chat.integration.test.ts` couvre `/api/quizzes/ai-chat` (édition,
-  erreurs, validation, ajout/mise à jour/retrait d'image, refus sur manche
-  audio, image bloquée, aucune sauvegarde automatique) ; les tests
+  erreurs, validation, harmonisation d'une manche film avec titre complété,
+  réponses honnêtes sans faux succès et succès partiel, ajout/mise à
+  jour/retrait d'image, refus sur manche audio, image bloquée, aucune
+  sauvegarde automatique) ; les tests
   `src/game/ai-chat-session.test.ts` (mémoire, migration, TTL, quota) et
   `src/ai-chat-session.integration.test.ts` couvrent la persistance des
   sessions (auth, validation, propriété, démos, conflits de version, TTL,
@@ -698,8 +724,10 @@ npm run typecheck # vérification TypeScript
   lecture, génération de manches image sans audio avec champ `.r-img`, aperçu
   `.r-img-preview` et options, enregistrement, panneau désactivé sans clé,
   erreurs 422/502/réseau) et le chat IA (dont question jeu vidéo avec options
-  noms de jeux et skip `incoherent_round`, application d'une manche image
-  sans sauvegarde automatique), l'éditeur 3 volets (`e2e/editor-3panes.spec.ts` :
+  noms de jeux et skip `incoherent_round`, harmonisation d'une manche film avec
+  proposition complétée et no-op mensonger jamais affiché comme un succès,
+  application d'une manche image sans sauvegarde automatique),
+  l'éditeur 3 volets (`e2e/editor-3panes.spec.ts` :
   largeurs 1280/1920/2560, tiroir 1100, onglets mobile 375×812, restauration
   après reload, `pendingTurn` non auto-envoyé, effacement confirmé), avec API
   et médias mockés (aucun appel externe). Le serveur est démarré

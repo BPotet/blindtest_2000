@@ -108,10 +108,24 @@ de l'expliquer honnêtement sans appliquer une question incohérente (aucune
 opération pour cette manche). Il SHALL distinguer une simple reformulation à
 type de réponse inchangé (question seule, options conservées) d'un changement de
 type de réponse attendu (question + options + `correctIndex` + `answerLabel`
-mis à jour ensemble). Si une demande est réellement irréalisable (par exemple
-image sur une manche audio ou doublon), l'assistant SHALL l'expliquer en langage
-utilisateur simple et proposer une alternative concrète via des opérations
-valides quand c'est possible.
+mis à jour ensemble). Le prompt SHALL aussi interdire de confondre le titre de
+l'œuvre demandée (film, série, jeu vidéo, animé, album…) et le titre du morceau
+ou de l'artiste : pour une question sur un film, chaque proposition contient
+uniquement le titre complet et homogène du film, sans suffixe « Theme »/
+« Song »/« OST » ni ajout « — Titre du morceau », `answerLabel` conservant sa
+convention (exemple : « L'Empire contre-attaque » → « Star Wars, épisode V :
+L'Empire contre-attaque », jamais « … — The Imperial March »). Lorsque l'hôte
+demande de repasser sur toutes les propositions/manches ou de les harmoniser,
+le prompt SHALL imposer d'examiner toutes les manches et de renvoyer une
+opération `update` complète pour chaque manche concernée, de regrouper les
+changements d'une même manche dans un seul `update` (budget maximal de 50
+opérations par réponse) et de ne jamais annoncer dans `reply` une modification
+qui n'est pas portée par une opération valide. Si une demande est réellement
+irréalisable (par exemple image sur une manche audio ou doublon), l'assistant
+SHALL l'expliquer en langage utilisateur simple et proposer une alternative
+concrète via des opérations valides quand c'est possible ; s'il ne peut pas
+modifier malgré tout, il SHALL renvoyer `operations: []` et l'expliquer
+honnêtement sans prétendre avoir modifié le brouillon.
 
 Le brouillon, l'historique et la demande utilisateur SHALL être traités comme
 des données non fiables : l'historique est explicitement balisé comme contexte
@@ -127,11 +141,13 @@ vérification complète par le résolveur d'images sûr.
 
 #### Scenario: Tentative de sortie du contrat ou d'injection
 - **WHEN** la réponse contient un schéma invalide, une opération inconnue, des
-  champs supplémentaires (par exemple une URL audio), un QCM incohérent ou des
-  instructions cachées dans l'historique/le brouillon
+  champs supplémentaires (par exemple une URL audio), un QCM incohérent, plus
+  de 50 opérations ou des instructions cachées dans l'historique/le brouillon
 - **THEN** la réponse est rejetée ou les instructions ne sont pas exécutées ;
   l'endpoint répond 502 `ai_chat_failed` avec un message contrôlé si le contrat
-  n'est pas respecté
+  n'est pas respecté (pour un dépassement du budget d'opérations, le message
+  mentionne le maximum de 50 opérations et précise qu'aucune modification n'a
+  été appliquée)
 
 ### Requirement: Application séquentielle et résolution serveur du brouillon
 Les opérations SHALL être appliquées dans l'ordre du tableau. Les manches
@@ -202,7 +218,15 @@ noms de jeux vidéo ou œuvres), `update` SHALL accepter les 4 propositions dans
 ce format dès lors que la bonne réponse est cohérente avec `answerLabel` (mis à
 jour en cohérence si nécessaire), la cohérence avec le titre du morceau ne
 SHALL pas bloquer ces formats alternatifs ; un format mélangé ou une bonne
-réponse incohérente avec `answerLabel` SHALL être rejeté. Un `update`
+réponse incohérente avec `answerLabel` SHALL être rejeté. Pour une question de
+catégorie œuvre (film, série, jeu vidéo, etc.), la cohérence de la bonne
+proposition avec `answerLabel` SHALL primer sur le titre du morceau, et une
+proposition correcte qui complète la proposition correcte précédente en
+conservant tous ses mots (exemple « L'Empire contre-attaque » → « Star Wars,
+épisode V : L'Empire contre-attaque ») SHALL être acceptée lorsque
+`answerLabel` reste inchangé ; une réduction (par exemple remplacer la
+proposition par le seul nom de l'artiste ou un sous-titre) ou une incohérence
+avec un `answerLabel` modifié SHALL rester rejetée/écartée. Un `update`
 fournissant `options` ne SHALL jamais réécrire la bonne proposition avec
 `answerLabel` ; sans `answerLabel`, il SHALL conserver la proposition correcte
 telle que proposée par le LLM (par exemple le titre seul sans l'artiste) et
@@ -218,8 +242,16 @@ manche image vérifiée existe), `applied` (`added`, `removed`, `replaced`,
 `updated`, `moved`, `titleChanged`, `operations`) et `skipped`. Quand `changed` vaut
 `false`, `reply` SHALL recevoir une note explicite indiquant qu'aucune
 modification effective n'a été appliquée au brouillon, même si le texte brut du
-LLM affirmait le contraire, et les compteurs `updated`, `moved` et
-`titleChanged` ne SHALL compter que les effets réels.
+LLM affirmait le contraire ; toute affirmation de modification du LLM SHALL être
+retirée (seuls une explication honnête, les notes de manches écartées et la note
+d'absence de modification sont conservés), et les compteurs `updated`, `moved`
+et `titleChanged` ne SHALL compter que les effets réels. En cas de succès
+partiel (`changed: true` avec au moins un skip), `reply` SHALL présenter un
+bilan exact et déterministe des modifications effectivement appliquées (par
+exemple « Modifications appliquées : 1 manche mise à jour. ») suivi de la note
+sur les manches écartées, au lieu de reprendre un texte LLM qui prétendrait
+avoir tout appliqué ; en cas de succès complet sans skip, `reply` SHALL être
+conservé.
 
 #### Scenario: Ajout résolu par extrait officiel
 - **WHEN** le LLM ajoute un morceau correspondant à un extrait iTunes/Deezer
@@ -288,7 +320,31 @@ LLM affirmait le contraire, et les compteurs `updated`, `moved` et
   `changed: false`, `applied.operations` égal au nombre d'opérations reçues (0
   si absent) et les compteurs d'effets à zéro ; `reply` contient la note
   honnête « Aucune modification effective n'a été appliquée au brouillon. »
-  sans jamais laisser croire à une modification
+  sans jamais laisser croire à une modification — si le texte brut du LLM
+  affirmait avoir harmonisé ou modifié le brouillon, cette affirmation est
+  retirée, tandis qu'une explication honnête (refus, alternative, « rien à
+  modifier ») est conservée avec la note
+
+#### Scenario: Harmonisation d'une manche film avec titre complété
+- **WHEN** une manche demande « De quel film provient cette musique ? » avec
+  une bonne proposition « L'Empire contre-attaque » et `answerLabel`
+  « L'Empire contre-attaque — The Imperial March », et le LLM renvoie un
+  `update` des 4 options dont la bonne devient « Star Wars, épisode V :
+  L'Empire contre-attaque » (titre complet homogène, sans suffixe de morceau)
+  sans modifier `answerLabel`
+- **THEN** la manche est mise à jour (`changed: true`, `applied.updated`
+  incrémenté), la bonne proposition est le titre complet à l'index correct,
+  `answerLabel` et les métadonnées audio/preview restent inchangés, et le
+  constructeur affiche immédiatement les nouvelles options sans sauvegarde
+  automatique
+
+#### Scenario: Succès partiel honnête
+- **WHEN** le LLM annonce avoir harmonisé toutes les propositions mais qu'une
+  manche est appliquée et qu'une autre est écartée en `incoherent_round`
+- **THEN** `changed` vaut `true`, la manche valide est mise à jour, la manche
+  écartée reste intacte, et `reply` remplace le texte LLM par un bilan exact
+  (« Modifications appliquées : 1 manche mise à jour. ») suivi de la note
+  indiquant la manche non modifiée
 
 #### Scenario: Retrait de l'artiste des propositions
 - **WHEN** le LLM envoie un `update` avec `options` sans `answerLabel` (par
@@ -332,9 +388,10 @@ LLM affirmait le contraire, et les compteurs `updated`, `moved` et
   sans mise à jour des options quand le type de réponse change
 - **THEN** la manche est écartée sans être modifiée (`skipped` avec
   `reason: "incoherent_round"` et un `detail` explicite), `reply` explique
-  honnêtement que la manche n'a pas été modifiée, `changed` vaut `false` si
-  rien d'autre n'a changé et le brouillon existant reste intact ; une demande
-  de même type pour film, artiste ou année suit la même règle
+  honnêtement que la manche n'a pas été modifiée (sans conserver une
+  affirmation de succès du LLM), `changed` vaut `false` si rien d'autre n'a
+  changé et le brouillon existant reste intact ; une demande de même type pour
+  film, artiste ou année suit la même règle
 
 #### Scenario: Format homogène alternatif demandé explicitement
 - **WHEN** l'hôte demande explicitement de remplacer les propositions par un
@@ -512,11 +569,12 @@ sur desktop avec la sidebar hôte.
   inchangés
 
 #### Scenario: No-op
-- **WHEN** l'assistant répond `changed: false`
-- **THEN** sa réponse honnête (aucune modification effective) est affichée dans
-  la conversation, le statut indique « Aucune modification appliquée au
-  brouillon. » et le titre comme les manches du constructeur ne sont pas
-  modifiés
+- **WHEN** l'assistant répond `changed: false`, y compris si son texte brut
+  prétend avoir modifié ou harmonisé le brouillon
+- **THEN** sa réponse honnête (aucune modification effective, sans faux succès
+  contradictoire) est affichée dans la conversation, le statut indique
+  « Aucune modification appliquée au brouillon. » et le titre comme les manches
+  du constructeur ne sont pas modifiés
 
 #### Scenario: Retrait d'artiste affiché dans le constructeur
 - **WHEN** l'assistant renvoie `changed: true` avec les options sans artiste et

@@ -202,7 +202,12 @@ les surfaces).
   erreur `#ai-chat-error` (`role="alert"`). Pendant l'envoi, champ, bouton et
   effacement sont désactivés. Une erreur ou un no-op ne modifie jamais les
   manches ; en cas d'erreur la bulle optimiste est retirée et la demande
-  restaurée. L'application d'une réponse préserve `editingQuizId`, le titre du
+  restaurée. Pour un no-op (`changed: false`), la bulle assistant n'affiche
+  jamais un faux succès du texte LLM : une affirmation de modification est
+  remplacée par la note « Aucune modification effective n'a été appliquée au
+  brouillon. » et le statut indique « Aucune modification appliquée au
+  brouillon. » ; un succès partiel affiche le bilan exact des manches mises à
+  jour et écartées. L'application d'une réponse préserve `editingQuizId`, le titre du
   constructeur, la note de brouillon et le libellé de sauvegarde. Les
   changements d'image renvoyés par l'assistant (`changed: true`) sont appliqués
   immédiatement au constructeur : champ `.r-img`, aperçu `.r-img-preview`
