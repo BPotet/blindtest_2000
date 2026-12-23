@@ -3125,11 +3125,24 @@
 
   // Les réponses no-op ne doivent jamais laisser croire que le brouillon a été
   // modifié, même si le texte brut du LLM l'affirme.
+  function replyClaimsModification(text) {
+    const value = String(text || '');
+    const active =
+      /\b(?:j['’]ai|nous\s+avons|on\s+a|il\s+a|elle\s+a)\b[^.?!]*(?:harmonis|modifi|remplac|chang|ajout|retir|supprim|mis\s+à\s+jour|mise\s+à\s+jour|reformul|corrig|adapt|align|appliqu|renomm|déplac|réordonn|converti|transform|complét|précis|actualis)/i;
+    const passive =
+      /\b(?:propositions?|manches?|options?|questions?|titre|quiz|brouillon)\b[^.?!]*(?:ont\s+été|a\s+été|sont\s+(?:maintenant|désormais)|est\s+(?:maintenant|désormais))[^.?!]*(?:modifi|harmonis|remplac|chang|mis\s+à\s+jour|reformul|corrig|adapt|align|appliqu|renomm|déplac|réordonn|converti|transform|complét|précis|actualis)/i;
+    return active.test(value) || passive.test(value);
+  }
+
   function ensureHonestNoChangeReply(reply) {
     const text = typeof reply === 'string' ? reply.trim() : '';
-    if (/aucune modification|aucun changement|rien à modifier/i.test(text)) return text;
     const note = "Aucune modification effective n'a été appliquée au brouillon.";
-    return text ? `${text} ${note}` : note;
+    if (!text) return note;
+    // Un texte qui affirme avoir modifié quelque chose alors que changed:false
+    // est remplacé par la note honnête (jamais de faux succès contradictoire).
+    if (replyClaimsModification(text)) return note;
+    if (text.includes(note)) return text;
+    return `${text} ${note}`;
   }
 
   // Applique le brouillon renvoyé par l'assistant sans toucher à l'état

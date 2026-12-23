@@ -625,7 +625,12 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
   let server: BuiltServer;
   let port: number;
   let cookie: string;
-  let llmMode: 'game_question_complete' | 'game_question_incoherent';
+  let llmMode:
+    | 'game_question_complete'
+    | 'game_question_incoherent'
+    | 'film_harmonize'
+    | 'film_harmonize_lie'
+    | 'film_harmonize_partial';
   const llmFetch = vi.fn();
   const previewFetch = vi.fn();
   const youtubeSearch = vi.fn();
@@ -648,6 +653,63 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
                 options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
                 correctIndex: 0,
                 answerLabel: "Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)",
+              },
+            },
+          ],
+        });
+      }
+      if (llmMode === 'film_harmonize') {
+        return llmReply({
+          reply: "J'ai complété le titre du film de la manche 2.",
+          operations: [
+            {
+              op: 'update',
+              index: 0,
+              patch: {
+                options: [
+                  "Star Wars, épisode V : L'Empire contre-attaque",
+                  'Star Wars, épisode IV : Un nouvel espoir',
+                  'Star Wars, épisode VI : Le Retour du Jedi',
+                  'Rogue One: A Star Wars Story',
+                ],
+              },
+            },
+          ],
+        });
+      }
+      if (llmMode === 'film_harmonize_lie') {
+        return llmReply({
+          reply:
+            "J'ai harmonisé les propositions : « Star Wars, épisode V : L'Empire contre-attaque » au lieu de « L'Empire contre-attaque ». Les bonnes réponses et les autres manches restent inchangées.",
+          operations: [],
+        });
+      }
+      if (llmMode === 'film_harmonize_partial') {
+        return llmReply({
+          reply: "J'ai harmonisé toutes les propositions.",
+          operations: [
+            {
+              op: 'update',
+              index: 0,
+              patch: {
+                options: [
+                  "Star Wars, épisode V : L'Empire contre-attaque",
+                  'Star Wars, épisode IV : Un nouvel espoir',
+                  'Star Wars, épisode VI : Le Retour du Jedi',
+                  'Rogue One: A Star Wars Story',
+                ],
+              },
+            },
+            {
+              op: 'update',
+              index: 1,
+              patch: {
+                options: [
+                  "L'Empire contre-attaque — The Imperial March",
+                  'Star Wars, épisode IV : Un nouvel espoir',
+                  'Star Wars, épisode VI : Le Retour du Jedi',
+                  'Rogue One: A Star Wars Story',
+                ],
               },
             },
           ],
@@ -712,6 +774,22 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
       correctIndex: 0,
     });
 
+  const filmRound = (providerId = '781') =>
+    draftRound({
+      previewProviderId: providerId,
+      previewTitle: 'The Imperial March',
+      previewArtist: 'John Williams',
+      answerLabel: "L'Empire contre-attaque — The Imperial March",
+      question: 'De quel film provient cette musique ?',
+      options: [
+        "L'Empire contre-attaque",
+        'Star Wars, épisode IV : Un nouvel espoir',
+        'Star Wars, épisode VI : Le Retour du Jedi',
+        'Rogue One: A Star Wars Story',
+      ],
+      correctIndex: 0,
+    });
+
   it('applique une reformulation en « de quel jeu vidéo provient ce thème ? » avec options et réponse révélée cohérentes', async () => {
     const res = await chat({
       message: 'reformule les questions en : de quel jeu vidéo provient ce thème ?',
@@ -757,6 +835,68 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
     expect(body.reply).toMatch(/manche non modifiée/);
     expect(body.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
     expect(previewFetch).not.toHaveBeenCalled();
+  });
+
+  it('applique l harmonisation d une manche film et reste honnête sans opérations ou en succès partiel', async () => {
+    const original = filmRound();
+    llmMode = 'film_harmonize_lie';
+    const lieRes = await chat({
+      message:
+        "Repasse un peu sur toutes les propositions pour t'aligner, genre là sur l'empire contre attaque c'est pas très correct",
+      draft: { title: 'Blindtest science-fiction', theme: 'sci-fi', rounds: [original] },
+    });
+    expect(lieRes.status).toBe(200);
+    const lie = (await lieRes.json()) as any;
+    expect(lie.changed).toBe(false);
+    expect(lie.reply).not.toMatch(/harmonisé/);
+    expect(lie.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(lie.rounds[0]).toMatchObject({ options: original.options });
+
+    llmMode = 'film_harmonize';
+    const appliedRes = await chat({
+      message:
+        "Repasse un peu sur toutes les propositions pour t'aligner, genre là sur l'empire contre attaque c'est pas très correct",
+      draft: { title: 'Blindtest science-fiction', theme: 'sci-fi', rounds: [original] },
+    });
+    expect(appliedRes.status).toBe(200);
+    const applied = (await appliedRes.json()) as any;
+    expect(applied.changed).toBe(true);
+    expect(applied.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(applied.skipped).toEqual([]);
+    expect(applied.rounds[0]).toMatchObject({
+      options: [
+        "Star Wars, épisode V : L'Empire contre-attaque",
+        'Star Wars, épisode IV : Un nouvel espoir',
+        'Star Wars, épisode VI : Le Retour du Jedi',
+        'Rogue One: A Star Wars Story',
+      ],
+      correctIndex: 0,
+      answerLabel: "L'Empire contre-attaque — The Imperial March",
+      previewProviderId: '781',
+      previewTitle: 'The Imperial March',
+    });
+    expect(applied.reply).not.toMatch(/Aucune modification/);
+    expect(previewFetch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+
+    llmMode = 'film_harmonize_partial';
+    const partialRes = await chat({
+      message: "Repasse sur toutes les propositions pour t'aligner",
+      draft: {
+        title: 'Blindtest science-fiction',
+        theme: 'sci-fi',
+        rounds: [filmRound('782'), filmRound('783')],
+      },
+    });
+    expect(partialRes.status).toBe(200);
+    const partial = (await partialRes.json()) as any;
+    expect(partial.changed).toBe(true);
+    expect(partial.applied).toMatchObject({ updated: 1, operations: 2 });
+    expect(partial.skipped).toHaveLength(1);
+    expect(partial.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(partial.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
+    expect(partial.reply).toMatch(/1 manche non modifiée/);
+    expect(partial.reply).not.toContain("J'ai harmonisé toutes les propositions");
   });
 });
 

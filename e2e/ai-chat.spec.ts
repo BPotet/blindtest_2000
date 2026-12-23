@@ -475,6 +475,9 @@ test('applique le retrait de l’artiste dans les options du DOM et reste honnê
   await expect(page.locator('.ai-chat__bubble--assistant').last()).toContainText(
     "Aucune modification effective n'a été appliquée au brouillon.",
   );
+  await expect(page.locator('.ai-chat__bubble--assistant').last()).not.toContainText(
+    "J'ai encore modifié",
+  );
   await expect(page.locator('#ai-chat-status')).toHaveText('Aucune modification appliquée au brouillon.');
   await expect(page.locator('.builder-round')).toHaveCount(1);
   expect(
@@ -485,6 +488,105 @@ test('applique le retrait de l’artiste dans les options du DOM et reste honnê
   await expect(page.locator('.builder-round').first().locator('.r-answer')).toHaveValue(
     'Édith Piaf — La vie en rose',
   );
+});
+
+test('applique l harmonisation d une proposition film complétée dans le DOM sans sauvegarde automatique', async ({ page }) => {
+  const chatCalls: any[] = [];
+  const harmonizedRound = {
+    ...baseRound,
+    audioSource: 'preview',
+    previewProvider: 'itunes',
+    previewProviderId: '781',
+    previewUrl: 'https://preview.test/imperial.wav',
+    previewTitle: 'The Imperial March',
+    previewArtist: 'John Williams',
+    question: 'De quel film provient cette musique ?',
+    options: [
+      "Star Wars, épisode V : L'Empire contre-attaque",
+      'Star Wars, épisode IV : Un nouvel espoir',
+      'Star Wars, épisode VI : Le Retour du Jedi',
+      'Rogue One: A Star Wars Story',
+    ],
+    correctIndex: 0,
+    answerLabel: "L'Empire contre-attaque — The Imperial March",
+  };
+  let savePosts = 0;
+  page.on('request', (req) => {
+    const url = new URL(req.url());
+    if (url.pathname === '/api/quizzes' && req.method() === 'POST') savePosts += 1;
+  });
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    chatCalls.push(route.request().postDataJSON());
+    const callNumber = chatCalls.length;
+    if (callNumber === 1) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          reply: "J'ai complété le titre du film de la manche.",
+          title: 'Blindtest science-fiction',
+          theme: '',
+          rounds: [harmonizedRound],
+          count: 1,
+          changed: true,
+          sources: { preview: 1, youtube: 0 },
+          applied: { added: 0, removed: 0, replaced: 0, updated: 1, moved: 0, titleChanged: false, operations: 1 },
+          skipped: [],
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        reply: "J'ai harmonisé les propositions pour que chaque titre soit complet.",
+        title: 'Blindtest science-fiction',
+        theme: '',
+        rounds: [harmonizedRound],
+        count: 1,
+        changed: false,
+        sources: { preview: 1, youtube: 0 },
+        applied: { added: 0, removed: 0, replaced: 0, updated: 0, moved: 0, titleChanged: false, operations: 0 },
+        skipped: [],
+      }),
+    });
+  });
+
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Blindtest science-fiction');
+  const block = page.locator('.builder-round').first();
+  await block.locator('.r-q').fill('De quel film provient cette musique ?');
+  await block.locator('.r-answer').fill("L'Empire contre-attaque — The Imperial March");
+  const incomplete = [
+    "L'Empire contre-attaque",
+    'Star Wars, épisode IV : Un nouvel espoir',
+    'Star Wars, épisode VI : Le Retour du Jedi',
+    'Rogue One: A Star Wars Story',
+  ];
+  for (let i = 0; i < incomplete.length; i += 1) {
+    await block.locator('.r-opt').nth(i).fill(incomplete[i]);
+  }
+
+  await page.fill('#ai-chat-input', "Repasse sur toutes les propositions pour t'aligner");
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toContainText("J'ai complété le titre du film");
+  await expect(page.locator('#ai-chat-status')).toContainText('Brouillon mis à jour');
+  await expect(block.locator('.r-opt').nth(0)).toHaveValue("Star Wars, épisode V : L'Empire contre-attaque");
+  await expect(block.locator('.r-answer')).toHaveValue("L'Empire contre-attaque — The Imperial March");
+  expect(savePosts).toBe(0);
+
+  // Le serveur/LLM répond ensuite un texte mensonger avec changed:false :
+  // l'UI n'affiche pas le faux succès et ne modifie pas le brouillon.
+  await page.fill('#ai-chat-input', "Repasse encore sur toutes les propositions");
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant').last()).toContainText(
+    "Aucune modification effective n'a été appliquée au brouillon.",
+  );
+  await expect(page.locator('.ai-chat__bubble--assistant').last()).not.toContainText('harmonisé');
+  await expect(page.locator('#ai-chat-status')).toHaveText('Aucune modification appliquée au brouillon.');
+  await expect(block.locator('.r-opt').nth(0)).toHaveValue("Star Wars, épisode V : L'Empire contre-attaque");
+  expect(savePosts).toBe(0);
 });
 
 test('applique immédiatement une reformulation de questions sur plusieurs manches dans le DOM', async ({ page }) => {

@@ -1169,7 +1169,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
     expect(empty.changed).toBe(false);
     expect(empty.applied.operations).toBe(0);
-    expect(empty.reply).toContain("J'ai retiré le nom de l'artiste");
+    expect(empty.reply).not.toContain("J'ai retiré le nom de l'artiste");
     expect(empty.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
     expect(empty.rounds).toEqual([round]);
 
@@ -1179,8 +1179,225 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
     expect(noopUpdate.changed).toBe(false);
     expect(noopUpdate.applied).toMatchObject({ updated: 0, operations: 1 });
+    expect(noopUpdate.reply).not.toContain("J'ai modifié la question");
     expect(noopUpdate.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
     expect(noopUpdate.rounds).toEqual([round]);
+  });
+
+  it('ne présente jamais comme un succès un texte LLM qui affirme des modifications sans opération valide', async () => {
+    const round = draftRound({
+      previewProviderId: '4099',
+      previewTitle: 'The Imperial March',
+      previewArtist: 'John Williams',
+      answerLabel: "L'Empire contre-attaque — The Imperial March",
+      question: 'De quel film provient cette musique ?',
+      options: [
+        "L'Empire contre-attaque",
+        'Star Wars, épisode IV : Un nouvel espoir',
+        'Star Wars, épisode VI : Le Retour du Jedi',
+        'Rogue One: A Star Wars Story',
+      ],
+      correctIndex: 0,
+    });
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const run = async (reply: string, operations: unknown[]) => {
+      const llmFetch = vi.fn(async () => llmReply({ reply, operations }));
+      const chat = new AiQuizChat({
+        youtubeValidator: ACCEPT_YOUTUBE,
+        apiKey: 'sk-test',
+        baseUrl: 'https://llm.test/v1',
+        fetchFn: llmFetch as unknown as typeof fetch,
+        previewService,
+        maxRetries: 0,
+      });
+      return chat.chat({
+        message: 'Repasse sur toutes les propositions pour les harmoniser',
+        draft: emptyDraft([round], 'Pixel Mélodies'),
+      });
+    };
+
+    const lyingText =
+      "J'ai harmonisé les propositions : « Star Wars, épisode V : L'Empire contre-attaque » au lieu de « L'Empire contre-attaque ». Les bonnes réponses et les autres manches restent inchangées.";
+    const noOps = await run(lyingText, []);
+    expect(noOps.changed).toBe(false);
+    expect(noOps.reply).not.toContain('harmonisé');
+    expect(noOps.reply).toBe("Aucune modification effective n'a été appliquée au brouillon.");
+    expect(noOps.rounds).toEqual([round]);
+
+    // Opération envoyée mais refusée par la revalidation (question film +
+    // propositions au format « Titre — Morceau ») : note honnête, pas de faux succès.
+    const rejected = await run(lyingText, [
+      {
+        op: 'update',
+        index: 0,
+        patch: {
+          options: [
+            "L'Empire contre-attaque — The Imperial March",
+            'Star Wars, épisode IV : Un nouvel espoir',
+            'Star Wars, épisode VI : Le Retour du Jedi',
+            'Rogue One: A Star Wars Story',
+          ],
+        },
+      },
+    ]);
+    expect(rejected.changed).toBe(false);
+    expect(rejected.rounds).toEqual([round]);
+    expect(rejected.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(rejected.reply).not.toContain('harmonisé');
+    expect(rejected.reply).toMatch(/manche non modifiée/);
+    expect(rejected.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+
+    // Réponse honnête du LLM (refus/alternative) : conservée avec la note.
+    const honest = await run('Je ne peux pas appliquer cette demande.', []);
+    expect(honest.reply).toContain('Je ne peux pas appliquer cette demande.');
+    expect(honest.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+  });
+
+  it('applique l’harmonisation d’une manche film (« L’Empire contre-attaque » → titre complet) sans toucher à answerLabel', async () => {
+    const original = draftRound({
+      previewProviderId: '4001',
+      previewTitle: 'The Imperial March',
+      previewArtist: 'John Williams',
+      answerLabel: "L'Empire contre-attaque — The Imperial March",
+      question: 'De quel film provient cette musique ?',
+      options: [
+        "L'Empire contre-attaque",
+        'Star Wars, épisode IV : Un nouvel espoir',
+        'Star Wars, épisode VI : Le Retour du Jedi',
+        'Rogue One: A Star Wars Story',
+      ],
+      correctIndex: 0,
+    });
+    const fullTitle = "Star Wars, épisode V : L'Empire contre-attaque";
+    const expectedOptions = [
+      fullTitle,
+      'Star Wars, épisode IV : Un nouvel espoir',
+      'Star Wars, épisode VI : Le Retour du Jedi',
+      'Rogue One: A Star Wars Story',
+    ];
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai complété le titre du film de la manche 2.",
+        operations: [
+          { op: 'update', index: 0, patch: { options: expectedOptions } },
+        ],
+      }),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message:
+        "Repasse un peu sur toutes les propositions pour t'aligner, genre là sur l'empire contre attaque c'est pas très correct",
+      draft: emptyDraft([original], 'Blindtest science-fiction'),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(result.skipped).toEqual([]);
+    expect(result.rounds[0]).toMatchObject({
+      question: 'De quel film provient cette musique ?',
+      options: expectedOptions,
+      correctIndex: 0,
+      answerLabel: "L'Empire contre-attaque — The Imperial March",
+      previewProviderId: '4001',
+      previewTitle: 'The Imperial March',
+      previewArtist: 'John Williams',
+    });
+    expect(result.reply).toContain("J'ai complété");
+    expect(result.reply).not.toMatch(/Aucune modification/);
+  });
+
+  it('donne un bilan honnête en cas de succès partiel (appliqué + écarté)', async () => {
+    const filmRound = draftRound({
+      previewProviderId: '4002',
+      previewTitle: 'The Imperial March',
+      previewArtist: 'John Williams',
+      answerLabel: "L'Empire contre-attaque — The Imperial March",
+      question: 'De quel film provient cette musique ?',
+      options: [
+        "L'Empire contre-attaque",
+        'Star Wars, épisode IV : Un nouvel espoir',
+        'Star Wars, épisode VI : Le Retour du Jedi',
+        'Rogue One: A Star Wars Story',
+      ],
+      correctIndex: 0,
+    });
+    const badRound = draftRound({
+      previewProviderId: '4003',
+      previewTitle: 'Time',
+      previewArtist: 'Hans Zimmer',
+      answerLabel: 'Hans Zimmer — Time',
+      question: 'De quel film provient cette musique ?',
+      options: ['Time', 'Cornfield Chase', 'Day One', 'Mountains'],
+      correctIndex: 0,
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai harmonisé toutes les propositions des deux manches.",
+        operations: [
+          {
+            op: 'update',
+            index: 0,
+            patch: {
+              options: [
+                "Star Wars, épisode V : L'Empire contre-attaque",
+                'Star Wars, épisode IV : Un nouvel espoir',
+                'Star Wars, épisode VI : Le Retour du Jedi',
+                'Rogue One: A Star Wars Story',
+              ],
+            },
+          },
+          {
+            op: 'update',
+            index: 1,
+            patch: {
+              options: ['Time', 'Leurre A', 'Leurre B', 'Leurre C'],
+            },
+          },
+        ],
+      }),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message: 'Repasse sur toutes les propositions',
+      draft: emptyDraft([filmRound, badRound], 'Blindtest science-fiction'),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 1, operations: 2 });
+    expect(result.skipped).toHaveLength(1);
+    expect(result.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(result.rounds[0].options[0]).toBe("Star Wars, épisode V : L'Empire contre-attaque");
+    expect(result.rounds[1]).toEqual(badRound);
+    expect(result.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
+    expect(result.reply).toMatch(/1 manche non modifiée/);
+    expect(result.reply).not.toContain("J'ai harmonisé toutes les propositions");
   });
 
   it('reformule ou précise les questions sur plusieurs manches sans toucher aux options ni rejeter leur format existant', async () => {
@@ -1758,8 +1975,23 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(systemPrompt).toMatch(/Ne laisse JAMAIS une question d'un type/i);
     expect(systemPrompt).toMatch(/simple reformulation qui ne change pas le type de réponse attendu/i);
     expect(systemPrompt).toMatch(/Ne divulgue ni ne mentionne jamais dans reply/i);
+    expect(systemPrompt).toMatch(/NE CONFONDS JAMAIS LE TITRE DE L'ŒUVRE ET LE TITRE DU MORCEAU/);
+    expect(systemPrompt).toMatch(/Star Wars, épisode V : L'Empire contre-attaque/);
+    expect(systemPrompt).toMatch(/HARMONISATION DES PROPOSITIONS/);
+    expect(systemPrompt).toMatch(/ne prétends jamais avoir modifié le brouillon/i);
     expect(systemPrompt).not.toMatch(/contrainte technique/i);
     expect(systemPrompt).not.toMatch(/décrit les changements effectués ou les refus/i);
+  });
+
+  it('explique honnêtement le dépassement du budget d’opérations LLM', () => {
+    expect(() =>
+      parseLlmChatResponse(
+        JSON.stringify({
+          reply: 'Trop de modifications.',
+          operations: Array(AI_CHAT_MAX_OPERATIONS + 1).fill({ op: 'title', title: 'x' }),
+        }),
+      ),
+    ).toThrow(/trop d'opérations.*aucune modification n'a été appliquée/i);
   });
 });
 
