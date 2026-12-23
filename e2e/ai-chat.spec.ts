@@ -1028,6 +1028,172 @@ test('applique une manche image du chat au brouillon sans sauvegarde automatique
 });
 
 
+test('applique une manche image manquante depuis le chat, affiche le badge et permet de la compléter sans blocage', async ({ page }) => {
+  await page.route('https://preview.test/**', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
+  });
+
+  const missingRound = {
+    youtube: '',
+    imageMissing: true,
+    startSeconds: 0,
+    durationSeconds: 20,
+    question: 'Quel musée est représenté ?',
+    options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+    correctIndex: 0,
+    answerLabel: 'Paris — Louvre',
+  };
+  const chatRounds = [
+    {
+      youtube: '',
+      image: 'https://preview.test/eiffel.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel monument est représenté ?',
+      options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Tour Eiffel',
+    },
+    missingRound,
+  ];
+  const missingReply =
+    "Modifications appliquées : 1 manche ajoutée, 1 manche mise à jour ; " +
+    "image manquante pour la manche 2 — tu peux l'ajouter ou la modifier dans l'éditeur.";
+  const chatCalls: any[] = [];
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    chatCalls.push(route.request().postDataJSON());
+    const callNumber = chatCalls.length;
+    if (callNumber === 1) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          reply: missingReply,
+          title: 'Monuments de Paris',
+          theme: '',
+          rounds: chatRounds,
+          count: 2,
+          changed: true,
+          sources: { preview: 0, youtube: 0, image: 1 },
+          applied: {
+            added: 1, removed: 0, replaced: 0, updated: 1, moved: 0, titleChanged: true, operations: 2,
+          },
+          skipped: [],
+          missingImages: [
+            {
+              title: 'Louvre',
+              artist: 'Paris',
+              detail: 'Recherche limitée par le fournisseur (HTTP 429).',
+              failureCode: 'rate_limited',
+              roundIndex: 1,
+            },
+          ],
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        reply: "Aucune image trouvée pour la manche 2.",
+        title: 'Monuments de Paris',
+        theme: '',
+        rounds: chatRounds,
+        count: 2,
+        changed: false,
+        sources: { preview: 0, youtube: 0, image: 1 },
+        applied: {
+          added: 0, removed: 0, replaced: 0, updated: 0, moved: 0, titleChanged: false, operations: 1,
+        },
+        skipped: [],
+        missingImages: [
+          {
+            title: 'Louvre',
+            artist: 'Paris',
+            detail: 'Aucune image libre trouvée.',
+            failureCode: 'no_result',
+            roundIndex: 1,
+          },
+        ],
+      }),
+    });
+  });
+
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Quiz avant image manquante');
+
+  await page.fill('#ai-chat-input', 'Ajoute le Louvre en indice visuel');
+  await page.click('#ai-chat-send');
+  const assistantBubble = page.locator('.ai-chat__bubble--assistant').last();
+  await expect(assistantBubble).toContainText('Modifications appliquées : 1 manche ajoutée, 1 manche mise à jour');
+  await expect(assistantBubble).toContainText("image manquante pour la manche 2 — tu peux l'ajouter ou la modifier dans l'éditeur");
+  await expect(page.locator('#ai-chat-status')).toContainText('Brouillon mis à jour');
+  await expect(page.locator('.builder-round')).toHaveCount(2);
+
+  const railItems = page.locator('#rail-rounds .round-item');
+  await expect(railItems).toHaveCount(2);
+  await expect(railItems.nth(1).locator('.round-item__badge')).toBeVisible();
+  await expect(railItems.nth(1).locator('.round-item__badge')).toHaveText('Image manquante');
+  await expect(page.locator('#savebar-title')).toContainText('1 image manquante');
+  await expect(page.locator('#savebar-hint')).toContainText('tu peux quand même enregistrer');
+  await expect(page.locator('#save-quiz')).toBeEnabled();
+
+  await railItems.nth(1).click();
+  const block = page.locator('.builder-round').nth(1);
+  await expect(block).toHaveClass(/builder-round--image-missing/);
+  await expect(block.locator('.builder-round__warning')).toBeVisible();
+  await expect(block.locator('.builder-round__warning')).toContainText('Image manquante');
+  await expect(block.locator('.builder-round__status')).toContainText('Image manquante');
+  await expect(block.locator('.r-img')).toHaveValue('');
+  await expect(block.locator('.r-q')).toHaveValue('Quel musée est représenté ?');
+  await expect(block.locator('.r-answer')).toHaveValue('Paris — Louvre');
+
+  // Le brouillon envoyé au tour suivant conserve l'état imageMissing.
+  await page.fill('#ai-chat-input', 'Remets une image sur la manche 2');
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toHaveCount(2);
+  await expect.poll(() => chatCalls.length).toBe(2);
+  expect(chatCalls[1].draft.rounds[1]).toMatchObject({
+    imageMissing: true,
+    question: 'Quel musée est représenté ?',
+    answerLabel: 'Paris — Louvre',
+  });
+  await expect(block).toHaveClass(/builder-round--image-missing/);
+
+  // Ajouter une URL d'image valide retire le badge et permet d'enregistrer avec l'image.
+  await block.locator('.r-img').fill('https://preview.test/louvre.png');
+  await block.locator('.r-img').dispatchEvent('input');
+  await expect(railItems.nth(1).locator('.round-item__badge')).toBeHidden();
+  await expect(block.locator('.builder-round__warning')).toBeHidden();
+  await expect(block.locator('.builder-round__status')).toContainText('Prête');
+  await expect(block.locator('.r-img-preview')).toBeVisible();
+  await expect(page.locator('#savebar-title')).toHaveText('Tout est prêt');
+
+  const savedPromise = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === '/api/quizzes' && r.request().method() === 'POST',
+  );
+  await page.click('#save-quiz');
+  const savedRes = await savedPromise;
+  expect(savedRes.status()).toBe(201);
+  const savedPayload = savedRes.request().postDataJSON();
+  expect(savedPayload.title).toBe('Monuments de Paris');
+  expect(savedPayload.rounds).toHaveLength(2);
+  expect(savedPayload.rounds[0]).toMatchObject({
+    image: 'https://preview.test/eiffel.png',
+    question: 'Quel monument est représenté ?',
+    options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+    answerLabel: 'Paris — Tour Eiffel',
+  });
+  expect(savedPayload.rounds[1]).toMatchObject({
+    image: 'https://preview.test/louvre.png',
+    question: 'Quel musée est représenté ?',
+    options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+    answerLabel: 'Paris — Louvre',
+  });
+});
+
+
 test('affiche une raison précise, le code et la référence de logs sans interpréter le HTML de l’erreur', async ({ page }) => {
   const requestId = 'ai-0123456789abcdef';
   const injected = '<img src=x onerror="window.__xss=1">';

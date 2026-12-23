@@ -185,8 +185,9 @@
             </div>
             <p class="muted">Décris un thème ou une chanson de référence : l'IA propose des morceaux et le
               QCM, puis le serveur vérifie chaque extrait audio (iTunes/Deezer en priorité, YouTube en
-              dernier recours) — ou des manches visuelles sans audio avec une image vérifiée. Le brouillon
-              s'ouvre dans le constructeur pour relecture avant enregistrement.</p>
+              dernier recours) — ou des manches visuelles sans audio avec une image vérifiée. Si une image
+              reste introuvable, la manche est conservée sans image avec un badge « Image manquante »
+              à compléter dans l'éditeur. Le brouillon s'ouvre dans le constructeur pour relecture avant enregistrement.</p>
             <p id="ai-unavailable" class="ai-panel__notice" role="status" hidden>
               La génération de quiz par IA n'est pas configurée sur ce serveur (variable OPENAI_API_KEY
               manquante). Tu peux toujours créer ou importer un quiz manuellement.</p>

@@ -1407,8 +1407,15 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
   margin: 0 0 10px; padding: 8px 12px; border-radius: var(--radius-sm);
   background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; font-weight: 700;
 }
+.builder-round__warning {
+  margin: 0 0 10px; padding: 8px 12px; border-radius: var(--radius-sm);
+  background: var(--warn-bg); color: var(--warn-ink); border: 1px solid rgba(245, 158, 11, 0.35);
+  font-size: 13px; font-weight: 600; line-height: 1.4;
+}
+.builder-round__warning[hidden] { display: none; }
 .round-section { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); }
-.builder-round__problem + .round-section { border-top: none; margin-top: 0; padding-top: 0; }
+.builder-round__problem + .round-section,
+.builder-round__warning + .round-section { border-top: none; margin-top: 0; padding-top: 0; }
 .round-section__title {
   text-transform: uppercase; letter-spacing: 0.06em; font-size: 11px; font-weight: 800;
   color: var(--text-muted); margin-bottom: 2px;
@@ -1455,7 +1462,7 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
     column-gap: 24px;
     align-items: start;
   }
-  .builder-round__head, .builder-round__problem { grid-column: 1 / -1; }
+  .builder-round__head, .builder-round__problem, .builder-round__warning { grid-column: 1 / -1; }
   .builder-round > .round-section {
     border-top: none; margin-top: 0; padding-top: 0; min-width: 0;
   }
@@ -1703,6 +1710,14 @@ body.host-editor-open { overflow: hidden; }
 #builder .round-item__status { display: inline-flex; justify-content: center; font-weight: 800; }
 #builder .round-item__status.is-ready { color: var(--success); }
 #builder .round-item__status.is-todo { color: var(--warning-text); }
+#builder .round-item__status.is-warn { color: var(--warning-text); }
+#builder .round-item__badge {
+  display: inline-flex; align-items: center; align-self: flex-start; margin-top: 2px;
+  padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(245, 158, 11, 0.4);
+  background: var(--warn-bg); color: var(--warn-ink);
+  font-size: 10px; font-weight: 800; line-height: 1.5; white-space: nowrap;
+}
+#builder .round-item__badge[hidden] { display: none; }
 #builder .add-round-btn {
   appearance: none; width: 100%; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   border-radius: 12px; border: 1px dashed var(--line-strong); background: transparent;
@@ -1746,6 +1761,7 @@ body.host-editor-open { overflow: hidden; }
 #builder .builder-round__ctrls { display: flex; gap: 6px; flex-shrink: 0; }
 #builder .builder-round__ctrls .btn { padding: 6px 12px; min-width: 44px; min-height: 44px; }
 #builder .builder-round__problem { margin: 0 0 10px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; font-weight: 700; }
+#builder .builder-round__warning { margin: 0 0 10px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--warn-bg); color: var(--warn-ink); border: 1px solid rgba(245, 158, 11, 0.35); font-size: 13px; font-weight: 600; line-height: 1.4; }
 #builder .editor-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
 #builder .editor-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 #builder .editor-body .round-section.panel {

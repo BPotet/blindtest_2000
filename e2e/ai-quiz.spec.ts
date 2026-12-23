@@ -438,7 +438,7 @@ test('le sélecteur 100 manches tient sans débordement horizontal à 1280×720 
   }
 });
 
-test('génère un brouillon de manches image sans audio et l affiche dans le constructeur', async ({ page }) => {
+test('génère des manches image sans audio, signale les images manquantes, permet de les corriger et enregistre sans blocage', async ({ page }) => {
   await mockPreviewAssets(page);
 
   let capturedPayload: Record<string, unknown> | null = null;
@@ -448,15 +448,25 @@ test('génère un brouillon de manches image sans audio et l affiche dans le con
     mode: 'theme',
     mediaMode: 'image',
     requestedCount: 5,
-    count: 1,
+    count: 3,
     sources: { preview: 0, youtube: 0, image: 1 },
-    skipped: [
+    missingImages: [
       {
         title: 'Louvre',
-        reason: 'image_unavailable',
-        detail: 'Image introuvable ou refusée.',
+        artist: 'Paris',
+        detail: 'Aucune image libre trouvée.',
+        failureCode: 'no_result',
+        roundIndex: 1,
+      },
+      {
+        title: 'Orsay',
+        artist: 'Paris',
+        detail: 'Recherche limitée par le fournisseur (HTTP 429).',
+        failureCode: 'rate_limited',
+        roundIndex: 2,
       },
     ],
+    skipped: [],
     rounds: [
       {
         youtube: '',
@@ -467,6 +477,26 @@ test('génère un brouillon de manches image sans audio et l affiche dans le con
         options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
         correctIndex: 0,
         answerLabel: 'Paris — Tour Eiffel',
+      },
+      {
+        youtube: '',
+        imageMissing: true,
+        startSeconds: 0,
+        durationSeconds: 15,
+        question: 'Quel musée est représenté ?',
+        options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+        correctIndex: 0,
+        answerLabel: 'Paris — Louvre',
+      },
+      {
+        youtube: '',
+        imageMissing: true,
+        startSeconds: 0,
+        durationSeconds: 15,
+        question: 'Quel musée est représenté ?',
+        options: ['Orsay', 'Louvre', 'Pompidou', 'Versailles'],
+        correctIndex: 0,
+        answerLabel: 'Paris — Orsay',
       },
     ],
   };
@@ -493,7 +523,8 @@ test('génère un brouillon de manches image sans audio et l affiche dans le con
   await expect(page.locator('#ai-theme-label')).toHaveText('Thème du quiz visuel');
   await expect(page.locator('#ai-theme')).toHaveAttribute('placeholder', /Monuments de Paris/);
   await expect(page.locator('#ai-duration-label')).toHaveText('Durée des manches (s)');
-  await expect(page.locator('#ai-theme-hint')).toContainText('sans image vérifiée');
+  await expect(page.locator('#ai-theme-hint')).toContainText('conservées même si une image reste introuvable');
+  await expect(page.locator('#ai-theme-hint')).toContainText('Image manquante');
   await expect(page.locator('#ai-media-mode-hint')).toContainText('sans son');
 
   await page.selectOption('#ai-count', '5');
@@ -510,16 +541,23 @@ test('génère un brouillon de manches image sans audio et l affiche dans le con
   });
 
   await expect(page.locator('#ai-result')).toBeVisible();
-  await expect(page.locator('#ai-result')).toContainText('1 manche générée');
+  await expect(page.locator('#ai-result')).toContainText('3 manches générées');
   await expect(page.locator('#ai-result')).toContainText('1 image vérifiée');
   await expect(page.locator('#ai-result')).toContainText('5 demandées');
-  await expect(page.locator('#ai-result')).toContainText('1 image écartée : Louvre (image indisponible)');
+  await expect(page.locator('#ai-result')).toContainText('2 images manquantes (manches 2, 3)');
   await expect(page.locator('#builder')).toBeVisible();
   await expect(page.locator('#quiz-title')).toHaveValue('Quiz visuel monuments');
   await expect(page.locator('#builder-draft-note')).toContainText('1 image vérifiée');
+  await expect(page.locator('#builder-draft-note')).toContainText('2 images manquantes');
+
+  await expect(page.locator('.builder-round')).toHaveCount(3);
+  const railItems = page.locator('#rail-rounds .round-item');
+  await expect(railItems).toHaveCount(3);
+  await expect(railItems.nth(1).locator('.round-item__badge')).toBeVisible();
+  await expect(railItems.nth(1).locator('.round-item__badge')).toHaveText('Image manquante');
+  await expect(railItems.nth(2).locator('.round-item__badge')).toBeVisible();
 
   const block = page.locator('.builder-round').first();
-  await expect(page.locator('.builder-round')).toHaveCount(1);
   await expect(block.locator('.r-img')).toHaveValue('https://preview.test/eiffel.png');
   await expect(block.locator('.r-img-preview')).toBeVisible();
   await expect(block.locator('.r-img-preview img')).toHaveAttribute('src', 'https://preview.test/eiffel.png');
@@ -538,7 +576,38 @@ test('génère un brouillon de manches image sans audio et l affiche dans le con
   expect(options).toEqual(['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur']);
   await expect(block.locator('.r-answer')).toHaveValue('Paris — Tour Eiffel');
 
-  // Enregistrement manuel via le flux existant : l'image est persistée, sans audio.
+  // Manche 2 sans image : badge dans le rail, avertissement visible et non bloquant.
+  await expect(page.locator('#savebar-title')).toContainText('2 images manquantes');
+  await expect(page.locator('#savebar-hint')).toContainText('tu peux quand même enregistrer');
+  await expect(page.locator('#save-quiz')).toBeEnabled();
+  await railItems.nth(1).click();
+  const missingBlock = page.locator('.builder-round').nth(1);
+  await expect(missingBlock).toHaveClass(/builder-round--image-missing/);
+  await expect(missingBlock).toHaveAttribute('data-image-missing', '1');
+  await expect(missingBlock.locator('.builder-round__warning')).toBeVisible();
+  await expect(missingBlock.locator('.builder-round__warning')).toContainText('Image manquante');
+  await expect(missingBlock.locator('.builder-round__status')).toContainText('Image manquante');
+  await expect(missingBlock.locator('.builder-round__meta')).toContainText('Image manquante');
+  await expect(missingBlock.locator('.r-img')).toHaveValue('');
+  await expect(missingBlock.locator('details.fold--image')).toHaveJSProperty('open', true);
+  await expect(missingBlock.locator('.r-q')).toHaveValue('Quel musée est représenté ?');
+  await expect(missingBlock.locator('.r-answer')).toHaveValue('Paris — Louvre');
+
+  // Ajouter une URL d'image valide retire le badge et l'avertissement de la manche 2.
+  await missingBlock.locator('.r-img').fill('https://preview.test/louvre.png');
+  await missingBlock.locator('.r-img').dispatchEvent('input');
+  await expect(railItems.nth(1).locator('.round-item__badge')).toBeHidden();
+  await expect(missingBlock.locator('.builder-round__warning')).toBeHidden();
+  await expect(missingBlock.locator('.builder-round__status')).toContainText('Prête');
+  await expect(missingBlock.locator('.r-img-preview')).toBeVisible();
+  await expect(page.locator('#savebar-title')).toContainText('1 image manquante');
+
+  // La manche 3 reste sans image : l'enregistrement n'est pas bloqué et le toast le signale.
+  await railItems.nth(2).click();
+  const stillMissingBlock = page.locator('.builder-round').nth(2);
+  await expect(stillMissingBlock.locator('.builder-round__warning')).toBeVisible();
+  await expect(stillMissingBlock.locator('.r-img')).toHaveValue('');
+
   const posted = page.waitForResponse(
     (r) => new URL(r.url()).pathname === '/api/quizzes' && r.request().method() === 'POST',
   );
@@ -546,10 +615,13 @@ test('génère un brouillon de manches image sans audio et l affiche dans le con
   const res = await posted;
   expect(res.status()).toBe(201);
   const { id } = (await res.json()) as { id: string };
+  await expect(page.locator('#toast')).toHaveClass(/toast--success/);
+  await expect(page.locator('#toast')).toContainText('Image manquante — manche 3');
+
   const saved = (await (await page.request.get(`/api/quizzes/${id}`)).json()) as {
     rounds: Array<Record<string, unknown>>;
   };
-  expect(saved.rounds).toHaveLength(1);
+  expect(saved.rounds).toHaveLength(3);
   expect(saved.rounds[0]).toMatchObject({
     youtubeId: '',
     imageUrl: 'https://preview.test/eiffel.png',
@@ -561,4 +633,24 @@ test('génère un brouillon de manches image sans audio et l affiche dans le con
   });
   expect(saved.rounds[0].audioSource).toBeUndefined();
   expect(saved.rounds[0].previewProvider).toBeUndefined();
+  expect(saved.rounds[1]).toMatchObject({
+    youtubeId: '',
+    imageUrl: 'https://preview.test/louvre.png',
+    durationSeconds: 15,
+    question: 'Quel musée est représenté ?',
+    options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+    correctIndex: 0,
+    answerLabel: 'Paris — Louvre',
+  });
+  expect(saved.rounds[2]).toMatchObject({
+    youtubeId: '',
+    imageUrl: '',
+    durationSeconds: 15,
+    question: 'Quel musée est représenté ?',
+    options: ['Orsay', 'Louvre', 'Pompidou', 'Versailles'],
+    correctIndex: 0,
+    answerLabel: 'Paris — Orsay',
+  });
+  expect(saved.rounds[2].audioSource).toBeUndefined();
+  expect(saved.rounds[2].previewProvider).toBeUndefined();
 });

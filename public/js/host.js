@@ -1065,10 +1065,12 @@
     const opts = d?.options?.length ? d.options : ['', '', '', ''];
     const correct = d?.correctIndex ?? 0;
     const ytOpen = !!d?.youtube;
-    const imgOpen = !!d?.imageUrl;
+    const imageMissing = d?.imageMissing === true && !d?.imageUrl;
+    const imgOpen = !!d?.imageUrl || imageMissing;
     const block = document.createElement('div');
     block.className = 'builder-round';
     block.dataset.round = String(n);
+    if (imageMissing) block.dataset.imageMissing = '1';
     if (d?.previewTitle) block.dataset.previewTitle = d.previewTitle;
     if (d?.previewArtist) block.dataset.previewArtist = d.previewArtist;
     block.innerHTML =
@@ -1085,6 +1087,7 @@
       `<button type="button" class="btn btn--ghost btn--sm r-del" aria-label="Supprimer la manche" title="Supprimer">🗑️</button>` +
       `</div></div>` +
       `<p class="builder-round__problem" hidden></p>` +
+      `<p class="builder-round__warning" hidden></p>` +
       `<div class="editor-body">` +
       `<div class="editor-col editor-col--media">` +
       `<section class="panel round-section round-section--media">` +
@@ -1599,14 +1602,21 @@
     const ytProblem = youtubeBlockIntegrityProblem(block, r);
     if (ytProblem) problems.push(`vidéo YouTube : ${ytProblem}`);
     const ytWarning = youtubeBlockWarning(block, r);
+    // Une URL d'image valide fournie manuellement retire l'état « image manquante ».
+    if (block.dataset.imageMissing === '1' && /^https?:\/\/.+/i.test(r.image)) {
+      delete block.dataset.imageMissing;
+    }
+    const imageMissing = block.dataset.imageMissing === '1' && !r.image;
     const status = $('.builder-round__status', block);
     const meta = $('.builder-round__meta', block);
     const problemEl = $('.builder-round__problem', block);
+    const warningEl = $('.builder-round__warning', block);
     if (meta) {
       let source = 'Sans audio';
       if (r.audioSource === 'preview') source = `Extrait ${providerLabel(r.previewProvider)}`;
       else if (r.youtube) source = 'YouTube';
       else if (r.image) source = 'Image';
+      else if (imageMissing) source = 'Image manquante';
       meta.textContent = `${source} · ${formatRoundDuration(r.durationSeconds)}`;
     }
     if (status) {
@@ -1614,6 +1624,10 @@
         status.className = 'pill pill--warn builder-round__status';
         status.textContent = `⚠ À compléter${problems.length > 1 ? ` · ${problems.length}` : ''}`;
         status.title = problems.join(' · ');
+      } else if (imageMissing) {
+        status.className = 'pill pill--warn builder-round__status';
+        status.textContent = '⚠ Image manquante';
+        status.title = "Aucune image n'a pu être trouvée automatiquement — ajoute une URL d'image ou enregistre sans image.";
       } else if (ytWarning) {
         status.className = 'pill pill--warn builder-round__status';
         status.textContent = '⚠ Son non vérifié';
@@ -1624,9 +1638,11 @@
         status.title = 'Manche prête à être enregistrée';
       }
     }
-    block.classList.toggle('builder-round--ready', problems.length === 0 && !ytWarning);
+    const hasWarning = Boolean(ytWarning) || imageMissing;
+    block.classList.toggle('builder-round--ready', problems.length === 0 && !hasWarning);
     block.classList.toggle('builder-round--todo', problems.length > 0);
-    block.classList.toggle('builder-round--warn', problems.length === 0 && !!ytWarning);
+    block.classList.toggle('builder-round--warn', problems.length === 0 && hasWarning);
+    block.classList.toggle('builder-round--image-missing', imageMissing);
     if (problemEl) {
       if (problems.length) {
         problemEl.hidden = false;
@@ -1634,6 +1650,16 @@
       } else {
         problemEl.hidden = true;
         problemEl.textContent = '';
+      }
+    }
+    if (warningEl) {
+      if (imageMissing) {
+        warningEl.hidden = false;
+        warningEl.textContent =
+          "Image manquante : aucune image n'a pu être trouvée automatiquement. Ajoute une URL d'image ou enregistre la manche sans image.";
+      } else {
+        warningEl.hidden = true;
+        warningEl.textContent = '';
       }
     }
     renderYoutubeStatus(block, r);
@@ -1646,15 +1672,22 @@
   function refreshBuilderSummary() {
     const blocks = $$('.builder-round');
     let ready = 0;
-    let warnings = 0;
+    let blocking = 0;
+    let ytWarnings = 0;
+    let missingImages = 0;
     blocks.forEach((b) => {
       const probs = updateRoundStatus(b);
       const r = collectRound(b);
-      if (probs.length === 0 && !youtubeBlockWarning(b, r)) ready += 1;
-      if (probs.length === 0 && youtubeBlockWarning(b, r)) warnings += 1;
+      const imageMissing = b.classList.contains('builder-round--image-missing');
+      const ytWarn = !!youtubeBlockWarning(b, r);
+      if (probs.length > 0) blocking += 1;
+      else if (imageMissing) missingImages += 1;
+      else if (ytWarn) ytWarnings += 1;
+      else ready += 1;
     });
     const total = blocks.length;
     const todo = total - ready;
+    const warnings = ytWarnings + missingImages;
     const countEl = $('#builder-count');
     if (countEl) countEl.textContent = `${total} manche${total > 1 ? 's' : ''}`;
     const readyEl = $('#builder-ready');
@@ -1663,8 +1696,11 @@
     if (todoEl) {
       todoEl.hidden = todo === 0;
       const parts = [];
-      if (todo - warnings > 0) parts.push(`${Math.max(0, todo - warnings)} à compléter`);
-      if (warnings > 0) parts.push(`${warnings} non vérifiée${warnings > 1 ? 's' : ''}`);
+      if (blocking > 0) parts.push(`${blocking} à compléter`);
+      if (ytWarnings > 0) parts.push(`${ytWarnings} non vérifiée${ytWarnings > 1 ? 's' : ''}`);
+      if (missingImages > 0) {
+        parts.push(`${missingImages} image${missingImages > 1 ? 's' : ''} manquante${missingImages > 1 ? 's' : ''}`);
+      }
       todoEl.textContent = parts.join(' · ') || `${todo} à compléter`;
     }
     const titleVal = $('#quiz-title') ? $('#quiz-title').value.trim() : '';
@@ -1676,17 +1712,20 @@
     if (!titleVal) {
       msgTitle = 'Titre du quiz manquant';
       msgHint = "Donne un titre au quiz pour l'enregistrer.";
-    } else if (todo > 0) {
-      const blocking = Math.max(0, todo - warnings);
-      msgTitle = blocking > 0
-        ? `${blocking} manche${blocking > 1 ? 's' : ''} à compléter`
-        : `${warnings} son${warnings > 1 ? 's' : ''} YouTube non vérifié${warnings > 1 ? 's' : ''}`;
-      msgHint = blocking > 0
-        ? "Complète ou corrige les champs signalés avant d'enregistrer."
-        : "La lecture n'a pas pu être confirmée pour toutes les vidéos YouTube — tu peux quand même enregistrer.";
+    } else if (blocking > 0) {
+      msgTitle = `${blocking} manche${blocking > 1 ? 's' : ''} à compléter`;
+      msgHint = "Complète ou corrige les champs signalés avant d'enregistrer.";
     } else if (warnings > 0) {
-      msgTitle = `${warnings} son${warnings > 1 ? 's' : ''} YouTube non vérifié${warnings > 1 ? 's' : ''}`;
-      msgHint = 'Vérification incertaine (réseau/timeout) — tu peux enregistrer, mais teste avec ▶️ Aperçu.';
+      if (ytWarnings > 0 && missingImages > 0) {
+        msgTitle = `${ytWarnings} son${ytWarnings > 1 ? 's' : ''} YouTube non vérifié${ytWarnings > 1 ? 's' : ''} · ${missingImages} image${missingImages > 1 ? 's' : ''} manquante${missingImages > 1 ? 's' : ''}`;
+        msgHint = "La lecture n'a pas pu être confirmée pour toutes les vidéos YouTube et des images sont manquantes — tu peux quand même enregistrer.";
+      } else if (ytWarnings > 0) {
+        msgTitle = `${ytWarnings} son${ytWarnings > 1 ? 's' : ''} YouTube non vérifié${ytWarnings > 1 ? 's' : ''}`;
+        msgHint = "La lecture n'a pas pu être confirmée pour toutes les vidéos YouTube — tu peux quand même enregistrer.";
+      } else {
+        msgTitle = `${missingImages} image${missingImages > 1 ? 's' : ''} manquante${missingImages > 1 ? 's' : ''}`;
+        msgHint = "Ajoute les images manquantes dans l'éditeur — tu peux quand même enregistrer.";
+      }
     }
     if (sTitle) sTitle.textContent = msgTitle;
     if (sHint) sHint.textContent = msgHint;
@@ -1779,12 +1818,26 @@
     if (q) q.textContent = ($('.r-q', block)?.value || '').trim() || 'Nouvelle manche';
     const meta = $('.round-item__meta', item);
     if (meta) meta.textContent = $('.builder-round__meta', block)?.textContent || '';
+    const imageMissing = block.classList.contains('builder-round--image-missing');
+    const badge = $('.round-item__badge', item);
+    if (badge) badge.hidden = !imageMissing;
     const status = $('.round-item__status', item);
     if (status) {
       const ready = block.classList.contains('builder-round--ready');
-      status.className = `round-item__status ${ready ? 'is-ready' : 'is-todo'}`;
-      status.textContent = ready ? '✓' : '⚠';
-      status.setAttribute('aria-label', ready ? 'Prête' : 'À compléter');
+      const todo = block.classList.contains('builder-round--todo');
+      if (ready) {
+        status.className = 'round-item__status is-ready';
+        status.textContent = '✓';
+        status.setAttribute('aria-label', 'Prête');
+      } else if (imageMissing && !todo) {
+        status.className = 'round-item__status is-warn';
+        status.textContent = '⚠';
+        status.setAttribute('aria-label', 'Image manquante');
+      } else {
+        status.className = 'round-item__status is-todo';
+        status.textContent = '⚠';
+        status.setAttribute('aria-label', 'À compléter');
+      }
     }
     const num = $('.round-item__num', item);
     if (num) num.textContent = String(index + 1);
@@ -1809,8 +1862,13 @@
       q.className = 'round-item__q';
       const meta = document.createElement('span');
       meta.className = 'round-item__meta';
+      const badge = document.createElement('span');
+      badge.className = 'round-item__badge';
+      badge.hidden = true;
+      badge.textContent = 'Image manquante';
       body.appendChild(q);
       body.appendChild(meta);
+      body.appendChild(badge);
       const status = document.createElement('span');
       status.className = 'round-item__status';
       item.appendChild(num);
@@ -2487,7 +2545,7 @@
     const themeHint = $('#ai-theme-hint');
     if (themeHint) {
       themeHint.textContent = mediaMode === 'image'
-        ? "Aucune manche n'est créée sans image vérifiée : les images introuvables sont signalées à la place. Rien n'est enregistré sans ta relecture."
+        ? "Les manches sont conservées même si une image reste introuvable : un badge « Image manquante » te permet de la compléter dans l'éditeur. Rien n'est enregistré sans ta relecture."
         : "Aucune manche n'est créée sans extrait audio vérifié : les morceaux introuvables sont signalés à la place. Rien n'est enregistré sans ta relecture.";
     }
     const durationLabel = $('#ai-duration-label');
@@ -2522,6 +2580,25 @@
     if (sources.length) parts.push(sources.join(', '));
     if (body?.requestedCount && count < body.requestedCount) {
       parts.push(`${body.requestedCount} demandée${body.requestedCount > 1 ? 's' : ''}`);
+    }
+    const rounds = Array.isArray(body?.rounds) ? body.rounds : [];
+    const missingImages = Array.isArray(body?.missingImages) ? body.missingImages : [];
+    const missingRounds = Array.isArray(body?.rounds)
+      ? body.rounds
+          .map((r, i) => (r && r.imageMissing ? i + 1 : null))
+          .filter((n) => n !== null)
+      : [];
+    const missingNumbers = missingImages.length
+      ? Array.from(new Set(missingImages
+          .filter((m) => typeof m?.roundIndex === 'number')
+          .map((m) => m.roundIndex + 1))).sort((a, b) => a - b)
+      : missingRounds;
+    const missingCount = Math.max(missingImages.length, missingRounds.length);
+    if (missingCount > 0) {
+      const where = missingNumbers.length
+        ? ` (manche${missingNumbers.length > 1 ? 's' : ''} ${missingNumbers.join(', ')})`
+        : '';
+      parts.push(`${missingCount} image${missingCount > 1 ? 's' : ''} manquante${missingCount > 1 ? 's' : ''}${where}`);
     }
     const skipped = Array.isArray(body?.skipped) ? body.skipped : [];
     if (skipped.length) {
@@ -3103,6 +3180,7 @@
     const round = collectRound(block);
     if (block.dataset.previewTitle) round.previewTitle = block.dataset.previewTitle;
     if (block.dataset.previewArtist) round.previewArtist = block.dataset.previewArtist;
+    if (block.dataset.imageMissing === '1' && !round.image) round.imageMissing = true;
     return round;
   }
 
@@ -3159,6 +3237,7 @@
     (body.rounds || []).forEach((r) => addRoundBlock({
       youtube: r.youtube ?? r.youtubeId ?? '',
       imageUrl: r.imageUrl ?? r.image ?? '',
+      imageMissing: r.imageMissing === true,
       audioSource: r.audioSource ?? '',
       previewProvider: r.previewProvider ?? '',
       previewProviderId: r.previewProviderId ?? '',
@@ -3415,6 +3494,7 @@
     (rounds || []).forEach((r) => addRoundBlock({
       youtube: r.youtube ?? r.youtubeId ?? '',
       imageUrl: r.imageUrl ?? r.image ?? '',
+      imageMissing: r.imageMissing === true,
       audioSource: r.audioSource ?? '',
       previewProvider: r.previewProvider ?? '',
       previewProviderId: r.previewProviderId ?? '',
@@ -3510,9 +3590,13 @@
         }
       }
       const clientWarnings = [];
+      const missingImageRounds = [];
       blocks.forEach((block, i) => {
         const warning = youtubeBlockWarning(block, rounds[i]);
         if (warning) clientWarnings.push({ roundIndex: i, message: warning });
+        if (block.classList.contains('builder-round--image-missing') && !rounds[i].image) {
+          missingImageRounds.push(i + 1);
+        }
       });
       btn.textContent = '💾 Enregistrement…';
       const payload = { title, rounds };
@@ -3560,7 +3644,10 @@
       const warningText = warnings.length
         ? ` ⚠️ Son YouTube non vérifié — ${warnings.slice(0, 2).map((w) => `Manche ${w.roundIndex + 1} : ${w.message}`).join(' · ')}${warnings.length > 2 ? '…' : ''}`
         : '';
-      toast(`${editingId ? 'Quiz mis à jour !' : 'Quiz enregistré !'}${warningText}`, 'success');
+      const missingText = missingImageRounds.length
+        ? ` ⚠️ Image${missingImageRounds.length > 1 ? 's' : ''} manquante${missingImageRounds.length > 1 ? 's' : ''} — manche${missingImageRounds.length > 1 ? 's' : ''} ${missingImageRounds.join(', ')} (modifiable plus tard dans l'éditeur).`
+        : '';
+      toast(`${editingId ? 'Quiz mis à jour !' : 'Quiz enregistré !'}${warningText}${missingText}`, 'success');
       if (!editingId) rotateDraftId();
       setBuilderOpen(false);
       resetBuilder();
