@@ -767,6 +767,50 @@ describe('Exclusivité média — indice image vs blindtest audio (Socket.IO)', 
     expect(publicRound.imageUrl).toBe('https://example.com/indice.jpg');
     expect(publicRound.audioYoutubeId).toBeUndefined();
   });
+
+  it('joue une manche sans audio ni image comme un quiz pur (réponse et score)', async () => {
+    const owner = await server.quizRepo.getUserByUsername('admin');
+    const quiz = await server.quizRepo.create(owner!.id, 'Quiz pur', [
+      {
+        youtubeId: '',
+        imageUrl: '',
+        startSeconds: 0,
+        durationSeconds: 30,
+        question: 'Quelle est la capitale de la France ?',
+        options: ['Paris', 'Lyon', 'Marseille', 'Bordeaux'],
+        correctIndex: 0,
+        answerLabel: 'Paris',
+      } as any,
+    ]);
+    const host = connectHost();
+    await once(host, 'connect');
+    host.emit('host:createRoom', { quizId: quiz.id });
+    const created = await once<any>(host, 'host:roomCreated');
+    const alice = connect();
+    alice.emit('player:join', { code: created.code, pseudo: 'Alice' });
+    const joined = await once<any>(alice, 'player:joined');
+
+    const started = once<any>(alice, 'player:roundStarted');
+    host.emit('host:startRound');
+    await once<any>(host, 'host:roundStarted');
+    host.emit('host:clipStarted');
+    const { publicRound } = await started;
+    expect(publicRound.question).toBe('Quelle est la capitale de la France ?');
+    expect(publicRound.options).toEqual(['Paris', 'Lyon', 'Marseille', 'Bordeaux']);
+    expect(publicRound.imageUrl).toBeUndefined();
+    expect(publicRound.audioYoutubeId).toBeUndefined();
+
+    alice.emit('player:answer', { optionIndex: 0 });
+    await once(alice, 'player:answerAccepted');
+    const resultP = once<any>(alice, 'round:result');
+    host.emit('host:endRound');
+    const result = await resultP;
+    expect(result.correctIndex).toBe(0);
+    expect(result.results[joined.playerId].correct).toBe(true);
+    expect(result.results[joined.playerId].pointsAwarded).toBeGreaterThan(0);
+    expect(result.leaderboard[0].pseudo).toBe('Alice');
+    host.emit('host:endGame');
+  });
 });
 
 describe('Import YouTube — désactivé (pas de clé)', () => {
