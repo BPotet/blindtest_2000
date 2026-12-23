@@ -508,7 +508,7 @@ test('applique l harmonisation d une proposition film complétée dans le DOM sa
       'Rogue One: A Star Wars Story',
     ],
     correctIndex: 0,
-    answerLabel: "L'Empire contre-attaque — The Imperial March",
+    answerLabel: "Star Wars, épisode V : L'Empire contre-attaque — The Imperial March (John Williams)",
   };
   let savePosts = 0;
   page.on('request', (req) => {
@@ -557,7 +557,7 @@ test('applique l harmonisation d une proposition film complétée dans le DOM sa
   await openBuilderWithRound(page, 'Blindtest science-fiction');
   const block = page.locator('.builder-round').first();
   await block.locator('.r-q').fill('De quel film provient cette musique ?');
-  await block.locator('.r-answer').fill("L'Empire contre-attaque — The Imperial March");
+  await block.locator('.r-answer').fill("Star Wars, épisode V : L'Empire contre-attaque — The Imperial March (John Williams)");
   const incomplete = [
     "L'Empire contre-attaque",
     'Star Wars, épisode IV : Un nouvel espoir',
@@ -568,12 +568,12 @@ test('applique l harmonisation d une proposition film complétée dans le DOM sa
     await block.locator('.r-opt').nth(i).fill(incomplete[i]);
   }
 
-  await page.fill('#ai-chat-input', "Repasse sur toutes les propositions pour t'aligner");
+  await page.fill('#ai-chat-input', "Repasse un peu sur toutes les propositions pour t'aligner, genre là sur l'empire contre attaque c'est pas très correct");
   await page.click('#ai-chat-send');
   await expect(page.locator('.ai-chat__bubble--assistant')).toContainText("J'ai complété le titre du film");
   await expect(page.locator('#ai-chat-status')).toContainText('Brouillon mis à jour');
   await expect(block.locator('.r-opt').nth(0)).toHaveValue("Star Wars, épisode V : L'Empire contre-attaque");
-  await expect(block.locator('.r-answer')).toHaveValue("L'Empire contre-attaque — The Imperial March");
+  await expect(block.locator('.r-answer')).toHaveValue("Star Wars, épisode V : L'Empire contre-attaque — The Imperial March (John Williams)");
   expect(savePosts).toBe(0);
 
   // Le serveur/LLM répond ensuite un texte mensonger avec changed:false :

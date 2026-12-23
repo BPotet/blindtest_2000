@@ -1173,16 +1173,25 @@ export class AiQuizChat {
             nextImage = '';
           }
         }
+        const nextQuestion = (patch.question ?? current.question).trim();
+        const nextCategory = expectedAnswerCategory(nextQuestion);
+        // Pour une question qui attend une œuvre (film, série, jeu…), la partie
+        // gauche de answerLabel (« Réponse attendue — Titre du morceau ») n'est
+        // pas un nom d'artiste : ne jamais s'en servir pour rogner les options.
+        const labelLeftIsArtist = nextCategory === null || nextCategory === 'artist';
         const currentArtist =
-          (current.previewArtist || '').trim() || splitAnswerLabel(current.answerLabel).artist;
+          (current.previewArtist || '').trim() ||
+          (labelLeftIsArtist ? splitAnswerLabel(current.answerLabel).artist : '');
         const nextLabel = (patch.answerLabel !== undefined ? patch.answerLabel : current.answerLabel).trim();
-        const nextLabelArtist =
-          patch.answerLabel !== undefined ? splitAnswerLabel(patch.answerLabel).artist : '';
         const optionsProvided = patch.options !== undefined;
         const correctIndexChanged =
           patch.correctIndex !== undefined && patch.correctIndex !== current.correctIndex;
         const answerLabelChanged =
           patch.answerLabel !== undefined && patch.answerLabel.trim() !== current.answerLabel.trim();
+        const nextLabelArtist =
+          patch.answerLabel !== undefined && answerLabelChanged && labelLeftIsArtist
+            ? splitAnswerLabel(patch.answerLabel).artist
+            : '';
         let nextOptions = current.options.slice();
         if (optionsProvided) {
           const trimmed = patch.options!.map((option) => option.trim());
@@ -1202,7 +1211,6 @@ export class AiQuizChat {
         const optionsChanged =
           nextOptions.length !== current.options.length ||
           nextOptions.some((option, i) => option !== current.options[i]);
-        const nextQuestion = (patch.question ?? current.question).trim();
         const questionTouched =
           patch.question !== undefined && nextQuestion !== current.question.trim();
         // Un update qui ne change aucun champ QCM (par exemple une simple

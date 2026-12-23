@@ -246,16 +246,31 @@ function artistMatches(candidateArtist: string, resolvedArtist: string): boolean
 // formatée (ex. « Édith Piaf — La vie en rose », « Queen - Bohemian Rhapsody »).
 const ARTIST_OPTION_SEPARATOR_RE = /\s*(?:—|–|\||:)\s*|\s+-\s+/;
 
+function sameArtistTokens(a: string, b: string): boolean {
+  const aTokens = tokenList(a);
+  const bTokens = tokenList(b);
+  if (aTokens.length === 0 || aTokens.length !== bTokens.length) return false;
+  const bSet = new Set(bTokens);
+  return aTokens.every((token) => bSet.has(token));
+}
+
 /** Retire un préfixe « Artiste — » / « Artiste - » quand il correspond à l'artiste donné. */
 function stripArtistPrefix(option: string, artist: string): string {
   const trimmed = String(option ?? '').trim();
   const cleanArtist = String(artist ?? '').trim();
   if (!trimmed || !cleanArtist) return trimmed;
+  // Une option qui EST déjà l'artiste (ou un titre d'œuvre complet comme
+  // « Star Wars, épisode V : L'Empire contre-attaque ») ne doit jamais être
+  // réduite à la partie après un séparateur interne (le « : » du titre).
+  if (normalizePreviewText(trimmed) === normalizePreviewText(cleanArtist)) return trimmed;
   const match = ARTIST_OPTION_SEPARATOR_RE.exec(trimmed);
   if (!match || match.index <= 0) return trimmed;
   const prefix = trimmed.slice(0, match.index).trim();
   const rest = trimmed.slice(match.index + match[0].length).trim();
-  if (prefix && rest && artistMatches(cleanArtist, prefix)) return rest;
+  // Le préfixe doit couvrir exactement l'artiste (pas seulement en être un
+  // sous-ensemble : « Star Wars, épisode V » n'est pas l'artiste
+  // « Star Wars, épisode V : L'Empire contre-attaque »).
+  if (prefix && rest && sameArtistTokens(prefix, cleanArtist)) return rest;
   return trimmed;
 }
 

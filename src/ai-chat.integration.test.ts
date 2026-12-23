@@ -629,6 +629,7 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
     | 'game_question_complete'
     | 'game_question_incoherent'
     | 'film_harmonize'
+    | 'film_harmonize_same_label'
     | 'film_harmonize_lie'
     | 'film_harmonize_partial';
   const llmFetch = vi.fn();
@@ -672,6 +673,28 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
                   'Star Wars, épisode VI : Le Retour du Jedi',
                   'Rogue One: A Star Wars Story',
                 ],
+              },
+            },
+          ],
+        });
+      }
+      if (llmMode === 'film_harmonize_same_label') {
+        return llmReply({
+          reply: "J'ai harmonisé les propositions de la manche 2.",
+          operations: [
+            {
+              op: 'update',
+              index: 1,
+              patch: {
+                options: [
+                  "Star Wars, épisode V : L'Empire contre-attaque",
+                  'Star Wars, épisode IV : Un nouvel espoir',
+                  'Star Wars, épisode VI : Le Retour du Jedi',
+                  'Rogue One: A Star Wars Story',
+                ],
+                // Réponse révélée inchangée mais répétée dans le patch (cas réel).
+                answerLabel:
+                  "Star Wars, épisode V : L'Empire contre-attaque — The Imperial March (John Williams)",
               },
             },
           ],
@@ -774,12 +797,15 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
       correctIndex: 0,
     });
 
+  const ownerFilmLabel =
+    "Star Wars, épisode V : L'Empire contre-attaque — The Imperial March (John Williams)";
+
   const filmRound = (providerId = '781') =>
     draftRound({
       previewProviderId: providerId,
       previewTitle: 'The Imperial March',
       previewArtist: 'John Williams',
-      answerLabel: "L'Empire contre-attaque — The Imperial March",
+      answerLabel: ownerFilmLabel,
       question: 'De quel film provient cette musique ?',
       options: [
         "L'Empire contre-attaque",
@@ -787,6 +813,16 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
         'Star Wars, épisode VI : Le Retour du Jedi',
         'Rogue One: A Star Wars Story',
       ],
+      correctIndex: 0,
+    });
+
+  const fillerRound = (index: number) =>
+    draftRound({
+      previewProviderId: `790-${index}`,
+      previewTitle: `Titre ${index}`,
+      previewArtist: `Artiste ${index}`,
+      answerLabel: `Artiste ${index} — Titre ${index}`,
+      options: [`Titre ${index}`, `Leurre A ${index}`, `Leurre B ${index}`, `Leurre C ${index}`],
       correctIndex: 0,
     });
 
@@ -871,11 +907,45 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
         'Rogue One: A Star Wars Story',
       ],
       correctIndex: 0,
-      answerLabel: "L'Empire contre-attaque — The Imperial March",
+      answerLabel: ownerFilmLabel,
       previewProviderId: '781',
       previewTitle: 'The Imperial March',
     });
     expect(applied.reply).not.toMatch(/Aucune modification/);
+    expect(previewFetch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+
+    // Cas réel owner : 40 manches, manche 2 ciblée, answerLabel complet répété
+    // dans le patch — l'opération doit s'appliquer, pas devenir un no-op silencieux.
+    const rounds = Array.from({ length: 40 }, (_, i) => (i === 1 ? filmRound('781') : fillerRound(i)));
+    llmMode = 'film_harmonize_same_label';
+    const sameLabelRes = await chat({
+      message:
+        "Repasse un peu sur toutes les propositions pour t'aligner, genre là sur l'empire contre attaque c'est pas très correct",
+      draft: {
+        title: 'Blindtest science-fiction : jeux vidéo, films, séries et animés',
+        theme: 'sci-fi',
+        rounds,
+      },
+    });
+    expect(sameLabelRes.status).toBe(200);
+    const sameLabel = (await sameLabelRes.json()) as any;
+    expect(sameLabel.changed).toBe(true);
+    expect(sameLabel.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(sameLabel.skipped).toEqual([]);
+    expect(sameLabel.count).toBe(40);
+    expect(sameLabel.rounds[1]).toMatchObject({
+      options: [
+        "Star Wars, épisode V : L'Empire contre-attaque",
+        'Star Wars, épisode IV : Un nouvel espoir',
+        'Star Wars, épisode VI : Le Retour du Jedi',
+        'Rogue One: A Star Wars Story',
+      ],
+      correctIndex: 0,
+      answerLabel: ownerFilmLabel,
+      previewProviderId: '781',
+    });
+    expect(sameLabel.reply).not.toMatch(/Aucune modification/);
     expect(previewFetch).not.toHaveBeenCalled();
     expect(youtubeSearch).not.toHaveBeenCalled();
 
@@ -897,6 +967,41 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
     expect(partial.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
     expect(partial.reply).toMatch(/1 manche non modifiée/);
     expect(partial.reply).not.toContain("J'ai harmonisé toutes les propositions");
+  });
+
+  it('applique de bout en bout la demande simple ciblée « mets le titre complet pour L’Empire contre-attaque »', async () => {
+    llmMode = 'film_harmonize';
+    const original = filmRound('784');
+    const res = await chat({
+      message: "mets le titre complet pour L'Empire contre-attaque",
+      draft: { title: 'Blindtest science-fiction', theme: 'sci-fi', rounds: [original] },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.changed).toBe(true);
+    expect(body.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(body.skipped).toEqual([]);
+    expect(body.rounds[0]).toMatchObject({
+      question: 'De quel film provient cette musique ?',
+      options: [
+        "Star Wars, épisode V : L'Empire contre-attaque",
+        'Star Wars, épisode IV : Un nouvel espoir',
+        'Star Wars, épisode VI : Le Retour du Jedi',
+        'Rogue One: A Star Wars Story',
+      ],
+      correctIndex: 0,
+      answerLabel: ownerFilmLabel,
+      previewProviderId: '784',
+      previewTitle: 'The Imperial March',
+    });
+    expect(body.reply).not.toMatch(/Aucune modification/);
+    expect(previewFetch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+    // Le contexte envoyé au LLM contient bien l'état complet et exact de la manche.
+    const llmBody = JSON.parse(String((llmFetch.mock.calls[0] as any)[1].body));
+    const userPrompt = String(llmBody.messages.at(-1).content);
+    expect(userPrompt).toContain("L'Empire contre-attaque");
+    expect(userPrompt).toContain(ownerFilmLabel);
   });
 });
 

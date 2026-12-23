@@ -1321,6 +1321,169 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(result.reply).not.toMatch(/Aucune modification/);
   });
 
+  it('applique la harmonisation réelle de la manche 2 sur 40 manches même avec answerLabel complet et patch identical', async () => {
+    const ownerLabel =
+      "Star Wars, épisode V : L'Empire contre-attaque — The Imperial March (John Williams)";
+    const fullTitle = "Star Wars, épisode V : L'Empire contre-attaque";
+    const expectedOptions = [
+      fullTitle,
+      'Star Wars, épisode IV : Un nouvel espoir',
+      'Star Wars, épisode VI : Le Retour du Jedi',
+      'Rogue One: A Star Wars Story',
+    ];
+    const filler = (i: number) =>
+      draftRound({
+        previewProviderId: `4100-${i}`,
+        previewTitle: `Titre ${i}`,
+        previewArtist: `Artiste ${i}`,
+        answerLabel: `Artiste ${i} — Titre ${i}`,
+        question: 'Quel est ce morceau ?',
+        options: [`Titre ${i}`, `Leurre A ${i}`, `Leurre B ${i}`, `Leurre C ${i}`],
+        correctIndex: 0,
+      });
+    const makeTarget = (withArtist: boolean) =>
+      draftRound({
+        previewProviderId: '4004',
+        previewTitle: 'The Imperial March',
+        ...(withArtist ? { previewArtist: 'John Williams' } : {}),
+        answerLabel: ownerLabel,
+        question: 'De quel film provient cette musique ?',
+        options: [
+          "L'Empire contre-attaque",
+          'Star Wars, épisode IV : Un nouvel espoir',
+          'Star Wars, épisode VI : Le Retour du Jedi',
+          'Rogue One: A Star Wars Story',
+        ],
+        correctIndex: 0,
+      });
+    const run = async (withArtist: boolean, includeAnswerLabelInPatch: boolean) => {
+      const target = makeTarget(withArtist);
+      const rounds = Array.from({ length: 40 }, (_, i) => (i === 1 ? target : filler(i)));
+      const patch: Record<string, unknown> = { options: expectedOptions };
+      if (includeAnswerLabelInPatch) patch.answerLabel = ownerLabel;
+      const llmFetch = vi.fn(async () =>
+        llmReply({
+          reply: "J'ai harmonisé les propositions de la manche 2.",
+          operations: [{ op: 'update', index: 1, patch }],
+        }),
+      );
+      const previewService = new PreviewService({
+        fetchFn: previewFetch({}) as unknown as typeof fetch,
+        cacheTtlMs: 0,
+      });
+      const chat = new AiQuizChat({
+        youtubeValidator: ACCEPT_YOUTUBE,
+        apiKey: 'sk-test',
+        baseUrl: 'https://llm.test/v1',
+        fetchFn: llmFetch as unknown as typeof fetch,
+        previewService,
+        maxRetries: 0,
+      });
+      return chat.chat({
+        message:
+          "Repasse un peu sur toutes les propositions pour t'aligner, genre là sur l'empire contre attaque c'est pas très correct",
+        draft: emptyDraft(rounds, 'Blindtest science-fiction : jeux vidéo, films, séries et animés'),
+      });
+    };
+
+    // Cas 1 : answerLabel inchangé mais répété dans le patch, avec previewArtist.
+    const withArtist = await run(true, true);
+    expect(withArtist.changed).toBe(true);
+    expect(withArtist.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(withArtist.skipped).toEqual([]);
+    expect(withArtist.count).toBe(40);
+    expect(withArtist.rounds[1]).toMatchObject({
+      options: expectedOptions,
+      correctIndex: 0,
+      answerLabel: ownerLabel,
+      previewArtist: 'John Williams',
+    });
+    expect(withArtist.reply).toContain("J'ai harmonisé");
+    expect(withArtist.reply).not.toMatch(/Aucune modification/);
+
+    // Cas 2 : draft sans previewArtist et patch sans answerLabel (fallback de
+    // l'artiste depuis answerLabel = titre complet du film).
+    const withoutArtist = await run(false, false);
+    expect(withoutArtist.changed).toBe(true);
+    expect(withoutArtist.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(withoutArtist.skipped).toEqual([]);
+    expect(withoutArtist.rounds[1]).toMatchObject({
+      options: expectedOptions,
+      correctIndex: 0,
+      answerLabel: ownerLabel,
+    });
+  });
+
+  it('applique une demande simple ciblée « mets le titre complet pour L’Empire contre-attaque » de bout en bout', async () => {
+    const ownerLabel =
+      "Star Wars, épisode V : L'Empire contre-attaque — The Imperial March (John Williams)";
+    const target = draftRound({
+      previewProviderId: '4005',
+      previewTitle: 'The Imperial March',
+      previewArtist: 'John Williams',
+      answerLabel: ownerLabel,
+      question: 'De quel film provient cette musique ?',
+      options: [
+        "L'Empire contre-attaque",
+        'Star Wars, épisode IV : Un nouvel espoir',
+        'Star Wars, épisode VI : Le Retour du Jedi',
+        'Rogue One: A Star Wars Story',
+      ],
+      correctIndex: 0,
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai remplacé « L'Empire contre-attaque » par son titre complet.",
+        operations: [
+          {
+            op: 'update',
+            index: 0,
+            patch: {
+              options: [
+                "Star Wars, épisode V : L'Empire contre-attaque",
+                'Star Wars, épisode IV : Un nouvel espoir',
+                'Star Wars, épisode VI : Le Retour du Jedi',
+                'Rogue One: A Star Wars Story',
+              ],
+            },
+          },
+        ],
+      }),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message: "mets le titre complet pour L'Empire contre-attaque",
+      draft: emptyDraft([target], 'Blindtest science-fiction'),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(result.skipped).toEqual([]);
+    expect(result.rounds[0]).toMatchObject({
+      options: [
+        "Star Wars, épisode V : L'Empire contre-attaque",
+        'Star Wars, épisode IV : Un nouvel espoir',
+        'Star Wars, épisode VI : Le Retour du Jedi',
+        'Rogue One: A Star Wars Story',
+      ],
+      correctIndex: 0,
+      answerLabel: ownerLabel,
+    });
+    expect(result.reply).not.toMatch(/Aucune modification/);
+  });
+
   it('donne un bilan honnête en cas de succès partiel (appliqué + écarté)', async () => {
     const filmRound = draftRound({
       previewProviderId: '4002',

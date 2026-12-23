@@ -5,6 +5,7 @@ import {
   NoRoundsGeneratedError,
   resolveAiGenerationConfig,
   previewMatchesCandidate,
+  normalizeOptionsTitlesOnly,
   parseLlmResponse,
   DEFAULT_OPENAI_MODEL,
   DEFAULT_OPENAI_BASE_URL,
@@ -368,6 +369,22 @@ describe('QuizGenerator — résolution des extraits', () => {
       expect(round.previewArtist).toBe('Queen');
       expect(round.previewUrl).toBe('https://audio-ssl.itunes.apple.com/preview.m4a');
     }
+  });
+
+  it('ne réduit jamais un titre d’œuvre complet à son sous-titre quand l’artiste vaut ce titre complet', () => {
+    const options = [
+      "Star Wars, épisode V : L'Empire contre-attaque",
+      'Star Wars, épisode IV : Un nouvel espoir',
+      'Star Wars, épisode VI : Le Retour du Jedi',
+      'Rogue One: A Star Wars Story',
+    ];
+    expect(
+      normalizeOptionsTitlesOnly(options, ["Star Wars, épisode V : L'Empire contre-attaque"]),
+    ).toEqual(options);
+    // Le retrait légitime d'un vrai préfixe « Artiste — Titre » reste actif.
+    expect(normalizeOptionsTitlesOnly(['Édith Piaf — La vie en rose'], ['Édith Piaf'])).toEqual([
+      'La vie en rose',
+    ]);
   });
 
   it('bascule sur Deezer quand iTunes ne renvoie rien', async () => {
