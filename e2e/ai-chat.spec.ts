@@ -1237,3 +1237,57 @@ test('affiche une raison précise, le code et la référence de logs sans interp
   expect(calls).toHaveLength(1);
   expect(calls[0].scope).toMatch(/^draft:[A-Za-z0-9_-]+$/);
 });
+
+test('réponse vide du LLM : message clair, demande et pendingTurn conservés sans faux message assistant', async ({ page }) => {
+  const requestId = 'ai-0123456789abcdef';
+  const message = 'Repasse sur les questions du quiz';
+  const sessionPosts: any[] = [];
+  await page.route('**/api/ai-chat/session', async (route) => {
+    if (route.request().method() === 'POST') sessionPosts.push(route.request().postDataJSON());
+    await route.continue();
+  });
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    await route.fulfill({
+      status: 502,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        error: 'ai_chat_failed',
+        code: 'llm_empty_response',
+        failureType: 'llm_empty_response',
+        requestId,
+        message: "Le service d'IA n'a pas répondu (réponse vide), réessaie dans un instant.",
+      }),
+    });
+  });
+
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Quiz réponse vide');
+  await page.fill('#ai-chat-input', message);
+  await page.click('#ai-chat-send');
+
+  const error = page.locator('#ai-chat-error');
+  await expect(error).toBeVisible();
+  await expect(error).toContainText(
+    "Le service d'IA n'a pas répondu (réponse vide), réessaie dans un instant.",
+  );
+  await expect(error).toContainText('Code : llm_empty_response.');
+  await expect(error).toContainText(`Réf. logs : ${requestId}.`);
+  await expect(page.locator('#ai-chat-input')).toHaveValue(message);
+  await expect(page.locator('#ai-chat-input')).toBeEnabled();
+  await expect(page.locator('#ai-chat-send')).toBeEnabled();
+  await expect(page.locator('#ai-chat-status')).toHaveText('');
+  await expect(page.locator('.ai-chat__bubble--user')).toHaveCount(0);
+  await expect(page.locator('.ai-chat__bubble--assistant')).toHaveCount(0);
+  await expect(page.locator('.builder-round')).toHaveCount(1);
+  await expect(page.locator('.builder-round').first().locator('.r-opt').first()).toHaveValue('Alpha');
+
+  const pendingPost = sessionPosts.find((payload) => payload?.pendingTurn === message);
+  expect(pendingPost).toBeTruthy();
+  const scope = String(pendingPost.scope);
+  const session = await page.evaluate(async (currentScope) => {
+    const res = await fetch(`/api/ai-chat/session?scope=${encodeURIComponent(currentScope)}`);
+    return res.json();
+  }, scope);
+  expect(session.pendingTurn).toBe(message);
+  expect(session.messages).toEqual([]);
+});
