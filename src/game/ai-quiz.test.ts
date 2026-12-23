@@ -329,6 +329,9 @@ describe('QuizGenerator — résolution des extraits', () => {
     expect(body.messages[0].content).toMatch(/intitulé complet/i);
     expect(body.messages[0].content).toContain("Tron : L'héritage");
     expect(body.messages[0].content).toMatch(/L'héritage.*seul/i);
+    expect(body.messages[0].content).toContain('X-Files : Aux frontières du réel');
+    expect(body.messages[0].content).toMatch(/Aux frontières du réel.*seul/i);
+    expect(body.messages[0].content).toMatch(/jamais la partie située après/i);
     expect(body.messages[1].content).toContain('Années 70');
     expect(body.messages[1].content).toContain('"mode":"theme"');
   });
@@ -1043,6 +1046,7 @@ describe('QuizGenerator — manches image sans audio', () => {
     expect(body.messages[0].content).toMatch(/SANS AUDIO/);
     expect(body.messages[0].content).toMatch(/intitulé complet/i);
     expect(body.messages[0].content).toContain("Tron : L'héritage");
+    expect(body.messages[0].content).toContain('X-Files : Aux frontières du réel');
     expect(body.messages[1].content).toContain('"mediaMode":"image"');
   });
 

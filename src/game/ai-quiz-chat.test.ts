@@ -355,6 +355,9 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(body.messages[0].content).toMatch(/intitulé complet/i);
     expect(body.messages[0].content).toContain("Tron : L'héritage");
     expect(body.messages[0].content).toMatch(/L'héritage.*seul/i);
+    expect(body.messages[0].content).toContain('X-Files : Aux frontières du réel');
+    expect(body.messages[0].content).toMatch(/Aux frontières du réel.*seul/i);
+    expect(body.messages[0].content).toMatch(/jamais la partie située après/i);
     expect(body.messages.at(-1).content).toMatch(/Brouillon courant/);
     expect(result.rounds[0].options).toEqual([
       'Bohemian Rhapsody',
