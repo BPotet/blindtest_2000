@@ -1476,6 +1476,7 @@ const CHAT_SYSTEM_PROMPT = [
   "- Distingue bien : une simple reformulation qui ne change pas le type de réponse attendu (par exemple « quel est ce morceau ? » → « ce thème est tiré d'un jeu vidéo : quel est ce morceau ? ») ne touche qu'à `question` et conserve les options ; une demande qui change le type de réponse attendu (par exemple « de quel jeu vidéo provient ce thème ? » au lieu de « quel est ce morceau ? ») exige de remplacer les options par 4 réponses du nouveau type et d'ajuster correctIndex/answerLabel en cohérence.",
   "Si patch.options est fourni sans answerLabel, conserve la proposition correcte telle que demandée sans la réécrire avec l'ancien answerLabel ; si patch.answerLabel est fourni, il remplace la réponse révélée sans être réinjecté dans les options.",
   "- Ne fournis jamais d'URL audio ou vidéo : le serveur résout et vérifie lui-même chaque source audio. Pour une manche image sans audio, tu peux fournir imageUrl (URL d'image http(s) directe) ou imageQuery (recherche d'image libre), que le serveur valide strictement avant application.",
+  "- imageQuery doit rester court et simple (2 à 5 mots, sans nom de réalisateur ni année, sans ponctuation complexe) pour faciliter la recherche d'image libre : par exemple « Terminator film », « Tron Legacy film » ou « Tour Eiffel Paris ». Le serveur essaie aussi automatiquement le titre seul.",
   "- Une manche image est SANS AUDIO (youtube vide, aucun extrait audio/preview). L'image est un indice visuel affiché flouté ; elle ne doit pas contenir le texte de la réponse, le titre ni answerLabel.",
   "- Pour ajouter ou remplacer une manche image complète, fournis question + 4 options distinctes + correctIndex + answerLabel cohérents + imageUrl/imageQuery. Pour retirer l'image d'une manche (manche texte/quiz pur), utilise update avec patch.image: \"\" (ou imageUrl/imageQuery vide).",
   "- Si la manche ciblée contient déjà un extrait audio, ne lui ajoute pas d'image : l'indice visuel n'est pas affiché sur les manches audio. Pour la transformer en manche visuelle sans audio, utilise replace avec un round image complet ; le serveur appliquera la conversion ou signalera l'image comme non appliquée.",
@@ -1777,17 +1778,61 @@ export function replyClaimsModification(reply: string): boolean {
   return MODIFICATION_CLAIM_RE.test(text) || MODIFICATION_PASSIVE_RE.test(text);
 }
 
+function imageFailureHint(skip: SkippedCandidate): string | null {
+  if (skip.reason !== 'image_unavailable') return null;
+  const detail = skip.detail ?? '';
+  const code = skip.failureCode ?? '';
+  if (
+    code === 'rate_limited' ||
+    /HTTP\s*429|limit[ée]e par le fournisseur|temporairement limit[ée]e|momentan[ée]ment indisponible|trop de requ[êe]tes/i.test(
+      detail,
+    )
+  ) {
+    return 'recherche limitée par le fournisseur, réessaie dans un instant';
+  }
+  if (
+    code === 'timeout' ||
+    /n['’]a pas r[ée]pondu [àa] temps|d[ée]pass[ée] le temps/i.test(detail)
+  ) {
+    return 'recherche trop lente, réessaie dans un instant';
+  }
+  if (code === 'no_result') return 'aucune image libre trouvée';
+  if (/extrait audio/i.test(detail)) return null;
+  if (code === 'blocked_url' || /\brefus[ée]e\b/i.test(detail)) return 'URL refusée';
+  if (code === 'not_image') return 'ressource non compatible';
+  if (code === 'too_large') return 'image trop volumineuse';
+  if (code === 'invalid_url') return 'URL invalide';
+  const httpStatus = detail.match(/HTTP\s*(\d{3})/i);
+  if (code === 'unreachable' && httpStatus) {
+    return httpStatus[1].startsWith('5')
+      ? "service d'images momentanément indisponible, réessaie dans un instant"
+      : `image inaccessible (HTTP ${httpStatus[1]})`;
+  }
+  return null;
+}
+
 function skippedNote(skipped: SkippedCandidate[]): string {
   if (skipped.length === 0) return '';
+  const allImage = skipped.every((s) => s.reason === 'image_unavailable');
+  // Pour des images écartées (souvent plusieurs manches en série), on détaille
+  // jusqu'à 6 manches avec leur numéro et la cause pour rester actionnable.
+  const maxDetails = allImage ? 6 : 3;
   const details = skipped
-    .slice(0, 3)
+    .slice(0, maxDetails)
     .map((s) => {
       const name = `${s.artist ? `${s.artist} — ` : ''}${s.title}`;
       if (s.reason === 'incoherent_round' && s.detail) return `${name} (${s.detail})`;
+      if (s.reason === 'image_unavailable') {
+        const hint = imageFailureHint(s);
+        const label = hint
+          ? `${skipReasonLabel(s.reason)} : ${hint}`
+          : skipReasonLabel(s.reason);
+        const where = s.roundIndex !== undefined ? `manche ${s.roundIndex + 1}, ` : '';
+        return `${where}${name} (${label})`;
+      }
       return `${name} (${skipReasonLabel(s.reason)})`;
     })
     .join(' · ');
-  const allImage = skipped.every((s) => s.reason === 'image_unavailable');
   const allIncoherent = skipped.every((s) => s.reason === 'incoherent_round');
   const plural = skipped.length > 1;
   const noun = allImage
@@ -1802,7 +1847,7 @@ function skippedNote(skipped: SkippedCandidate[]): string {
       : `non ajouté${plural ? 's' : ''}`;
   return (
     ` ${skipped.length} ${noun} ${verb} ` +
-    `: ${details}${skipped.length > 3 ? '…' : ''}.`
+    `: ${details}${skipped.length > maxDetails ? '…' : ''}.`
   );
 }
 
@@ -2164,6 +2209,7 @@ export class AiQuizChat {
           artist: skip.artist,
           reason: skip.reason,
           detail: skip.detail,
+          ...(skip.failureCode ? { failureCode: skip.failureCode } : {}),
           roundCount: rounds.length,
           operationCount: parsed.operations.length,
         },
@@ -2261,8 +2307,12 @@ export class AiQuizChat {
                 onAttempt: attemptLog,
               });
           if (resolved.skip) {
-            skipped.push(resolved.skip);
-            logSkipped(resolved.skip, { operation: 'add', operationIndex: opIndex });
+            const skip: SkippedCandidate = {
+              ...resolved.skip,
+              ...(resolved.skip.roundIndex === undefined ? { roundIndex: rounds.length } : {}),
+            };
+            skipped.push(skip);
+            logSkipped(skip, { operation: 'add', operationIndex: opIndex, roundIndex: rounds.length });
             continue;
           }
           if (resolved.round) {
@@ -2395,8 +2445,12 @@ export class AiQuizChat {
               onAttempt: attemptLog,
             });
         if (resolved.skip) {
-          skipped.push(resolved.skip);
-          logSkipped(resolved.skip, {
+          const skip: SkippedCandidate = {
+            ...resolved.skip,
+            ...(resolved.skip.roundIndex === undefined ? { roundIndex: op.index } : {}),
+          };
+          skipped.push(skip);
+          logSkipped(skip, {
             operation: 'replace',
             operationIndex: opIndex,
             roundIndex: op.index,
@@ -2452,6 +2506,8 @@ export class AiQuizChat {
                 reason: 'image_unavailable',
                 detail:
                   "La manche contient un extrait audio : l'indice visuel n'est pas affiché sur les manches audio. Utilise replace pour une manche visuelle sans audio ou retire d'abord l'audio.",
+                failureCode: 'audio_round',
+                roundIndex: op.index,
               };
               logAttempt(opIndex, 'update', op.index)({
                 stage: 'image_validate',
@@ -2469,9 +2525,12 @@ export class AiQuizChat {
               });
               continue;
             }
+            const currentIdentity = roundSkipIdentity(current);
             const resolvedImage = await this.imageResolver.resolve({
               ...(urlTrim ? { url: urlTrim } : {}),
               ...(queryTrim ? { query: queryTrim } : {}),
+              title: currentIdentity.title,
+              ...(currentIdentity.artist ? { artist: currentIdentity.artist } : {}),
             });
             logAttempt(opIndex, 'update', op.index)({
               stage: 'image_validate',
@@ -2492,6 +2551,8 @@ export class AiQuizChat {
                 ...roundSkipIdentity(current),
                 reason: 'image_unavailable',
                 detail: resolvedImage.detail,
+                failureCode: resolvedImage.reason,
+                roundIndex: op.index,
               };
               skipped.push(skip);
               logSkipped(skip, {

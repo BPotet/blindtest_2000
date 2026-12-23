@@ -128,6 +128,10 @@ export interface SkippedCandidate {
   artist: string;
   reason: SkipReason;
   detail: string;
+  /** Code technique d'échec (ex. `rate_limited`, `no_result`) pour un diagnostic précis. */
+  failureCode?: string;
+  /** Index 0-based de la manche visée (remplacement/mise à jour), pour un message actionnable. */
+  roundIndex?: number;
 }
 
 export interface GenerateQuizInput {
@@ -694,6 +698,7 @@ const IMAGE_SYSTEM_PROMPT = [
   "{\"title\":\"Titre du quiz (max 120 caractères)\",\"rounds\":[{\"title\":\"Réponse attendue\",\"artist\":\"Catégorie ou origine (facultatif)\",\"question\":\"Question QCM courte\",\"options\":[\"Réponse attendue\",\"Autre réponse\",\"Autre réponse\",\"Autre réponse\"],\"correctIndex\":0,\"answerLabel\":\"Réponse attendue ou Catégorie — Réponse attendue\",\"imageUrl\":\"https://.../image.jpg\",\"imageQuery\":\"requête précise de recherche d'image libre\"}]}",
   'Règles :',
   "- Chaque manche est une manche IMAGE SANS AUDIO : fournis au moins un champ parmi imageUrl (URL directe http(s) d'une image réelle) ou imageQuery (requête précise pour trouver une image libre sur Wikimedia Commons/Openverse). Le serveur vérifie l'image avant de retenir la manche.",
+  "- imageQuery doit rester court et simple (2 à 5 mots, sans nom de réalisateur ni année, sans ponctuation complexe) pour maximiser les chances de trouver une image libre : par exemple « Terminator film », « Tron Legacy film », « Tour Eiffel Paris ». Le serveur essaie aussi automatiquement le titre seul.",
   "- N'utilise jamais de champ audio (youtube, previewUrl, audioSource, etc.) et ne promets aucun extrait sonore.",
   "- 4 propositions distinctes par manche, une seule bonne réponse, correctIndex entre 0 et 3, question et answerLabel en français cohérents avec la bonne proposition.",
   "- Les 4 propositions doivent rester homogènes (mêmes formats, sans préfixe de catégorie dans une seule option). La bonne proposition et answerLabel doivent contenir le champ title.",
@@ -1372,7 +1377,11 @@ export async function resolveGeneratedImageCandidate(params: {
       skip: { ...base, reason: 'duplicate', detail: 'Ce sujet est déjà dans le quiz.' },
     };
   }
-  const resolved = await imageResolver.resolve(spec);
+  const resolved = await imageResolver.resolve({
+    ...spec,
+    title: candidate.title,
+    ...(candidate.artist ? { artist: candidate.artist } : {}),
+  });
   notify({
     stage: 'image_validate',
     attempt: 1,
@@ -1384,7 +1393,12 @@ export async function resolveGeneratedImageCandidate(params: {
   });
   if (!resolved.ok) {
     return {
-      skip: { ...base, reason: 'image_unavailable', detail: resolved.detail },
+      skip: {
+        ...base,
+        reason: 'image_unavailable',
+        detail: resolved.detail,
+        failureCode: resolved.reason,
+      },
     };
   }
   const validation = validateCandidateQcm(candidate);

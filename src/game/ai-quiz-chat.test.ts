@@ -10,7 +10,7 @@ import {
 import { LLMGenerationError } from './ai-quiz';
 import type { AiChatLogEntry } from './ai-chat-diagnostics';
 import { PreviewService } from './previews';
-import { ImageResolver } from './images';
+import { ImageResolver, type ImageResolverOptions } from './images';
 
 const ACCEPT_YOUTUBE = {
   async validate(videoId: string) {
@@ -2759,10 +2759,14 @@ describe('AiQuizChat — manches image sans audio', () => {
     return vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]);
   }
 
-  function makeImageResolver(fetchFn: ReturnType<typeof vi.fn>) {
+  function makeImageResolver(
+    fetchFn: ReturnType<typeof vi.fn>,
+    options: ImageResolverOptions = {},
+  ) {
     return new ImageResolver({
       fetchFn: fetchFn as unknown as typeof fetch,
       lookupFn: publicLookup(),
+      ...options,
     });
   }
 
@@ -2793,7 +2797,11 @@ describe('AiQuizChat — manches image sans audio', () => {
   function makeChat(
     llmFetch: ReturnType<typeof vi.fn>,
     imageFetch: ReturnType<typeof vi.fn>,
-    overrides: { previewFetch?: ReturnType<typeof vi.fn>; youtubeSearch?: ReturnType<typeof vi.fn> } = {},
+    overrides: {
+      previewFetch?: ReturnType<typeof vi.fn>;
+      youtubeSearch?: ReturnType<typeof vi.fn>;
+      imageResolverOptions?: ImageResolverOptions;
+    } = {},
   ) {
     const previewFetchMock =
       overrides.previewFetch ??
@@ -2811,7 +2819,7 @@ describe('AiQuizChat — manches image sans audio', () => {
       fetchFn: llmFetch as unknown as typeof fetch,
       previewService,
       youtubeSearch: (overrides.youtubeSearch ?? null) as any,
-      imageResolver: makeImageResolver(imageFetch),
+      imageResolver: makeImageResolver(imageFetch, overrides.imageResolverOptions),
       maxRetries: 0,
     });
     return { chat, previewFetchMock };
@@ -3078,6 +3086,197 @@ describe('AiQuizChat — manches image sans audio', () => {
     });
     expect(addResult.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
     expect(blockedFetch).not.toHaveBeenCalled();
+  });
+
+  const burstImageSubjects = [
+    { title: 'Terminator', artist: 'James Cameron', query: 'Terminator James Cameron' },
+    { title: "Tron : L'héritage", artist: 'Joseph Kosinski', query: "Tron : L'héritage Joseph Kosinski" },
+    { title: 'Blade Runner 2049', artist: 'Denis Villeneuve', query: 'Blade Runner 2049 Denis Villeneuve' },
+    { title: 'Dune', artist: 'Denis Villeneuve', query: 'Dune Denis Villeneuve' },
+    { title: 'Pacific Rim', artist: 'Guillermo del Toro', query: 'Pacific Rim Guillermo del Toro' },
+  ];
+  const burstImageIndices = [0, 7, 15, 24, 37];
+
+  function longBurstDraft() {
+    return Array.from({ length: 38 }, (_, i) =>
+      draftRound({
+        previewProviderId: `preview-${i + 1}`,
+        previewTitle: `Morceau ${i + 1}`,
+        previewArtist: `Artiste ${i + 1}`,
+        answerLabel: `Artiste ${i + 1} — Morceau ${i + 1}`,
+        options: [
+          `Morceau ${i + 1}`,
+          `Autre A ${i + 1}`,
+          `Autre B ${i + 1}`,
+          `Autre C ${i + 1}`,
+        ],
+      }),
+    );
+  }
+
+  function burstImageReplaceOps() {
+    return burstImageSubjects.map((subject, n) => ({
+      op: 'replace',
+      index: burstImageIndices[n],
+      round: imageCandidate({
+        title: subject.title,
+        artist: subject.artist,
+        question: 'Quel est le sujet représenté ?',
+        options: [
+          subject.title,
+          `Autre film ${n + 1} A`,
+          `Autre film ${n + 1} B`,
+          `Autre film ${n + 1} C`,
+        ],
+        correctIndex: 0,
+        answerLabel: subject.title,
+        imageUrl: undefined,
+        imageQuery: subject.query,
+      }),
+    }));
+  }
+
+  it('applique 5 remplacements d’images sur 38 manches malgré des 429 transitoires', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai remplacé les 5 manches par des images.",
+        operations: burstImageReplaceOps(),
+      }),
+    );
+    let searchCalls = 0;
+    let foundCount = 0;
+    const imageFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('commons.wikimedia.org')) {
+        searchCalls += 1;
+        if (searchCalls % 2 === 1) {
+          return new Response('limited', {
+            status: 429,
+            headers: { 'content-type': 'text/plain', 'retry-after': '1' },
+          });
+        }
+        foundCount += 1;
+        return jsonResponse({
+          query: {
+            pages: {
+              1: {
+                imageinfo: [
+                  { mime: 'image/jpeg', thumburl: `https://cdn.test/burst-${foundCount}.jpg` },
+                ],
+              },
+            },
+          },
+        });
+      }
+      if (/^https:\/\/cdn\.test\/burst-\d+\.jpg$/.test(url)) return imageResponse();
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const { chat } = makeChat(llmFetch, imageFetch, {
+      imageResolverOptions: {
+        searchIntervalMs: 0,
+        sleepFn: async () => {},
+        nowFn: () => 1_000_000,
+      },
+    });
+
+    const result = await chat.chat({
+      message: 'Remplace 5 manches par des images de films',
+      draft: emptyDraft(longBurstDraft()),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.applied.replaced).toBe(5);
+    expect(result.skipped).toEqual([]);
+    expect(result.rounds).toHaveLength(38);
+    burstImageIndices.forEach((roundIndex, n) => {
+      expect(result.rounds[roundIndex]).toMatchObject({
+        youtube: '',
+        image: `https://cdn.test/burst-${n + 1}.jpg`,
+      });
+    });
+    expect(result.sources).toEqual({ preview: 33, youtube: 0, image: 5 });
+    // 5 recherches × (1 échec 429 + 1 réussite), sans appel Openverse.
+    expect(searchCalls).toBe(10);
+  });
+
+  it('signale clairement 5 images non résolues (numéros de manche + cause) après des 429 persistants', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai remplacé les 5 manches par des images.",
+        operations: burstImageReplaceOps(),
+      }),
+    );
+    const imageFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('commons.wikimedia.org') || url.includes('api.openverse.org')) {
+        return new Response('limited', {
+          status: 429,
+          headers: { 'content-type': 'text/plain', 'retry-after': '1' },
+        });
+      }
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const logs: AiChatLogEntry[] = [];
+    const { chat } = makeChat(llmFetch, imageFetch, {
+      imageResolverOptions: {
+        searchIntervalMs: 0,
+        sleepFn: async () => {},
+        nowFn: () => 1_000_000,
+        maxAttempts: 3,
+      },
+    });
+
+    const result = await chat.chat(
+      {
+        message: 'Remplace 5 manches par des images de films',
+        draft: emptyDraft(longBurstDraft()),
+      },
+      { requestId: 'burst-429', logger: (entry) => logs.push(entry) },
+    );
+
+    expect(result.changed).toBe(false);
+    expect(result.applied.replaced).toBe(0);
+    expect(result.rounds).toHaveLength(38);
+    expect(result.skipped).toHaveLength(5);
+    burstImageIndices.forEach((roundIndex, n) => {
+      expect(result.skipped[n]).toMatchObject({
+        title: burstImageSubjects[n].title,
+        reason: 'image_unavailable',
+        failureCode: 'rate_limited',
+        roundIndex,
+      });
+    });
+    expect(result.reply).toContain('5 images non appliquées');
+    expect(result.reply).toContain('recherche limitée par le fournisseur, réessaie dans un instant');
+    for (const roundIndex of burstImageIndices) {
+      expect(result.reply).toContain(`manche ${roundIndex + 1}`);
+    }
+    expect(result.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(result.reply).not.toContain("J'ai remplacé");
+    // La quarantaine des fournisseurs évite de relancer 6 requêtes par opération.
+    expect(imageFetch).toHaveBeenCalledTimes(6);
+    const skippedLogs = logs.filter((entry) => entry.code === 'skipped_image_unavailable');
+    expect(skippedLogs).toHaveLength(5);
+    expect(skippedLogs[0]).toMatchObject({
+      failureType: 'image_validation',
+      details: {
+        failureCode: 'rate_limited',
+        roundIndex: burstImageIndices[0],
+        reason: 'image_unavailable',
+      },
+    });
+    const rejectedLogs = logs.filter(
+      (entry) =>
+        entry.event === 'ai_chat_revalidation' &&
+        entry.details?.stage === 'image_validate' &&
+        entry.details?.status === 'rejected',
+    );
+    expect(rejectedLogs).toHaveLength(5);
+    expect(rejectedLogs[0].details).toMatchObject({
+      code: 'rate_limited',
+      reason: 'rate_limited',
+      roundIndex: burstImageIndices[0],
+    });
   });
 });
 
