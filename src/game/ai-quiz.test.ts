@@ -326,6 +326,9 @@ describe('QuizGenerator — résolution des extraits', () => {
     expect(body.messages[0].content).toMatch(/UNIQUEMENT un sujet de quiz/i);
     expect(body.messages[0].content).toMatch(/titres de morceaux seuls/i);
     expect(body.messages[0].content).toMatch(/SANS nom d'artiste/i);
+    expect(body.messages[0].content).toMatch(/intitulé complet/i);
+    expect(body.messages[0].content).toContain("Tron : L'héritage");
+    expect(body.messages[0].content).toMatch(/L'héritage.*seul/i);
     expect(body.messages[1].content).toContain('Années 70');
     expect(body.messages[1].content).toContain('"mode":"theme"');
   });
@@ -1038,6 +1041,8 @@ describe('QuizGenerator — manches image sans audio', () => {
 
     const body = JSON.parse(String((llmFetch.mock.calls[0] as unknown as [string, RequestInit])[1].body));
     expect(body.messages[0].content).toMatch(/SANS AUDIO/);
+    expect(body.messages[0].content).toMatch(/intitulé complet/i);
+    expect(body.messages[0].content).toContain("Tron : L'héritage");
     expect(body.messages[1].content).toContain('"mediaMode":"image"');
   });
 

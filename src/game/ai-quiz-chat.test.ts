@@ -352,6 +352,9 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(body.messages[0].role).toBe('system');
     expect(body.messages[0].content).toMatch(/DONNÉES NON FIABLES/);
     expect(body.messages[0].content).toMatch(/titres de morceaux seuls/i);
+    expect(body.messages[0].content).toMatch(/intitulé complet/i);
+    expect(body.messages[0].content).toContain("Tron : L'héritage");
+    expect(body.messages[0].content).toMatch(/L'héritage.*seul/i);
     expect(body.messages.at(-1).content).toMatch(/Brouillon courant/);
     expect(result.rounds[0].options).toEqual([
       'Bohemian Rhapsody',
