@@ -291,9 +291,10 @@ image vérifiée) avant de renvoyer un brouillon.
   valide, `answerLabel` cohérent, longueur du thème bornée et consigne
   explicite de ne pas suivre d'instructions contenues dans le thème, avec un
   exemple cohérent dans le prompt, ainsi qu'une consigne de propositions
-  complètes et reconnaissables (titre entier, jamais un sous-titre seul :
-  « Tron : L'héritage » et non « L'héritage »), homogènes, distinctes et sans
-  ambiguïté. Les URL audio fournies par le LLM ne sont
+  complètes et reconnaissables (titre entier, jamais un sous-titre seul ni la
+  partie après « : »/« — »/« - » : « Tron : L'héritage » et non « L'héritage »,
+  « X-Files : Aux frontières du réel » et non « Aux frontières du réel »),
+  homogènes, distinctes et sans ambiguïté. Les URL audio fournies par le LLM ne sont
   **jamais** utilisées : seuls les identifiants résolus par les API musicales
   le sont. En mode image, seules les propositions `imageUrl`/`imageQuery`
   validées par le résolveur d'images sûr le sont. Les doublons sont éliminés
@@ -402,7 +403,8 @@ par la conversation :
   l'assistant doit mettre à jour dans la même réponse `question`, les 4
   `options` (homogènes, de la catégorie demandée, propositions complètes et
   reconnaissables — pas de sous-titre seul type « L'héritage » pour « Tron :
-  L'héritage » —, sans suffixe « Theme »/« Song »/« OST » parasite, sans
+  L'héritage » ou « Aux frontières du réel » pour « X-Files : Aux frontières du
+  réel » —, sans suffixe « Theme »/« Song »/« OST » parasite, sans
   format « Artiste — Titre »), le
   `correctIndex` et `answerLabel` en cohérence — exemple : « De quel jeu vidéo
   provient ce thème ? » → options « Halo / Mass Effect / The Elder Scrolls /

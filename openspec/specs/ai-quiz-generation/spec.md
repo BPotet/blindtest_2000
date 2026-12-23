@@ -65,8 +65,10 @@ n'apparaît que dans `artist` et `answerLabel` au format « Artiste — Titre »
 et `answerLabel` SHALL rester cohérent avec le titre/artiste résolu. Le prompt
 système SHALL imposer ce format homogène avec un exemple cohérent et SHALL
 conseiller des propositions complètes, précises et reconnaissables (titre
-entier, pas un sous-titre ou fragment générique : « Tron : L'héritage », jamais
-« L'héritage » seul), homogènes, distinctes, de longueur comparable et sans
+entier, jamais un sous-titre, un fragment générique ni la partie après « : »,
+« — » ou « - » : « Tron : L'héritage », jamais « L'héritage » seul ;
+« X-Files : Aux frontières du réel », jamais « Aux frontières du réel » seul,
+même avec un suffixe ou un artiste dans la réponse révélée), homogènes, distinctes, de longueur comparable et sans
 ambiguïté pour les questions de catégorie film, jeu vidéo, série, œuvre, album,
 etc. (les titres de morceaux restant complets), sans garde-fou serveur ni rejet
 supplémentaire pour ce point. Le serveur

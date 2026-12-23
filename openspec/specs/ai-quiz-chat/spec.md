@@ -74,9 +74,11 @@ image utilise `image`/`imageUrl` (URL) et/ou `imageQuery` ; une valeur vide
 une manche texte. Le prompt système SHALL expliciter ce format homogène avec un
 exemple cohérent (la proposition correcte ne doit jamais être la seule à
 contenir le nom de l'artiste). Le prompt système SHALL aussi conseiller des
-propositions complètes, précises et reconnaissables (titre entier, pas un
-sous-titre ou fragment générique : « Tron : L'héritage », jamais « L'héritage »
-seul), homogènes, distinctes, de longueur comparable et sans ambiguïté pour les
+propositions complètes, précises et reconnaissables (titre entier, jamais un
+sous-titre, un fragment générique ni la partie après « : », « — » ou « - » :
+« Tron : L'héritage », jamais « L'héritage » seul ; « X-Files : Aux frontières
+du réel », jamais « Aux frontières du réel » seul, même avec un suffixe ou un
+artiste dans la réponse révélée), homogènes, distinctes, de longueur comparable et sans ambiguïté pour les
 questions de catégorie film, jeu vidéo, série, œuvre, album, etc. (les titres
 de morceaux restant complets), sans ajouter de garde-fou serveur ni de rejet
 supplémentaire pour ce point, et documenter qu'une manche image est sans audio
