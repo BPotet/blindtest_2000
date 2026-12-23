@@ -18,6 +18,18 @@ export const IMAGE_FETCH_TIMEOUT_MS = 5_000;
 export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const IMAGE_MAX_REDIRECTS = 3;
 export const IMAGE_SEARCH_MAX_RESULTS = 5;
+// Nombre maximal de candidats image vérifiés (URL distantes testées) par recherche.
+export const IMAGE_SEARCH_MAX_CANDIDATE_CHECKS = 12;
+export const IMAGE_SEARCH_DEFAULT_MAX_ATTEMPTS = 3;
+export const IMAGE_SEARCH_DEFAULT_RETRY_BASE_MS = 250;
+export const IMAGE_SEARCH_DEFAULT_RETRY_MAX_MS = 4_000;
+// Espacement minimal entre deux appels aux API de recherche d'images.
+export const IMAGE_SEARCH_DEFAULT_INTERVAL_MS = 400;
+export const IMAGE_SEARCH_DEFAULT_CACHE_TTL_MS = 5 * 60_000;
+export const IMAGE_SEARCH_DEFAULT_FAILURE_CACHE_TTL_MS = 30_000;
+export const IMAGE_SEARCH_DEFAULT_PROVIDER_COOLDOWN_MS = 30_000;
+export const IMAGE_SEARCH_DEFAULT_PROVIDER_COOLDOWN_MAX_MS = 5 * 60_000;
+export const IMAGE_SEARCH_DEFAULT_BUDGET_MS = 20_000;
 
 export type ImageLookupAddress = { address: string; family?: number };
 export type ImageLookupFn = (hostname: string) => Promise<ImageLookupAddress[]>;
@@ -29,6 +41,7 @@ export type ImageFailureReason =
   | 'not_image'
   | 'too_large'
   | 'timeout'
+  | 'rate_limited'
   | 'no_result';
 
 export interface ImageResolutionFailure {
@@ -44,18 +57,147 @@ export interface ImageResolutionSuccess {
 
 export type ImageResolution = ImageResolutionSuccess | ImageResolutionFailure;
 
+export interface ImageResolutionErrorOptions {
+  retryable?: boolean;
+  retryAfterMs?: number;
+}
+
 export class ImageResolutionError extends Error {
+  readonly retryable: boolean;
+  readonly retryAfterMs?: number;
+
   constructor(
     readonly reason: ImageFailureReason,
     readonly detail: string,
+    options: ImageResolutionErrorOptions = {},
   ) {
     super(detail);
     this.name = 'ImageResolutionError';
+    this.retryable = options.retryable ?? false;
+    this.retryAfterMs = options.retryAfterMs;
   }
 }
 
 function failure(reason: ImageFailureReason, detail: string): ImageResolutionFailure {
   return { ok: false, reason, detail };
+}
+
+function parseRetryAfterMs(raw: string | null, nowMs: number): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) ? Math.min(seconds * 1000, Number.MAX_SAFE_INTEGER) : undefined;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isNaN(dateMs)) return undefined;
+  return Math.max(0, dateMs - nowMs);
+}
+
+async function cancelResponseBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    /* corps déjà consommé ou illisible */
+  }
+}
+
+function extractImageApiError(data: unknown): { code: string; info: string } | null {
+  if (!data || typeof data !== 'object') return null;
+  const rawError = (data as { error?: unknown }).error;
+  if (!rawError) return null;
+  if (typeof rawError === 'string') return { code: rawError, info: '' };
+  if (typeof rawError === 'object') {
+    const record = rawError as Record<string, unknown>;
+    return {
+      code: String(record.code ?? 'api_error'),
+      info: String(record.info ?? record['*'] ?? record.message ?? ''),
+    };
+  }
+  return { code: 'api_error', info: '' };
+}
+
+function normalizeSearchText(raw: string): string {
+  return String(raw ?? '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u00a0\u202f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function simplifySearchText(raw: string): string {
+  return normalizeSearchText(raw)
+    .replace(/\s*[:—–]\s*/g, ' ')
+    .replace(/[()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface ImageSearchHints {
+  title?: string;
+  artist?: string;
+  fallbackQueries?: string[];
+}
+
+/**
+ * Construit des variantes de requête de recherche, de la plus précise à la plus
+ * simple : requête du LLM, titre seul, titre sans ponctuation complexe, titre +
+ * « film », puis suppression progressive des derniers mots quand aucun titre
+ * n'est fourni (titre + réalisateur → titre seul). Les variantes restent bornées
+ * (5 maximum) pour éviter les rafales d'appels aux fournisseurs.
+ */
+export function buildImageSearchQueries(
+  query: string,
+  hints: ImageSearchHints = {},
+): string[] {
+  const results: string[] = [];
+  const seen = new Set<string>();
+  const add = (value?: string): void => {
+    const text = normalizeSearchText(value ?? '').slice(0, 200);
+    if (text.length < 2) return;
+    const key = text.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(text);
+  };
+  const primary = normalizeSearchText(query);
+  add(primary);
+  for (const extra of hints.fallbackQueries ?? []) add(extra);
+  const title = normalizeSearchText(hints.title ?? '');
+  if (title.length >= 2) {
+    add(title);
+    const simpleTitle = simplifySearchText(title);
+    if (simpleTitle.length >= 2 && simpleTitle.toLowerCase() !== title.toLowerCase()) {
+      add(simpleTitle);
+    }
+    if (!/\bfilm\b/i.test(title)) add(`${title} film`);
+    if (
+      simpleTitle.length >= 2 &&
+      simpleTitle.toLowerCase() !== title.toLowerCase() &&
+      !/\bfilm\b/i.test(simpleTitle)
+    ) {
+      add(`${simpleTitle} film`);
+    }
+  }
+  const simplePrimary = simplifySearchText(primary);
+  if (simplePrimary.length >= 2 && simplePrimary.toLowerCase() !== primary.toLowerCase()) {
+    add(simplePrimary);
+  }
+  if (!title && primary) {
+    const words = simplifySearchText(primary).split(' ').filter(Boolean);
+    let shortestPrefix = '';
+    for (let drop = 1; drop <= 2 && words.length - drop >= 1; drop += 1) {
+      const prefix = words.slice(0, words.length - drop).join(' ');
+      if (!/[\p{L}\p{N}]$/u.test(prefix)) continue;
+      shortestPrefix = prefix;
+      add(prefix);
+    }
+    if (shortestPrefix && !/\bfilm\b/i.test(shortestPrefix)) {
+      add(`${shortestPrefix} film`);
+    }
+  }
+  return results.slice(0, 5);
 }
 
 function parseIPv4(ip: string): number[] | null {
@@ -261,11 +403,45 @@ export interface ImageResolverOptions {
   timeoutMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
+  /** Nombre total de tentatives par requête HTTP (défaut 3). */
+  maxAttempts?: number;
+  /** Délai de base du backoff exponentiel (défaut 250 ms). */
+  retryBaseDelayMs?: number;
+  /** Plafond d'une attente de retry, Retry-After compris (défaut 4 s). */
+  retryMaxDelayMs?: number;
+  /** Espacement minimal entre deux appels aux API de recherche (défaut 400 ms). */
+  searchIntervalMs?: number;
+  /** Attente injectable (tests : aucun délai réel). */
+  sleepFn?: (ms: number) => Promise<void>;
+  /** Horloge injectable pour le cache et les cooldowns. */
+  nowFn?: () => number;
+  cacheTtlMs?: number;
+  failureCacheTtlMs?: number;
+  providerCooldownMs?: number;
+  providerCooldownMaxMs?: number;
+  searchBudgetMs?: number;
+}
+
+export interface ImageResolveSpec {
+  url?: string;
+  query?: string;
+  title?: string;
+  artist?: string;
+  fallbackQueries?: string[];
 }
 
 const IMAGE_USER_AGENT = 'Blindtest2000/1.0 (image clue resolver; +https://github.com/BPotet/blindtest_2000)';
 const WIKIMEDIA_API = 'https://commons.wikimedia.org/w/api.php';
 const OPENVERSE_API = 'https://api.openverse.org/v1/images/';
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, Math.max(0, ms));
+  });
+
+interface SearchCacheEntry {
+  expiresAt: number;
+  result: ImageResolution;
+}
 
 export class ImageResolver {
   private readonly fetchFn: typeof fetch;
@@ -273,6 +449,21 @@ export class ImageResolver {
   private readonly timeoutMs: number;
   private readonly maxBytes: number;
   private readonly maxRedirects: number;
+  private readonly maxAttempts: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly retryMaxDelayMs: number;
+  private readonly searchIntervalMs: number;
+  private readonly sleepFn: (ms: number) => Promise<void>;
+  private readonly nowFn: () => number;
+  private readonly cacheTtlMs: number;
+  private readonly failureCacheTtlMs: number;
+  private readonly providerCooldownMs: number;
+  private readonly providerCooldownMaxMs: number;
+  private readonly searchBudgetMs: number;
+  private readonly searchCache = new Map<string, SearchCacheEntry>();
+  private readonly providerCooldownUntil = new Map<string, number>();
+  private searchQueue: Promise<void> = Promise.resolve();
+  private lastSearchRequestAt = Number.NEGATIVE_INFINITY;
 
   constructor(opts: ImageResolverOptions = {}) {
     this.fetchFn = opts.fetchFn ?? fetch;
@@ -280,6 +471,73 @@ export class ImageResolver {
     this.timeoutMs = Math.max(10, opts.timeoutMs ?? IMAGE_FETCH_TIMEOUT_MS);
     this.maxBytes = Math.max(1, opts.maxBytes ?? IMAGE_MAX_BYTES);
     this.maxRedirects = Math.max(0, opts.maxRedirects ?? IMAGE_MAX_REDIRECTS);
+    this.maxAttempts = Math.max(1, opts.maxAttempts ?? IMAGE_SEARCH_DEFAULT_MAX_ATTEMPTS);
+    this.retryBaseDelayMs = Math.max(0, opts.retryBaseDelayMs ?? IMAGE_SEARCH_DEFAULT_RETRY_BASE_MS);
+    this.retryMaxDelayMs = Math.max(
+      this.retryBaseDelayMs,
+      opts.retryMaxDelayMs ?? IMAGE_SEARCH_DEFAULT_RETRY_MAX_MS,
+    );
+    this.searchIntervalMs = Math.max(0, opts.searchIntervalMs ?? IMAGE_SEARCH_DEFAULT_INTERVAL_MS);
+    this.sleepFn = opts.sleepFn ?? defaultSleep;
+    this.nowFn = opts.nowFn ?? (() => Date.now());
+    this.cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? IMAGE_SEARCH_DEFAULT_CACHE_TTL_MS);
+    this.failureCacheTtlMs = Math.max(
+      0,
+      opts.failureCacheTtlMs ?? IMAGE_SEARCH_DEFAULT_FAILURE_CACHE_TTL_MS,
+    );
+    this.providerCooldownMs = Math.max(
+      0,
+      opts.providerCooldownMs ?? IMAGE_SEARCH_DEFAULT_PROVIDER_COOLDOWN_MS,
+    );
+    this.providerCooldownMaxMs = Math.max(
+      this.providerCooldownMs,
+      opts.providerCooldownMaxMs ?? IMAGE_SEARCH_DEFAULT_PROVIDER_COOLDOWN_MAX_MS,
+    );
+    this.searchBudgetMs = Math.max(100, opts.searchBudgetMs ?? IMAGE_SEARCH_DEFAULT_BUDGET_MS);
+  }
+
+  private async acquireSearchSlot(): Promise<void> {
+    const previous = this.searchQueue;
+    let release!: () => void;
+    this.searchQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      if (this.searchIntervalMs > 0) {
+        const elapsed = this.nowFn() - this.lastSearchRequestAt;
+        const wait = this.searchIntervalMs - elapsed;
+        if (wait > 0) await this.sleepFn(wait);
+      }
+      this.lastSearchRequestAt = this.nowFn();
+    } finally {
+      release();
+    }
+  }
+
+  private computeRetryDelay(attempt: number, retryAfterMs?: number): number {
+    const exponential = this.retryBaseDelayMs * 2 ** Math.max(0, attempt - 1);
+    const desired =
+      retryAfterMs !== undefined ? Math.max(retryAfterMs, exponential) : exponential;
+    return Math.max(0, Math.min(this.retryMaxDelayMs, desired));
+  }
+
+  private async withRetries<T>(run: () => Promise<T>): Promise<T> {
+    let lastError: ImageResolutionError | undefined;
+    for (let attempt = 1; attempt <= this.maxAttempts; attempt += 1) {
+      try {
+        return await run();
+      } catch (err) {
+        const error =
+          err instanceof ImageResolutionError
+            ? err
+            : new ImageResolutionError('unreachable', 'Image inaccessible.', { retryable: true });
+        lastError = error;
+        if (!error.retryable || attempt >= this.maxAttempts) throw error;
+        await this.sleepFn(this.computeRetryDelay(attempt, error.retryAfterMs));
+      }
+    }
+    throw lastError ?? new ImageResolutionError('unreachable', 'Image inaccessible.');
   }
 
   private async withTimeout<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -288,7 +546,11 @@ export class ImageResolver {
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         controller.abort();
-        reject(new ImageResolutionError('timeout', "L'image n'a pas répondu à temps."));
+        reject(
+          new ImageResolutionError('timeout', "L'image n'a pas répondu à temps.", {
+            retryable: true,
+          }),
+        );
       }, this.timeoutMs);
       timer.unref?.();
     });
@@ -297,9 +559,11 @@ export class ImageResolver {
     } catch (err) {
       if (err instanceof ImageResolutionError) throw err;
       if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
-        throw new ImageResolutionError('timeout', "L'image n'a pas répondu à temps.");
+        throw new ImageResolutionError('timeout', "L'image n'a pas répondu à temps.", {
+          retryable: true,
+        });
       }
-      throw new ImageResolutionError('unreachable', "Image inaccessible.");
+      throw new ImageResolutionError('unreachable', "Image inaccessible.", { retryable: true });
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -332,6 +596,7 @@ export class ImageResolver {
 
   private async validateAndCheckResponse(response: Response): Promise<void> {
     if (!response.ok) {
+      await cancelResponseBody(response);
       throw new ImageResolutionError(
         'unreachable',
         `Image inaccessible (HTTP ${response.status}).`,
@@ -342,6 +607,7 @@ export class ImageResolver {
       .split(';')[0]
       .trim();
     if (!contentType.startsWith('image/') || contentType === 'image/svg+xml') {
+      await cancelResponseBody(response);
       throw new ImageResolutionError(
         'not_image',
         "La ressource demandée n'est pas une image compatible.",
@@ -349,6 +615,7 @@ export class ImageResolver {
     }
     const contentLength = response.headers.get('content-length');
     if (contentLength && Number.isFinite(Number(contentLength)) && Number(contentLength) > this.maxBytes) {
+      await cancelResponseBody(response);
       throw new ImageResolutionError('too_large', 'Image trop volumineuse.');
     }
     if (response.body && typeof response.body.getReader === 'function') {
@@ -388,37 +655,61 @@ export class ImageResolver {
     for (let redirects = 0; redirects <= this.maxRedirects; redirects += 1) {
       try {
         await this.assertHostResolvesSafely(current.hostname, current.isIpLiteral);
-        const result = await this.withTimeout(async (signal) => {
-          const response = await this.fetchFn(current.url.toString(), {
-            method: 'GET',
-            redirect: 'manual',
-            headers: {
-              accept: 'image/*',
-              'user-agent': IMAGE_USER_AGENT,
-            },
-            signal,
-          });
-          if (response.status >= 300 && response.status < 400) {
-            const location = response.headers.get('location');
-            if (!location) {
-              throw new ImageResolutionError('unreachable', 'Redirection sans destination.');
+        const result = await this.withRetries(() =>
+          this.withTimeout(async (signal) => {
+            const response = await this.fetchFn(current.url.toString(), {
+              method: 'GET',
+              redirect: 'manual',
+              headers: {
+                accept: 'image/*',
+                'user-agent': IMAGE_USER_AGENT,
+              },
+              signal,
+            });
+            if (response.status >= 300 && response.status < 400) {
+              const location = response.headers.get('location');
+              if (!location) {
+                await cancelResponseBody(response);
+                throw new ImageResolutionError('unreachable', 'Redirection sans destination.');
+              }
+              await cancelResponseBody(response);
+              if (redirects >= this.maxRedirects) {
+                throw new ImageResolutionError('unreachable', 'Trop de redirections.');
+              }
+              const nextRaw = new URL(location, current.url).toString();
+              const nextSyntax = validateImageUrlSyntax(nextRaw);
+              if (!nextSyntax.ok) {
+                throw new ImageResolutionError(
+                  'blocked_url',
+                  `Redirection refusée : ${nextSyntax.detail}`,
+                );
+              }
+              return { redirect: nextSyntax.value } as const;
             }
-            if (redirects >= this.maxRedirects) {
-              throw new ImageResolutionError('unreachable', 'Trop de redirections.');
-            }
-            const nextRaw = new URL(location, current.url).toString();
-            const nextSyntax = validateImageUrlSyntax(nextRaw);
-            if (!nextSyntax.ok) {
+            const retryAfterMs = parseRetryAfterMs(
+              response.headers.get('retry-after'),
+              this.nowFn(),
+            );
+            if (response.status === 429) {
+              await cancelResponseBody(response);
               throw new ImageResolutionError(
-                'blocked_url',
-                `Redirection refusée : ${nextSyntax.detail}`,
+                'rate_limited',
+                'Image inaccessible : fournisseur temporairement limité (HTTP 429) ; réessaie dans un instant.',
+                { retryable: true, retryAfterMs },
               );
             }
-            return { redirect: nextSyntax.value } as const;
-          }
-          await this.validateAndCheckResponse(response);
-          return { redirect: null, url: current.url.toString() } as const;
-        });
+            if (response.status >= 500) {
+              await cancelResponseBody(response);
+              throw new ImageResolutionError(
+                'unreachable',
+                `Image inaccessible (HTTP ${response.status}).`,
+                { retryable: true, retryAfterMs },
+              );
+            }
+            await this.validateAndCheckResponse(response);
+            return { redirect: null, url: current.url.toString() } as const;
+          }),
+        );
         if (result.redirect) {
           current = result.redirect;
           continue;
@@ -435,23 +726,70 @@ export class ImageResolver {
   }
 
   private async fetchJson(url: string): Promise<unknown> {
-    return this.withTimeout(async (signal) => {
-      const response = await this.fetchFn(url, {
-        method: 'GET',
-        redirect: 'follow',
-        headers: {
-          accept: 'application/json',
-          'user-agent': IMAGE_USER_AGENT,
-        },
-        signal,
-      });
-      if (!response.ok) {
-        throw new ImageResolutionError(
-          'unreachable',
-          `Recherche d'image en échec (HTTP ${response.status}).`,
+    return this.withRetries(async () => {
+      await this.acquireSearchSlot();
+      return this.withTimeout(async (signal) => {
+        const response = await this.fetchFn(url, {
+          method: 'GET',
+          redirect: 'follow',
+          headers: {
+            accept: 'application/json',
+            'user-agent': IMAGE_USER_AGENT,
+          },
+          signal,
+        });
+        const retryAfterMs = parseRetryAfterMs(
+          response.headers.get('retry-after'),
+          this.nowFn(),
         );
-      }
-      return response.json();
+        if (response.status === 429) {
+          await cancelResponseBody(response);
+          throw new ImageResolutionError(
+            'rate_limited',
+            "Recherche d'image temporairement limitée par le fournisseur (HTTP 429) ; réessaie dans un instant.",
+            { retryable: true, retryAfterMs },
+          );
+        }
+        if (response.status >= 500) {
+          await cancelResponseBody(response);
+          throw new ImageResolutionError(
+            'unreachable',
+            `Recherche d'image en échec (HTTP ${response.status}) ; réessaie dans un instant.`,
+            { retryable: true, retryAfterMs },
+          );
+        }
+        if (!response.ok) {
+          await cancelResponseBody(response);
+          throw new ImageResolutionError(
+            'unreachable',
+            `Recherche d'image en échec (HTTP ${response.status}).`,
+          );
+        }
+        let data: unknown;
+        try {
+          data = await response.json();
+        } catch {
+          throw new ImageResolutionError(
+            'unreachable',
+            "Réponse de recherche d'image illisible.",
+            { retryable: true },
+          );
+        }
+        const apiError = extractImageApiError(data);
+        if (apiError) {
+          const busy =
+            /(too[-_ ]?busy|rate.?limit|maxlag|overload|timeout|busy)/i.test(apiError.code) ||
+            /busy|try again later|too many/i.test(apiError.info);
+          const detail = busy
+            ? `Recherche d'image momentanément indisponible (${apiError.code}) ; réessaie dans un instant.`
+            : `Recherche d'image en échec (${apiError.code}).`;
+          throw new ImageResolutionError(busy ? 'rate_limited' : 'unreachable', detail, {
+            retryable: busy,
+            retryAfterMs,
+          });
+        }
+        return data;
+      });
     });
   }
 
@@ -501,53 +839,206 @@ export class ImageResolver {
     return urls;
   }
 
-  /** Cherche une image libre (Wikimedia Commons puis Openverse) et vérifie sa sûreté. */
-  async search(query: string): Promise<ImageResolution> {
-    const q = String(query ?? '').trim().slice(0, 200);
-    if (q.length < 2) {
+  private cacheKey(queries: string[]): string {
+    return queries.map((q) => q.toLowerCase()).join('\u0001');
+  }
+
+  private readSearchCache(key: string): ImageResolution | undefined {
+    const entry = this.searchCache.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= this.nowFn()) {
+      this.searchCache.delete(key);
+      return undefined;
+    }
+    return { ...entry.result };
+  }
+
+  private writeSearchCache(key: string, result: ImageResolution): void {
+    const ttl = result.ok ? this.cacheTtlMs : this.failureCacheTtlMs;
+    if (ttl <= 0) return;
+    if (this.searchCache.size >= 200) {
+      const oldest = this.searchCache.keys().next().value;
+      if (oldest !== undefined) this.searchCache.delete(oldest);
+    }
+    this.searchCache.set(key, { expiresAt: this.nowFn() + ttl, result: { ...result } });
+  }
+
+  private isProviderCoolingDown(name: string): boolean {
+    const until = this.providerCooldownUntil.get(name) ?? 0;
+    return until > this.nowFn();
+  }
+
+  private providerCooldownError(name: string, label: string): ImageResolutionError {
+    const until = this.providerCooldownUntil.get(name) ?? 0;
+    const seconds = Math.max(1, Math.ceil((until - this.nowFn()) / 1000));
+    return new ImageResolutionError(
+      'rate_limited',
+      `Recherche d'image temporairement limitée par le fournisseur (${label}) ; réessaie dans ${seconds} s.`,
+    );
+  }
+
+  private markProviderCooldown(name: string, retryAfterMs?: number): void {
+    const requested =
+      retryAfterMs !== undefined && retryAfterMs > 0 ? retryAfterMs : this.providerCooldownMs;
+    const delay = Math.min(
+      Math.max(requested, this.providerCooldownMs),
+      this.providerCooldownMaxMs,
+    );
+    const until = this.nowFn() + delay;
+    this.providerCooldownUntil.set(
+      name,
+      Math.max(until, this.providerCooldownUntil.get(name) ?? 0),
+    );
+  }
+
+  /**
+   * Cherche une image libre (Wikimedia Commons puis Openverse) et vérifie sa
+   * sûreté. Les variantes de requête sont essayées de la plus précise à la plus
+   * simple, avec throttling, retries bornés (429/5xx/timeouts + Retry-After),
+   * cache mémoire et mise en quarantaine temporaire d'un fournisseur limité.
+   */
+  async search(query: string, hints: ImageSearchHints = {}): Promise<ImageResolution> {
+    const queries = buildImageSearchQueries(query, hints);
+    if (queries.length === 0) {
       return failure('invalid_url', "Requête d'image trop courte.");
     }
-    const providers = [
-      () => this.candidateUrlsFromWikimedia(q),
-      () => this.candidateUrlsFromOpenverse(q),
-    ];
-    let lastDetail = 'Aucune image libre trouvée.';
-    for (const provider of providers) {
-      let candidates: string[] = [];
-      try {
-        candidates = await provider();
-      } catch (err) {
-        if (err instanceof ImageResolutionError) lastDetail = err.detail;
-        continue;
-      }
-      const seen = new Set<string>();
+    const key = this.cacheKey(queries);
+    const cached = this.readSearchCache(key);
+    if (cached) return cached;
+    const deadline = this.nowFn() + this.searchBudgetMs;
+    let lastProviderError: ImageResolutionError | undefined;
+    let lastCandidateFailure: ImageResolutionFailure | undefined;
+    const seenCandidates = new Set<string>();
+    let candidateChecks = 0;
+
+    const tryCandidates = async (candidates: string[]): Promise<ImageResolution | null> => {
       for (const candidate of candidates) {
-        if (seen.has(candidate)) continue;
-        seen.add(candidate);
+        if (candidateChecks >= IMAGE_SEARCH_MAX_CANDIDATE_CHECKS) return null;
+        if (seenCandidates.has(candidate)) continue;
+        seenCandidates.add(candidate);
+        candidateChecks += 1;
         const resolved = await this.resolveUrl(candidate);
         if (resolved.ok) return resolved;
-        if (!resolved.ok) lastDetail = resolved.detail;
+        lastCandidateFailure = resolved;
+      }
+      return null;
+    };
+
+    const providers: Array<{
+      name: string;
+      label: string;
+      queries: string[];
+      fetch: (q: string) => Promise<string[]>;
+    }> = [
+      {
+        name: 'wikimedia',
+        label: 'Wikimedia Commons',
+        queries,
+        fetch: (q) => this.candidateUrlsFromWikimedia(q),
+      },
+      {
+        name: 'openverse',
+        label: 'Openverse',
+        // Le quota anonyme Openverse est très bas (10 recherches/jour) :
+        // on limite les variantes pour préserver le fournisseur de repli.
+        queries: queries.slice(0, 2),
+        fetch: (q) => this.candidateUrlsFromOpenverse(q),
+      },
+    ];
+
+    outer: for (const provider of providers) {
+      if (this.isProviderCoolingDown(provider.name)) {
+        lastProviderError = this.providerCooldownError(provider.name, provider.label);
+        continue;
+      }
+      for (const variant of provider.queries) {
+        if (this.nowFn() >= deadline) {
+          lastProviderError = new ImageResolutionError(
+            'timeout',
+            "La recherche d'image a dépassé le temps imparti ; réessaie dans un instant.",
+          );
+          break outer;
+        }
+        let candidates: string[];
+        try {
+          candidates = await provider.fetch(variant);
+        } catch (err) {
+          const error =
+            err instanceof ImageResolutionError
+              ? err
+              : new ImageResolutionError('unreachable', "Recherche d'image en échec.");
+          lastProviderError = error;
+          if (error.reason === 'rate_limited') {
+            this.markProviderCooldown(provider.name, error.retryAfterMs);
+          }
+          // Le fournisseur vient d'échouer après ses tentatives : inutile
+          // d'enchaîner les variantes sur le même fournisseur.
+          continue outer;
+        }
+        if (candidates.length === 0) continue;
+        const resolved = await tryCandidates(candidates);
+        if (resolved) {
+          this.writeSearchCache(key, resolved);
+          return resolved;
+        }
+        if (candidateChecks >= IMAGE_SEARCH_MAX_CANDIDATE_CHECKS) break outer;
       }
     }
-    return failure('no_result', lastDetail);
+
+    let result: ImageResolutionFailure;
+    if (lastCandidateFailure) {
+      const candidateFailure = lastCandidateFailure as ImageResolutionFailure;
+      if (
+        candidateFailure.reason === 'rate_limited' ||
+        candidateFailure.reason === 'timeout'
+      ) {
+        result = candidateFailure;
+      } else if (!lastProviderError) {
+        result = failure('no_result', candidateFailure.detail);
+      } else if (
+        lastProviderError.reason === 'rate_limited' &&
+        candidateFailure.reason !== 'no_result'
+      ) {
+        result =
+          candidateFailure.reason === 'blocked_url' ||
+          candidateFailure.reason === 'not_image' ||
+          candidateFailure.reason === 'too_large' ||
+          candidateFailure.reason === 'invalid_url'
+            ? failure('no_result', candidateFailure.detail)
+            : failure(lastProviderError.reason, lastProviderError.detail);
+      } else {
+        result = failure('no_result', candidateFailure.detail);
+      }
+    } else if (lastProviderError) {
+      result = failure(lastProviderError.reason, lastProviderError.detail);
+    } else {
+      result = failure('no_result', 'Aucune image libre trouvée.');
+    }
+    this.writeSearchCache(key, result);
+    return result;
   }
 
   /**
    * Résout une proposition d'image : URL directe vérifiée et/ou recherche libre.
    * Si l'URL échoue mais qu'une requête est fournie, la recherche prend le relais.
    */
-  async resolve(spec: { url?: string; query?: string }): Promise<ImageResolution> {
+  async resolve(spec: ImageResolveSpec): Promise<ImageResolution> {
     const url = String(spec.url ?? '').trim();
     const query = String(spec.query ?? '').trim();
+    const hints: ImageSearchHints = {
+      ...(spec.title !== undefined ? { title: spec.title } : {}),
+      ...(spec.artist !== undefined ? { artist: spec.artist } : {}),
+      ...(spec.fallbackQueries ? { fallbackQueries: spec.fallbackQueries } : {}),
+    };
     if (url) {
       const direct = await this.resolveUrl(url);
       if (direct.ok) return direct;
       if (!query) return direct;
-      const searched = await this.search(query);
+      const searched = await this.search(query, hints);
       if (searched.ok) return searched;
       return direct;
     }
-    if (query) return this.search(query);
+    if (query) return this.search(query, hints);
     return failure('invalid_url', "Aucune URL ni requête d'image fournie.");
   }
 }

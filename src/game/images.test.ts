@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   ImageResolver,
+  buildImageSearchQueries,
   isBlockedIp,
   isBlockedHostname,
   validateImageUrlSyntax,
@@ -387,5 +388,304 @@ describe('ImageResolver.search — Wikimedia Commons puis Openverse', () => {
       query: 'Tour Eiffel',
     });
     expect(result).toEqual({ ok: true, url: 'https://cdn.test/fallback.png' });
+  });
+});
+
+describe('ImageResolver.search — fiabilisation (429, variantes, repli, cache)', () => {
+  it('réessaie après HTTP 429 en respectant Retry-After puis réussit', async () => {
+    const sleeps: number[] = [];
+    let searchAttempts = 0;
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('commons.wikimedia.org')) {
+        searchAttempts += 1;
+        if (searchAttempts === 1) {
+          return new Response('too many requests', {
+            status: 429,
+            headers: { 'content-type': 'text/plain', 'retry-after': '2' },
+          });
+        }
+        return jsonResponse({
+          query: {
+            pages: {
+              1: { imageinfo: [{ mime: 'image/jpeg', thumburl: 'https://cdn.test/retry.jpg' }] },
+            },
+          },
+        });
+      }
+      if (url === 'https://cdn.test/retry.jpg') return imageResponse(PNG_BYTES, 'image/jpeg');
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const resolver = new ImageResolver({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      lookupFn: publicLookup(),
+      searchIntervalMs: 0,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+      nowFn: () => 1_000_000,
+      retryBaseDelayMs: 250,
+    });
+    const result = await resolver.search('Terminator');
+    expect(result).toEqual({ ok: true, url: 'https://cdn.test/retry.jpg' });
+    expect(searchAttempts).toBe(2);
+    expect(sleeps).toEqual([2000]);
+  });
+
+  it('réessaie une image HTTP 429 avec Retry-After avant de réussir', async () => {
+    const sleeps: number[] = [];
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('limited', {
+          status: 429,
+          headers: { 'content-type': 'text/plain', 'retry-after': '1' },
+        }),
+      )
+      .mockResolvedValueOnce(imageResponse());
+    const resolver = new ImageResolver({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      lookupFn: publicLookup(),
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+      nowFn: () => 1_000_000,
+    });
+    const result = await resolver.resolveUrl('https://images.test/limited.png');
+    expect(result).toEqual({ ok: true, url: 'https://images.test/limited.png' });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(sleeps).toEqual([1000]);
+  });
+
+  it('réessaie une erreur CirrusSearch « too busy » renvoyée en HTTP 200', async () => {
+    let searchAttempts = 0;
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('commons.wikimedia.org')) {
+        searchAttempts += 1;
+        if (searchAttempts === 1) {
+          return jsonResponse({
+            error: {
+              code: 'cirrussearch-too-busy-error',
+              info: 'Search is currently too busy. Please try again later.',
+            },
+          });
+        }
+        return jsonResponse({
+          query: {
+            pages: {
+              1: { imageinfo: [{ mime: 'image/jpeg', thumburl: 'https://cdn.test/busy.jpg' }] },
+            },
+          },
+        });
+      }
+      if (url === 'https://cdn.test/busy.jpg') return imageResponse(PNG_BYTES, 'image/jpeg');
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const resolver = new ImageResolver({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      lookupFn: publicLookup(),
+      searchIntervalMs: 0,
+      retryBaseDelayMs: 0,
+      sleepFn: async () => {},
+    });
+    const result = await resolver.search('Terminator');
+    expect(result).toEqual({ ok: true, url: 'https://cdn.test/busy.jpg' });
+    expect(searchAttempts).toBe(2);
+  });
+
+  it('construit des variantes title+director → title seul → requête simplifiée (film)', () => {
+    const queries = buildImageSearchQueries('Terminator James Cameron', {
+      title: 'Terminator',
+    });
+    expect(queries.slice(0, 3)).toEqual([
+      'Terminator James Cameron',
+      'Terminator',
+      'Terminator film',
+    ]);
+    const tron = buildImageSearchQueries("Tron : L'héritage Joseph Kosinski", {
+      title: "Tron : L'héritage",
+    });
+    expect(tron).toContain("Tron : L'héritage");
+    expect(tron).toContain("Tron L'héritage");
+    expect(tron.some((q) => /film$/i.test(q))).toBe(true);
+    // Sans indice de titre, la variante simplifiée retire la ponctuation et le réalisateur.
+    const direct = buildImageSearchQueries("Tron : L'héritage Joseph Kosinski");
+    expect(direct).toContain("Tron L'héritage Joseph Kosinski");
+    expect(direct).toContain("Tron L'héritage");
+    expect(direct).toContain("Tron L'héritage film");
+  });
+
+  it('essaie la requête du LLM, puis le titre seul, puis « titre film » avant de trouver', async () => {
+    const searched: string[] = [];
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('commons.wikimedia.org')) {
+        const parsed = new URL(url);
+        searched.push(parsed.searchParams.get('gsrsearch') ?? '');
+        // Le moteur Wikimedia combine les mots en AND : titre + réalisateur ne
+        // trouve rien, le titre seul non plus ici, « Terminator film » trouve.
+        if (searched.length < 3) return jsonResponse({ query: { pages: {} } });
+        return jsonResponse({
+          query: {
+            pages: {
+              1: { imageinfo: [{ mime: 'image/jpeg', thumburl: 'https://cdn.test/terminator.jpg' }] },
+            },
+          },
+        });
+      }
+      if (url === 'https://cdn.test/terminator.jpg') return imageResponse(PNG_BYTES, 'image/jpeg');
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const resolver = new ImageResolver({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      lookupFn: publicLookup(),
+      searchIntervalMs: 0,
+      sleepFn: async () => {},
+    });
+    const result = await resolver.search('Terminator James Cameron', { title: 'Terminator' });
+    expect(result).toEqual({ ok: true, url: 'https://cdn.test/terminator.jpg' });
+    expect(searched).toEqual([
+      'Terminator James Cameron filetype:bitmap',
+      'Terminator filetype:bitmap',
+      'Terminator film filetype:bitmap',
+    ]);
+  });
+
+  it('bascule sur Openverse quand Wikimedia reste limité (429) et met Wikimedia en quarantaine', async () => {
+    let commonsCalls = 0;
+    let openverseCalls = 0;
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('commons.wikimedia.org')) {
+        commonsCalls += 1;
+        return new Response('busy', {
+          status: 429,
+          headers: { 'content-type': 'text/plain', 'retry-after': '1' },
+        });
+      }
+      if (url.includes('api.openverse.org')) {
+        openverseCalls += 1;
+        return jsonResponse({
+          results: [{ url: `https://cdn.test/openverse-${openverseCalls}.png` }],
+        });
+      }
+      if (/^https:\/\/cdn\.test\/openverse-\d+\.png$/.test(url)) return imageResponse();
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const resolver = new ImageResolver({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      lookupFn: publicLookup(),
+      searchIntervalMs: 0,
+      sleepFn: async () => {},
+      nowFn: () => 1_000_000,
+      providerCooldownMs: 30_000,
+    });
+    const first = await resolver.search('Terminator James Cameron', { title: 'Terminator' });
+    expect(first).toEqual({ ok: true, url: 'https://cdn.test/openverse-1.png' });
+    expect(commonsCalls).toBe(3);
+    expect(openverseCalls).toBe(1);
+
+    // Pendant la quarantaine, Wikimedia n'est plus appelé du tout.
+    const second = await resolver.search('Un autre film');
+    expect(second.ok).toBe(true);
+    expect(commonsCalls).toBe(3);
+    expect(openverseCalls).toBe(2);
+  });
+
+  it('met en cache les succès et les échecs avec leur TTL respectif', async () => {
+    let now = 1_000_000;
+    let fetchCalls = 0;
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      fetchCalls += 1;
+      if (url.includes('commons.wikimedia.org')) {
+        return jsonResponse({
+          query: {
+            pages: {
+              1: { imageinfo: [{ mime: 'image/jpeg', thumburl: 'https://cdn.test/cached.jpg' }] },
+            },
+          },
+        });
+      }
+      if (url === 'https://cdn.test/cached.jpg') return imageResponse(PNG_BYTES, 'image/jpeg');
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const resolver = new ImageResolver({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      lookupFn: publicLookup(),
+      searchIntervalMs: 0,
+      sleepFn: async () => {},
+      nowFn: () => now,
+      cacheTtlMs: 1_000,
+      failureCacheTtlMs: 500,
+    });
+    const first = await resolver.search('Cache test');
+    expect(first.ok).toBe(true);
+    expect(fetchCalls).toBe(2);
+    const cached = await resolver.search('Cache test');
+    expect(cached).toEqual(first);
+    expect(fetchCalls).toBe(2);
+    now += 1_100;
+    const refreshed = await resolver.search('Cache test');
+    expect(refreshed.ok).toBe(true);
+    expect(fetchCalls).toBe(4);
+
+    let failCalls = 0;
+    const failingFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      failCalls += 1;
+      if (url.includes('commons.wikimedia.org')) return jsonResponse({ query: { pages: {} } });
+      if (url.includes('api.openverse.org')) return jsonResponse({ results: [] });
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const failingResolver = new ImageResolver({
+      fetchFn: failingFetch as unknown as typeof fetch,
+      lookupFn: publicLookup(),
+      searchIntervalMs: 0,
+      sleepFn: async () => {},
+      nowFn: () => now,
+      failureCacheTtlMs: 500,
+    });
+    const miss1 = await failingResolver.search('Introuvable');
+    expect(miss1).toMatchObject({ ok: false, reason: 'no_result' });
+    const callsAfterMiss = failCalls;
+    expect(callsAfterMiss).toBeGreaterThan(0);
+    const missCached = await failingResolver.search('Introuvable');
+    expect(missCached).toMatchObject({ ok: false, reason: 'no_result' });
+    expect(failCalls).toBe(callsAfterMiss);
+    now += 600;
+    await failingResolver.search('Introuvable');
+    expect(failCalls).toBeGreaterThan(callsAfterMiss);
+  });
+
+  it('borne les tentatives et les délais en cas de timeout répété', async () => {
+    const sleeps: number[] = [];
+    const hanging = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        }),
+    );
+    const resolver = new ImageResolver({
+      fetchFn: hanging as unknown as typeof fetch,
+      lookupFn: publicLookup(),
+      timeoutMs: 10,
+      maxAttempts: 2,
+      retryBaseDelayMs: 5,
+      retryMaxDelayMs: 50,
+      searchIntervalMs: 0,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    const result = await resolver.resolveUrl('https://images.test/slow.png');
+    expect(result).toMatchObject({ ok: false, reason: 'timeout' });
+    expect(hanging).toHaveBeenCalledTimes(2);
+    expect(sleeps).toEqual([5]);
   });
 });
