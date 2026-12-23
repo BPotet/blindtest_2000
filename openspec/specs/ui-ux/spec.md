@@ -1,0 +1,109 @@
+# ui-ux
+
+_Spec de l'interface hôte et joueur livrée : coque à sidebar desktop / drawer
+mobile, éditeur de quiz en 3 volets (structure, édition, assistant IA) avec
+variantes 1024–1279 et mobile, et accessibilité transverse. Les contrats DOM et
+les chaînes testées restent stables._
+
+## Requirements
+
+### Requirement: Éditeur de quiz en 3 volets sur desktop ≥ 1280
+Sous la sidebar hôte conservée (240 px), le constructeur SHALL occuper tout
+l'espace restant avec trois volets internes qui défilent indépendamment :
+rail « Structure & quiz » (`~244–300 px`), édition de la manche sélectionnée
+(`minmax(0, 1fr)`) et assistant IA (`~332–440 px`). Les largeurs indicatives
+SHALL être 244/464/332 px à 1280, 298/942/440 px à 1920 et 300/1580/440 px à
+2560. Le volet central SHALL passer en 2 colonnes (média + formulaire) à partir
+de 1760 px et rester en 1 colonne en dessous.
+
+Le rail SHALL contenir le retour « Mes quiz », l'état brouillon, le titre, le
+champ de titre du quiz, les compteurs (manches/prêtes/à compléter), les actions
+« Générer avec l'IA » / « Importer une playlist », la liste `.round-item` des
+manches avec sélection active, le bouton « Ajouter une manche » et une savebar
+unique (`#editor-savebar`) collante en bas du rail (`position: sticky`). Le
+volet d'édition SHALL conserver tous les champs et hooks existants (preview
+iTunes/Deezer, lecteur, départ/durée, YouTube replié avec vérification, image
+repliée, question, 4 propositions avec radios, réponse révélée, navigation
+précédente/suivante) et n'afficher que la manche sélectionnée ; les autres
+cartes restent dans le DOM mais masquées. Le volet assistant SHALL conserver
+les contrôles et états de conversation existants (en-tête, contexte LLM
+`n / 20`, badge de reprise, fil, statut/erreur, composer, Effacer).
+
+Les panneaux Générer/Importer SHALL s'ouvrir en superposition dans l'éditeur
+sans perdre le brouillon ; après génération, le panneau/résultat reste visible
+en volet docké à droite pendant que l'éditeur reste interactif. Fermer
+l'éditeur SHALL refermer les panneaux superposés. Les thèmes sombre/clair, les
+jetons existants et le comportement de la sidebar restent inchangés.
+
+#### Scenario: Layouts 1280, 1920 et 2560
+- **WHEN** l'hôte ouvre l'éditeur à 1280, 1920 ou 2560 px de large
+- **THEN** la sidebar fait 240 px, les trois volets sont visibles aux largeurs
+  attendues, le document ne déborde pas horizontalement, le scroll reste
+  interne aux volets et la savebar collante reste dans le rail, visible dans le
+  viewport ; l'éditeur passe en 2 colonnes à 1920 et 2560
+
+#### Scenario: Panneaux Générer et Importer superposés
+- **WHEN** l'hôte ouvre Générer ou Importer depuis le rail puis les ferme
+- **THEN** le panneau s'affiche en overlay au-dessus de l'éditeur sans perdre
+  son état, et Échap/fermeture rend l'éditeur interactif ; une génération
+  réussie laisse le résultat docké visible à droite du constructeur
+
+### Requirement: Tiroir assistant 1024–1279
+Entre 1024 et 1279 px, le rail et l'édition SHALL rester visibles côte à côte
+et l'assistant IA SHALL s'ouvrir dans un tiroir overlay à droite depuis le
+bouton du rail (`#rail-open-chat`, `aria-expanded`). Le tiroir SHALL piéger le
+focus, se fermer par Échap, clic sur le backdrop ou bouton dédié, et restituer
+le focus au bouton d'ouverture sans perdre l'état de conversation ni le texte
+du composer. Le tiroir se ferme automatiquement au changement de breakpoint.
+
+#### Scenario: Ouverture, focus et fermeture du tiroir
+- **WHEN** l'hôte ouvre le tiroir à 1100 px, tape un message, navigue au
+  clavier puis ferme par Échap, backdrop ou bouton
+- **THEN** le tiroir devient visible avec `aria-expanded="true"`, le focus
+  entre dans son premier contrôle et boucle avec Tab/Maj+Tab, la fermeture
+  restitue le focus à `#rail-open-chat` et rouvrir retrouve le texte saisi
+
+### Requirement: Mobile < 1024 : onglets ARIA et une seule pane
+Sous 1024 px (vérifié à 375×812), l'éditeur SHALL afficher un en-tête compact
+(retour, titre du quiz, pastille brouillon) sous la top bar hôte, puis trois
+onglets ARIA `Manches / Édition / Assistant` avec roving tabindex, navigation
+par flèches gauche/droite, Home et End. Une seule pane SHALL être visible à la
+fois ; l'état du brouillon et de la conversation SHALL survivre aux changements
+d'onglets. Sélectionner une manche dans le rail SHALL basculer automatiquement
+sur l'onglet Édition. La savebar unique `#editor-savebar` SHALL être placée en
+pied d'écran, hors du rail, avec les mêmes textes et le même bouton
+`#save-quiz`.
+
+#### Scenario: Conservation d'état entre onglets
+- **WHEN** l'hôte mobile ajoute/sélectionne une manche, modifie sa question,
+  ouvre l'assistant, envoie un message, change d'onglet puis revient
+- **THEN** la manche sélectionnée et ses champs sont conservés, la conversation
+  et le brouillon du composer restent présents, et l'ajout/sélection d'une
+  manche ramène sur Édition
+
+#### Scenario: Navigation clavier et accessibilité mobile
+- **WHEN** l'hôte navigue dans les onglets au clavier
+- **THEN** seul l'onglet actif porte `tabindex="0"` et `aria-selected="true"`,
+  les flèches/Home/End déplacent le focus et la sélection, chaque cible
+  principale fait au moins 44 px, le focus reste visible et
+  `prefers-reduced-motion` neutralise les transitions
+
+#### Scenario: Zéro débordement mobile
+- **WHEN** l'éditeur mobile est ouvert à 375×812
+- **THEN** ni le document ni le constructeur ne présentent de débordement
+  horizontal
+
+### Requirement: Accessibilité et cohérence transverse
+L'application SHALL conserver les cibles tactiles ≥ 44 px, les focus visibles
+avec `--focus-ring`, les contrastes AA/AAA des deux thèmes, les rôles ARIA
+(`tablist`/`tab`/`tabpanel`, `role="log"`, `status`, `alert`, `alertdialog`) et
+la réduction des animations via `prefers-reduced-motion`. Les fonctionnalités
+et contrats existants (accueil, sidebar/drawer, lobby, jeu hôte/joueur,
+résultats, import, génération, chat, aperçus, validation YouTube, thèmes)
+restent disponibles.
+
+#### Scenario: Non-régression des contrats existants
+- **WHEN** la suite e2e existante (hôte, sidebar, aperçus, validation YouTube,
+  génération IA, chat IA, UI/UX) s'exécute après introduction des 3 volets
+- **THEN** tous les parcours passent, y compris avec le DOM replié (détails
+  YouTube/image) et les cartes de manches non sélectionnées masquées

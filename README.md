@@ -106,6 +106,17 @@ inclus et ce qui viendra ensuite.
   **brouillon éditable** dans le constructeur. Aucune manche n'est créée sans
   source vérifiée ; rien n'est enregistré sans relecture.
   Voir [Génération de quiz par IA](#-génération-de-quiz-par-ia).
+- **Éditeur en 3 volets et assistant IA persisté** : sur desktop ≥ 1280 px,
+  le constructeur affiche côte à côte le rail « Structure & quiz » (manches,
+  actions, savebar collante), l'édition de la manche sélectionnée et
+  l'assistant IA ; entre 1024 et 1279 px l'assistant s'ouvre en tiroir droit, et
+  sous 1024 px des onglets ARIA `Manches / Édition / Assistant` n'affichent
+  qu'un volet à la fois avec une savebar unique en pied d'écran. La
+  conversation de l'assistant est conservée par portée (`quiz:<id>` ou
+  `draft:<id>`) en PostgreSQL, restaurée au rechargement avec badge et
+  compteur de contexte, et reprise sans auto-envoi si un tour était en cours ;
+  « Effacer » supprime le fil côté serveur sans toucher au brouillon. Voir
+  [Édition conversationnelle par IA](#-édition-conversationnelle-par-ia-dans-le-constructeur).
 - **Partie automatique (l'hôte joue aussi)** : mode au choix à l'ouverture de la
   salle. L'écran de l'hôte devient le **grand écran** — la **vidéo est masquée**
   (audio seul, visualiseur animé) pour ne pas dévoiler le morceau — et la partie
@@ -351,8 +362,17 @@ image vérifiée) avant de renvoyer un brouillon.
 ### 💬 Édition conversationnelle par IA dans le constructeur
 
 Une fois un brouillon ouvert dans le constructeur (créé de zéro, généré par IA
-ou importé), la section **« 💬 Assistant IA »** permet de modifier la playlist
-par la conversation :
+ou importé), le volet **« 💬 Assistant IA »** (colonne droite ≥ 1280 px, tiroir
+1024–1279 px, onglet Assistant sur mobile) permet de modifier la playlist par
+la conversation. La conversation est **persistée en PostgreSQL** (`DATABASE_URL`,
+table `ai_chat_sessions` créée automatiquement au démarrage ; repli mémoire
+sinon) par portée `quiz:<id>` ou `draft:<id>` — l'identifiant de brouillon est
+stable par onglet dans `sessionStorage` et renouvelé après enregistrement du
+nouveau quiz. Elle est restaurée au rechargement (badge « Conversation reprise »,
+nombre de messages, compteur de contexte), un tour interrompu remet sa demande
+dans le composer sans l'envoyer, et « Effacer » ouvre une confirmation inline
+puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX dans
+[docs/ui-ux.md](docs/ui-ux.md).
 
 - **Endpoint** : `POST /api/quizzes/ai-chat` (hôte connecté, limité à
   15 requêtes / minute / IP, mêmes variables `OPENAI_API_KEY`, `OPENAI_MODEL`,
@@ -472,21 +492,36 @@ par la conversation :
   n'est appliquée (`changed: false`), la réponse reçoit une note honnête côté
   serveur et côté UI afin de ne jamais laisser croire que le brouillon a
   changé.
-- **Interface** : bulles utilisateur/assistant avec horodatage, champ étiqueté
-  et bouton `Envoyer`, états de chargement/désactivation, conversation
-  conservée pendant la session d'édition (20 derniers messages envoyés),
-  bouton pour l'effacer, messages d'erreur en `role="alert"`, régions live.
-  Sans clé, la section reste visible avec un badge `Indisponible` et aucun
-  appel réseau. Un no-op ou une erreur ne modifie jamais la playlist et
-  restaure la demande ; le statut UI correspond exactement à `changed`
-  (« Brouillon mis à jour » sinon « Aucune modification appliquée au
-  brouillon. ») ; les champs des manches intactes, la note de brouillon et
-  l'état d'édition sont préservés. Les changements d'image sont appliqués
-  immédiatement au constructeur (`.r-img`, aperçu `.r-img-preview` et options)
-  sans sauvegarde automatique.
-- **Sauvegarde manuelle** : l'assistant ne fait qu'un brouillon local. Rien
-  n'est écrit en base avant le clic sur « Enregistrer le quiz » / « Mettre à
-  jour » (flux `POST /api/quizzes` ou `PUT /api/quizzes/:id` existant).
+- **API session persistée** : `GET`, `POST` et `DELETE /api/ai-chat/session`
+  (hôte connecté, `scope` = `quiz:<id>` ou `draft:<id>`, zod strict) stockent
+  `messages` ordonnés (`{ role, content, at }`), `pendingTurn` et un
+  `draftHash` optionnel — jamais le brouillon complet. Propriétaire dérivé du
+  serveur, quiz démo refusés (403 `demo_forbidden`), accès d'un autre compte
+  refusé (404), version optimiste (409 `version_conflict` avec la dernière
+  session), quota 20 sessions actives/compte (409 `chat_session_limit`), TTL
+  glissant 7 jours (session expirée purgée puis signalée `expired: true`), 503
+  `chat_session_unavailable` si le stockage est en panne. Les limites sont
+  100 messages, 1000 caractères user / 1200 assistant / 1000 `pendingTurn` /
+  128 `draftHash`. Enregistrer un nouveau quiz avec `aiChatDraftId` migre la
+  session `draft:<id>` vers `quiz:<nouvelId>` ; supprimer un quiz nettoie sa
+  session.
+- **Interface** : bulles utilisateur/assistant horodatées, champ étiqueté
+  (1000 caractères, compteur) et bouton `Envoyer`, états de chargement,
+  « Conversation reprise » + nombre de messages restaurés, compteur
+  « Contexte LLM : n / 20 », note hors-ligne/expirée/conflit, confirmation
+  inline avant « Effacer », messages d'erreur en `role="alert"`, régions live.
+  Sans clé, le volet reste visible avec un badge `Indisponible` et aucun appel
+  réseau. Un no-op ou une erreur ne modifie jamais la playlist et restaure la
+  demande ; le statut UI correspond exactement à `changed` (« Brouillon mis à
+  jour » sinon « Aucune modification appliquée au brouillon. ») ; les champs
+  des manches intactes, la note de brouillon et l'état d'édition sont
+  préservés. Les changements d'image sont appliqués immédiatement au
+  constructeur (`.r-img`, aperçu `.r-img-preview` et options) sans sauvegarde
+  automatique.
+- **Sauvegarde manuelle** : seule la conversation est persistée ; le brouillon
+  et les manches restent locaux. Rien n'est écrit pour le quiz avant le clic
+  sur « Enregistrer le quiz » / « Mettre à jour » (flux `POST /api/quizzes` ou
+  `PUT /api/quizzes/:id` existant).
 
 | Variable | Rôle | Défaut |
 |---|---|---|
@@ -646,9 +681,14 @@ npm run typecheck # vérification TypeScript
   erreurs 502 sans fuite de clé, 422 avec morceaux/images écartés) ;
   `src/ai-chat.integration.test.ts` couvre `/api/quizzes/ai-chat` (édition,
   erreurs, validation, ajout/mise à jour/retrait d'image, refus sur manche
-  audio, image bloquée, aucune sauvegarde automatique). Les tests unitaires
-  `src/game/images.test.ts` couvrent l'anti-SSRF, les redirections, le timeout,
-  le type/la taille, la recherche Wikimedia/Openverse et l'accessibilité.
+  audio, image bloquée, aucune sauvegarde automatique) ; les tests
+  `src/game/ai-chat-session.test.ts` (mémoire, migration, TTL, quota) et
+  `src/ai-chat-session.integration.test.ts` couvrent la persistance des
+  sessions (auth, validation, propriété, démos, conflits de version, TTL,
+  quota, panne 503, migration `draft → quiz` et nettoyage à la suppression).
+  Les tests unitaires `src/game/images.test.ts` couvrent l'anti-SSRF, les
+  redirections, le timeout, le type/la taille, la recherche
+  Wikimedia/Openverse et l'accessibilité.
 - **e2e multi-navigateurs** (`e2e/`, Playwright) : une partie complète (login →
   salle → un joueur → réponse → résultat) rejouée sur **Chromium (Chrome/Opera/
   Edge), Firefox (Gecko) et WebKit (Safari)**, plus le parcours des extraits
@@ -659,8 +699,10 @@ npm run typecheck # vérification TypeScript
   `.r-img-preview` et options, enregistrement, panneau désactivé sans clé,
   erreurs 422/502/réseau) et le chat IA (dont question jeu vidéo avec options
   noms de jeux et skip `incoherent_round`, application d'une manche image
-  sans sauvegarde automatique), avec API et médias mockés (aucun appel
-  externe). Le serveur est démarré
+  sans sauvegarde automatique), l'éditeur 3 volets (`e2e/editor-3panes.spec.ts` :
+  largeurs 1280/1920/2560, tiroir 1100, onglets mobile 375×812, restauration
+  après reload, `pendingTurn` non auto-envoyé, effacement confirmé), avec API
+  et médias mockés (aucun appel externe). Le serveur est démarré
   automatiquement et YouTube est neutralisé pour un test déterministe.
 
 ```bash
@@ -695,16 +737,21 @@ suite**. Choix assumés pour y arriver vite et de façon fiable :
 | Sujet | Choix v1 | Évolution prévue |
 |---|---|---|
 | **Lecture des extraits** | Lecteur **YouTube embarqué** sur l'écran de l'hôte (seek + play sur l'extrait), ou **extrait officiel 30 s iTunes/Deezer** en lecteur audio natif (recherche/édition dans le constructeur). Pas d'extraction de fichier audio. | Extraction serveur (yt-dlp/ffmpeg) + stockage R2, en secours l'upload manuel — comme prévu dans les specs. |
-| **Stockage** | Playlists **persistées dans PostgreSQL** si `DATABASE_URL` est défini (sinon en mémoire). L'état des parties en cours reste en mémoire (une partie est éphémère). | Idem + comptes hôte ; migrations Drizzle. |
+| **Stockage** | Playlists, comptes et **sessions de chat IA** (`ai_chat_sessions`, TTL 7 jours) **persistés dans PostgreSQL** si `DATABASE_URL` est défini (sinon en mémoire). L'état des parties en cours reste en mémoire (une partie est éphémère). | Idem ; migrations versionnées. |
 | **Comptes hôte** | **Inscription libre multi-comptes** (chaque hôte crée le sien) + compte `admin` de départ via variables d'env ; mots de passe hachés (scrypt), sessions par cookie signé ; playlists **rattachées à chaque utilisateur**. | Réinitialisation de mot de passe, connexion sociale ; migration vers `better-auth`. |
 | **Serveur** | Node + Express + Socket.IO, un seul service. | Fastify + adaptateur Redis Socket.IO pour le multi-instances. |
 
-> 💾 **Persistance des playlists** : définis `DATABASE_URL` (PostgreSQL — p. ex.
-> [Neon](https://neon.tech), gratuit) et les playlists créées sont conservées
-> entre les redémarrages/redéploiements. Sans `DATABASE_URL`, le stockage est en
-> mémoire (les quiz créés sont réinitialisés au redémarrage ; les 2 démos
-> reviennent toujours). Si `DATABASE_URL` est défini mais la base est injoignable,
-> l'app bascule automatiquement en mémoire et reste en ligne (message dans les logs).
+> 💾 **Persistance des playlists et conversations IA** : définis `DATABASE_URL`
+> (PostgreSQL — p. ex. [Neon](https://neon.tech), gratuit) et les playlists,
+> comptes ainsi que les sessions de chat IA (`ai_chat_sessions`, créée
+> automatiquement au démarrage, TTL glissant 7 jours) sont conservés entre les
+> redémarrages/redéploiements. Sans `DATABASE_URL`, le stockage est en mémoire
+> (les quiz créés et les conversations sont réinitialisés au redémarrage ; les 2
+> démos reviennent toujours). Si `DATABASE_URL` est défini mais la base est
+> injoignable, l'app bascule automatiquement en mémoire et reste en ligne
+> (message dans les logs) ; l'API session répond alors 503
+> `chat_session_unavailable` et l'interface signale que la conversation n'est
+> pas conservée.
 > Dans tous les cas, une partie **en cours** vit en mémoire (c'est voulu : une
 > partie est éphémère).
 

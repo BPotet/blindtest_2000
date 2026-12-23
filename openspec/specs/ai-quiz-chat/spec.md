@@ -373,16 +373,87 @@ LLM affirmait le contraire, et les compteurs `updated`, `moved` et
   restriction technique ; une demande réellement irréalisable est expliquée en
   langage utilisateur simple avec une alternative quand elle existe
 
+### Requirement: Persistance serveur de la conversation IA par portée
+La conversation SHALL être persistée en base PostgreSQL (table
+`ai_chat_sessions` créée de façon idempotente dans `init()` du dépôt
+PostgreSQL, avec repli mémoire documenté sans base ou en panne) et isolée par
+propriétaire authentifié. Les portées SHALL être `quiz:<quizId>` pour l'édition
+d'un quiz existant et `draft:<draftId>` pour un brouillon nouveau, importé ou
+généré. Les sessions SHALL stocker uniquement `scope`, `owner_id` dérivé côté
+serveur, `messages` (`{ role: "user" | "assistant", content, at }`), `pendingTurn`
+facultatif, `draftHash` facultatif (jamais le brouillon complet), une version
+optimiste et `expiresAt` avec TTL glissant de 7 jours ; les sessions actives
+SHALL être limitées à 20 par compte. Un quiz de démonstration ou non possédé
+SHALL être refusé (403/404) et un autre compte ne SHALL jamais voir ni modifier
+la session.
+
+L'API authentifiée SHALL exposer `GET`, `POST` et `DELETE /api/ai-chat/session`
+avec `scope` validé strictement (query pour GET/DELETE, body pour POST) :
+401 sans session, 400 scope ou contenu invalide (messages ≤ 100, user ≤ 1000
+caractères, assistant ≤ 1200, pendingTurn ≤ 1000, draftHash ≤ 128, total borné,
+aucun champ inconnu), 409 `version_conflict` avec la dernière session en cas de
+version optimiste périmée, 409 `chat_session_limit` au-delà du quota, 403
+`demo_forbidden`, et 404 pour un quiz absent ou d'un autre propriétaire. Une
+panne du stockage SHALL dégrader proprement en 503
+`chat_session_unavailable` sans casser l'édition IA ni faire fuiter le contenu
+entre comptes. Une session expirée SHALL être purgée et signalée (`expired:
+true`) avant de repartir sur un fil vide. À l'enregistrement d'un nouveau quiz,
+la portée `draft:<aiChatDraftId>` SHALL être migrée vers `quiz:<nouvelId>` sans
+écraser une session cible existante ; supprimer un quiz SHALL nettoyer sa
+session.
+
+#### Scenario: Sauvegarde et restauration par compte
+- **WHEN** un hôte connecté enregistre puis relit une session pour une portée
+  autorisée
+- **THEN** il retrouve les messages ordonnés, `pendingTurn`, `draftHash`, la
+  version et l'expiration, sans jamais voir `ownerId` ; un autre compte obtient
+  une session vide pour un brouillon de même nom et un 404 pour un quiz d'autrui
+
+#### Scenario: Refus des démos et validation stricte
+- **WHEN** une requête cible `quiz:demo-tubes`, un scope mal formé, un message
+  hors limites ou un champ inconnu
+- **THEN** la réponse est respectivement 403 `demo_forbidden`, 400 ou 400, sans
+  écriture
+
+#### Scenario: Version optimiste et TTL glissant
+- **WHEN** deux écritures utilisent la même `expectedVersion` ou qu'une session
+  est relue après 7 jours sans écriture
+- **THEN** la seconde écriture répond 409 `version_conflict` avec la dernière
+  session ; chaque écriture prolonge l'expiration de 7 jours et une session
+  expirée est purgée puis signalée `expired: true`
+
+#### Scenario: Migration draft → quiz
+- **WHEN** un nouvel hôte enregistre un quiz avec `aiChatDraftId` correspondant
+  à une session existante
+- **THEN** la session est déplacée vers `quiz:<id>` avec ses messages,
+  `pendingTurn` et `draftHash`, et la portée brouillon est vidée
+
 ### Requirement: Assistant conversationnel dans le constructeur, sauvegarde manuelle
 Le constructeur SHALL afficher une section « Assistant IA » comprenant des
-bulles distinctes utilisateur/assistant, un champ étiqueté (1000 caractères
-max, compteur visible) et un bouton « Envoyer ». Pendant l'envoi, le bouton et
-le champ SHALL être désactivés avec un libellé de chargement et des régions
-`role="status"`/`aria-busy` ; les erreurs SHALL être annoncées dans une région
-`role="alert"`. La conversation SHALL être conservée pendant la session
+bulles distinctes utilisateur/assistant horodatées, un champ étiqueté (1000
+caractères max, compteur visible) et un bouton « Envoyer ». Pendant l'envoi, le
+bouton et le champ SHALL être désactivés avec un libellé de chargement et des
+régions `role="status"`/`aria-busy` ; les erreurs SHALL être annoncées dans une
+région `role="alert"`. La conversation SHALL être conservée pendant la session
 d'édition (multi-tours avec historique borné aux 20 derniers messages envoyés)
-et réinitialisée à l'ouverture d'un nouveau quiz, d'une autre édition, d'un
-import ou d'une génération. Un bouton SHALL permettre d'effacer la conversation.
+et rechargée selon la portée (`quiz:<quizId>` ou `draft:<draftId>` stable par
+onglet via `sessionStorage`) : changer de quiz, de brouillon, importer ou
+générer charge la session correspondante sans faire fuiter l'ancienne
+conversation. L'identifiant de brouillon est renouvelé après migration vers un
+quiz enregistré ou remplacement du brouillon. À l'ouverture de l'éditeur, la
+conversation restaurée SHALL afficher un état de chargement, un badge
+« Conversation reprise » et le nombre de messages restaurés ; `pendingTurn` SHALL
+être remis dans le composer sans envoi automatique. Avant l'appel LLM, le tour
+en cours SHALL être pré-enregistré (`pendingTurn`) puis le tour complet (user +
+assistant) persisté ; un échec réseau/LLM ne SHALL ni corrompre le fil ni créer
+de faux message assistant. Les conflits de version SHALL recharger la dernière
+session avec un avertissement et remettre la demande échouée dans le composer ;
+une session expirée ou un serveur indisponible SHALL être signalé discrètement
+sans bloquer l'édition. La déconnexion SHALL purger l'état mémoire et la portée
+stockée. Le bouton « Effacer » SHALL ouvrir une confirmation inline, supprimer
+la session côté serveur (`DELETE`) et vider le fil local tout en conservant le
+brouillon et les manches ; aucune sauvegarde automatique du brouillon n'a lieu
+et aucun bouton « Nouvelle conversation » n'est requis en v1.
 
 L'application de la réponse SHALL préserver l'état d'édition en cours
 (`editingQuizId`, titre du constructeur, note de brouillon, libellé du bouton
@@ -413,6 +484,26 @@ sur desktop avec la sidebar hôte.
 - **THEN** les bulles user/assistant s'ajoutent, le brouillon est mis à jour
   à chaque tour, et la seconde requête contient l'historique du premier tour
   ainsi que le brouillon courant (y compris les métadonnées preview)
+
+#### Scenario: Restauration après rechargement
+- **WHEN** l'hôte recharge la page puis rouvre l'éditeur sur la même portée
+  après un tour enregistré
+- **THEN** les bulles restaurées, le badge « Conversation reprise », la note
+  « N messages restaurés » et le compteur « Contexte LLM : n / 20 » sont
+  visibles, la requête LLM suivante contient l'historique restauré exact et
+  aucun message n'est envoyé automatiquement
+
+#### Scenario: pendingTurn non auto-envoyé
+- **WHEN** un rechargement survient après le pré-enregistrement d'un tour mais
+  avant la réponse LLM
+- **THEN** le texte `pendingTurn` est replacé dans le composer sans appel LLM
+  automatique et aucun faux message assistant n'apparaît
+
+#### Scenario: Effacement avec confirmation inline
+- **WHEN** l'hôte clique « Effacer » puis confirme
+- **THEN** un `DELETE` de la session est envoyé, le fil local et le compteur
+  sont vidés, le statut confirme que le brouillon et les manches sont conservés,
+  et « Annuler » referme la confirmation sans appel serveur
 
 #### Scenario: Échec serveur ou réseau
 - **WHEN** l'endpoint renvoie une erreur ou que le réseau échoue

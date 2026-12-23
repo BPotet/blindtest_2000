@@ -107,21 +107,59 @@ les surfaces).
   les valeurs de 5 à 100 par pas de 5, 10 par défaut et une aide indiquant le
   maximum de 100) et `#toggle-import` (désactivé avec
   description explicite si la clé API YouTube manque). Les panneaux `#ai-panel`,
-  `#import-panel` et `#builder` sont des `.creation-panel` en accordéon ;
-  `.home--panel-open` masque la liste et passe les options sur une ligne
-  (constructeur amené en haut du viewport pour que la barre d'enregistrement
-  collante ne recouvre pas son titre). Un brouillon généré par IA laisse le
-  panneau et son résumé visibles au-dessus du constructeur pré-rempli
-  (`#builder-draft-note`).
-- **Éditeur** : `.editor-head` + `.editor-summary` (compteurs `N manches`,
-  `N prêtes`, `N à compléter`), cartes `.builder-round` avec sections
-  `Source audio`, `Indice visuel` (champ `.r-img`, aperçu `.r-img-preview`
-  avec texte alternatif), `Question et propositions`, pastille
-  `.option-swatch` devant chaque proposition, aperçu `.r-img-preview` et barre
-  `.editor-savebar` collante (`position: sticky`) portant `#save-quiz`. Un
-  brouillon généré en mode image affiche l'image, son aperçu, les options et
-  la réponse sans extrait audio ; les cartes restent accessibles avec leurs
-  libellés explicites et ne débordent pas à 375×812.
+  `#import-panel` et `#builder` sont des `.creation-panel` ; `.home--panel-open`
+  masque la liste et passe les options sur une ligne. Quand le constructeur est
+  ouvert, Générer/Importer s'affichent en overlay au-dessus de l'éditeur (voir
+  ci-dessous) et un brouillon généré par IA laisse le panneau et son résumé
+  visibles en volet docké à droite (`#builder-draft-note`).
+- **Éditeur en 3 volets (desktop ≥ 1280)** : sous la sidebar hôte de 240 px,
+  `#builder` occupe tout l'espace restant avec grille
+  `--rail-w / minmax(0, 1fr) / --chat-w` (largeurs indicatives 1280 =
+  244/464/332, 1920 = 298/942/440, 2560 = 300/1580/440). Le **rail**
+  (`#pane-rounds`) contient « ‹ Mes quiz », pastille brouillon, titre
+  « Nouveau quiz » / édition, champ `#quiz-title`, compteurs `N manches` /
+  `N prêtes` / `N à compléter`, actions « Générer avec l'IA » / « Importer une
+  playlist », liste `#rail-rounds` de `.round-item` (numéro, question, source,
+  statut ✓/⚠, sélection active), bouton `#add-round` et la **savebar unique**
+  `#editor-savebar` (métadonnées, `#save-quiz`, hint) déplacée dans le rail,
+  collante (`position: sticky`) en bas. Le **volet édition**
+  (`#pane-edit`) affiche la manche sélectionnée (`.builder-round.is-selected`,
+  les autres restent dans le DOM masquées) avec en-tête « Manche X sur Y »,
+  navigation `#builder-prev` / `#builder-next` / `#builder-position`, sections
+  `Source audio` (preview iTunes/Deezer, lecteur, départ/durée), `Indice
+  visuel` (replié en `<details class="fold fold--image">`, champ `.r-img`,
+  aperçu `.r-img-preview` avec texte alternatif) et `Question et propositions`
+  (pastille `.option-swatch`, radios) ; YouTube est replié
+  (`<details class="fold fold--yt">`) et s'ouvre automatiquement si une valeur
+  existe ; à partir de 1760 px les blocs média/formulaire passent en 2
+  colonnes. Le **volet assistant** (`#ai-chat`) occupe la colonne droite. Les
+  panneaux `#ai-panel` / `#import-panel` s'ouvrent en overlay centré
+  (`body.host-editor-panel-open`) sans perdre le brouillon ; après génération,
+  le panneau reste docké à droite (`ai-panel--result-docked`) pendant que
+  l'éditeur reste cliquable. Chaque volet défile en interne, le document ne
+  défile pas (`body.host-editor-open { overflow: hidden }`). Un brouillon généré
+  en mode image affiche l'image, son aperçu, les options et la réponse sans
+  extrait audio ; les cartes restent accessibles avec leurs libellés explicites
+  et ne débordent pas à 375×812.
+- **Éditeur 1024–1279** : rail + édition visibles côte à côte ; l'assistant
+  s'ouvre dans un **tiroir overlay droit** (`#builder.chat-open`, largeur
+  `min(388px, 92vw)`) depuis `#rail-open-chat` (`aria-controls`,
+  `aria-expanded`). `#chat-close` et `#chat-backdrop` ferment le tiroir, Échap
+  aussi ; le focus entre dans le tiroir, boucle avec Tab/Maj+Tab et revient au
+  bouton d'ouverture, sans démonter la conversation ni le composer. Le tiroir se
+  ferme automatiquement si le breakpoint change.
+- **Éditeur mobile < 1024 (vérifié 375×812)** : en-tête compact
+  `.builder3__mobilehead` (retour `#mobile-back`, titre `#mobile-quiz-title`,
+  pastille `#mobile-draft-pill`) sous la top bar hôte, puis onglets ARIA
+  `Manches / Édition / Assistant` (`role="tablist"`, `role="tab"`,
+  `aria-selected`, `aria-controls`, roving `tabindex`, flèches gauche/droite,
+  `Home`/`End`) et une seule pane visible (`.pane.is-active`). La savebar
+  unique `#editor-savebar` est déplacée dans `#builder` en pied d'écran (hors
+  rail). Sélectionner une manche dans `#rail-rounds` bascule automatiquement
+  sur l'onglet Édition ; les champs du brouillon, le fil de conversation et le
+  texte du composer survivent aux changements d'onglet. Cibles ≥ 44 px, focus
+  visible, `prefers-reduced-motion` neutralise les transitions, zéro
+  débordement horizontal.
 - **Validation YouTube (constructeur, aperçu, partie)** :
   - dans chaque carte de manche, la rangée `.r-yt-row` regroupe le champ
     `.r-yt`, le bouton `.r-yt-check` (**🔍 Vérifier**, ≥ 44 px, désactivé pendant
@@ -147,33 +185,53 @@ les surfaces).
     ⚠️) et le bouton de secours/réessai `#player-audio-btn`
     (« 🔊 Appuie pour lancer le son » / « ↻ Réessayer le son », masqué quand le
     son joue réellement).
-- **Assistant IA du constructeur** : section `#ai-chat` placée entre le titre
-  du quiz et les manches. En-tête `#ai-chat-title` + badge `#ai-chat-badge`
-  (`Indisponible` sans `OPENAI_API_KEY`, notice `#ai-chat-unavailable` et
-  contrôles désactivés sans aucun appel réseau) + bouton `#ai-chat-clear`
-  (« Effacer la conversation », visible dès qu'un message existe). Journal
-  `#ai-chat-log` en `role="log"` (`aria-live="polite"`, `aria-busy` pendant
-  l'envoi) avec bulles `.ai-chat__bubble--user` (fond `--accent`, texte blanc)
-  et `.ai-chat__bubble--assistant` (fond `--surface-2`, texte `--text`),
-  en-têtes « Vous » / « Assistant IA » et horodatage, texte en
-  `overflow-wrap: anywhere`. Champ étiqueté `#ai-chat-input` (1000 caractères
-  max, compteur `#ai-chat-counter`, `Ctrl/⌘+Entrée` pour envoyer) et bouton
-  `#ai-chat-send` « Envoyer » / « ⏳ Envoi… » ; statut `#ai-chat-status`
-  (`role="status"`) et erreur `#ai-chat-error` (`role="alert"`). Pendant
-  l'envoi, champ, bouton et effacement sont désactivés. Une erreur ou un no-op
-  ne modifie jamais les manches ; en cas d'erreur la bulle optimiste est
-  retirée et la demande restaurée. L'application d'une réponse préserve
-  `editingQuizId`, le titre du constructeur, la note de brouillon et le
-  libellé de sauvegarde ; la conversation (20 derniers messages envoyés) est
-  conservée pendant la session d'édition et réinitialisée à chaque nouveau
-  quiz / édition / import / génération. Les changements d'image renvoyés par
-  l'assistant (`changed: true`) sont appliqués immédiatement au constructeur :
-  champ `.r-img`, aperçu `.r-img-preview` (image avec texte alternatif) et
-  options de la manche, sans audio ni sauvegarde automatique ; un no-op ou une
-  erreur laisse la manche image et son aperçu intacts. Aucun enregistrement
-  automatique : `#save-quiz` reste la seule sauvegarde. Sous 560 px, le
-  textarea et le bouton s'empilent en pleine largeur ; `prefers-reduced-motion`
-  coupe l'animation des bulles.
+- **Assistant IA du constructeur** : volet `#ai-chat` (ou tiroir/onglet selon
+  la largeur). En-tête `#ai-chat-title` + sous-titre `#chat-sub`
+  (`Contexte LLM : n / 20 derniers messages` dès qu'un message existe) + badge
+  `#ai-chat-badge` (`Conversation reprise`, ou `Indisponible` sans
+  `OPENAI_API_KEY` avec notice `#ai-chat-unavailable` et contrôles désactivés
+  sans aucun appel réseau) + bouton `#ai-chat-clear` (« Effacer », visible dès
+  qu'un message existe) et `#chat-close` (tiroir). Journal `#ai-chat-log` en
+  `role="log"` (`aria-live="polite"`, `aria-busy` pendant l'envoi) avec bulles
+  `.ai-chat__bubble--user` (fond `--accent`, texte blanc) et
+  `.ai-chat__bubble--assistant` (fond `--surface-2`, texte `--text`), en-têtes
+  « Vous » / « Assistant IA » et horodatage, texte en `overflow-wrap: anywhere`.
+  Champ étiqueté `#ai-chat-input` (1000 caractères max, compteur
+  `#ai-chat-counter`, `Ctrl/⌘+Entrée` pour envoyer) et bouton `#ai-chat-send`
+  « Envoyer » / « ⏳ Envoi… » ; statut `#ai-chat-status` (`role="status"`) et
+  erreur `#ai-chat-error` (`role="alert"`). Pendant l'envoi, champ, bouton et
+  effacement sont désactivés. Une erreur ou un no-op ne modifie jamais les
+  manches ; en cas d'erreur la bulle optimiste est retirée et la demande
+  restaurée. L'application d'une réponse préserve `editingQuizId`, le titre du
+  constructeur, la note de brouillon et le libellé de sauvegarde. Les
+  changements d'image renvoyés par l'assistant (`changed: true`) sont appliqués
+  immédiatement au constructeur : champ `.r-img`, aperçu `.r-img-preview`
+  (image avec texte alternatif) et options de la manche, sans audio ni
+  sauvegarde automatique ; un no-op ou une erreur laisse la manche image et son
+  aperçu intacts. Aucun enregistrement automatique du brouillon : `#save-quiz`
+  reste la seule sauvegarde. Sous 560 px, le textarea et le bouton s'empilent
+  en pleine largeur ; `prefers-reduced-motion` coupe l'animation des bulles.
+  **Persistance** : la conversation est enregistrée dans PostgreSQL
+  (`ai_chat_sessions`, créée de façon idempotente dans `init()`, TTL glissant
+  7 jours, quota 20 sessions/compte, repli mémoire sans `DATABASE_URL`) par
+  portée `quiz:<id>` ou `draft:<id>` ; l'identifiant de brouillon est stable par
+  onglet dans `sessionStorage` (`bt_ai_chat_draft_id`) et renouvelé après
+  enregistrement/migration ou remplacement du brouillon. API authentifiée
+  `GET/POST/DELETE /api/ai-chat/session?scope=…` (zod strict, propriétaire
+  dérivé du serveur, démos refusées 403, version optimiste 409, panne 503
+  `chat_session_unavailable`, migration `draft → quiz` à l'enregistrement via
+  `aiChatDraftId`). À l'ouverture, un état « Chargement de la conversation… »
+  précède la restauration : badge « Conversation reprise », note « N messages
+  restaurés depuis ton compte », bulles et compteur de contexte ; `pendingTurn`
+  est remis dans le composer **sans auto-envoi**. Avant l'appel LLM le tour est
+  pré-enregistré (`pendingTurn`), puis le tour complet est persisté ; un échec
+  réseau/LLM ne crée pas de faux message assistant, un conflit recharge la
+  dernière session avec `#chat-conflict-note` et restaure la demande. « Effacer »
+  ouvre une confirmation inline (`#chat-confirm`, compteur, Annuler/Effacer) :
+  `DELETE` serveur + vidage local/statut, brouillon et manches conservés. Les
+  notes discrètes `#chat-offline-note` / `#chat-expired-note` couvrent serveur
+  indisponible et TTL expiré ; la déconnexion purge l'état mémoire et la portée
+  stockée. Pas de bouton « Nouvelle conversation » en v1.
 - **Lobby** : `.lobby-layout` deux colonnes ; à gauche `.lobby-hero` (code en
   très grand, QR, URL, copie) ; à droite `.lobby-side` (mur des joueurs ou
   cartes d'équipes, récap des réglages `#lobby-recap`, CTA unique
@@ -245,7 +303,15 @@ les surfaces).
       (sidebar au bord gauche, zone principale sur le reste de l'écran) ; barre
       d'enregistrement accessible sans scroll infini ; sidebar desktop ≥ 1024 px
       (colonnes de partie repliées sous 1180 px pour garder de la place au
-      contenu) et top bar compacte + drawer sous 1024 px.
+      contenu) et top bar compacte + drawer sous 1024 px ; éditeur en 3 volets
+      ≥ 1280 px (244/464/332 à 1280, 298/942/440 à 1920, 300/1580/440 à 2560,
+      éditeur 2 colonnes ≥ 1760), tiroir assistant 1024–1279 avec focus piégé et
+      restitué, onglets ARIA mobiles avec une seule pane visible et état conservé.
+- [ ] **Conversation IA persistée** : restauration après reload (badge, note,
+      compteur de contexte, historique renvoyé), `pendingTurn` non auto-envoyé,
+      Effacer avec confirmation inline + `DELETE` + brouillon conservé,
+      isolation par compte et démos refusées côté API, migration
+      `draft → quiz` à l'enregistrement.
 - [ ] **Nettoyage d'état** : aucune image, options, verrou ou message de la
       manche précédente ne subsiste sur les écrans attente/décompte/chargement.
 - [ ] **Indice visuel / manches image** : le champ Image et l'aperçu
@@ -262,7 +328,7 @@ les surfaces).
 ```bash
 npm test                                       # unitaires + intégration (dont src/ui-theme.test.ts)
 npm run typecheck
-npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts, e2e/host-sidebar.spec.ts, e2e/ai-chat.spec.ts et e2e/ai-quiz.spec.ts (mode image)
+npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts, e2e/host-sidebar.spec.ts, e2e/ai-chat.spec.ts, e2e/editor-3panes.spec.ts et e2e/ai-quiz.spec.ts (mode image)
 ```
 
 Captures de contrôle recommandées (375 px et 1280 px, thème sombre et clair) :

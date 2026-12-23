@@ -22,7 +22,12 @@ OpenSpec sur la réalité.
   validées (ajout, retrait, remplacement, modification QCM, titre,
   réordonnancement), résolution serveur des morceaux (extraits officiels puis
   repli YouTube), préservation des manches intactes, déduplication et
-  sauvegarde toujours manuelle.
+  sauvegarde toujours manuelle ; conversation persistée par portée
+  (`quiz:<id>` / `draft:<id>`) avec API session authentifiée, restauration,
+  `pendingTurn`, effacement et migration brouillon → quiz.
+- **ui-ux** — éditeur de quiz en 3 volets (rail / édition / assistant) sur
+  desktop, tiroir assistant 1024–1279, onglets ARIA et savebar unique sur
+  mobile, avec zéro débordement horizontal et conservation d'état.
 - **gameplay** — salles, arrivée des joueurs, déroulé de manche, scoring
   serveur-autoritaire, combo, solo/équipes, contrôles hôte, mode automatique, son
   sur les téléphones, écran public, reconnexion.
