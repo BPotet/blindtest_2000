@@ -73,7 +73,13 @@ image utilise `image`/`imageUrl` (URL) et/ou `imageQuery` ; une valeur vide
 (`image: ""`, `imageUrl: ""` ou `imageQuery: ""`) retire l'image pour laisser
 une manche texte. Le prompt système SHALL expliciter ce format homogène avec un
 exemple cohérent (la proposition correcte ne doit jamais être la seule à
-contenir le nom de l'artiste) et documenter qu'une manche image est sans audio
+contenir le nom de l'artiste). Le prompt système SHALL aussi conseiller des
+propositions complètes, précises et reconnaissables (titre entier, pas un
+sous-titre ou fragment générique : « Tron : L'héritage », jamais « L'héritage »
+seul), homogènes, distinctes, de longueur comparable et sans ambiguïté pour les
+questions de catégorie film, jeu vidéo, série, œuvre, album, etc. (les titres
+de morceaux restant complets), sans ajouter de garde-fou serveur ni de rejet
+supplémentaire pour ce point, et documenter qu'une manche image est sans audio
 (conversion d'une manche audio via `replace`, ajout d'image sur manche audio
 refusé). Le prompt système SHALL aussi imposer à l'assistant d'appliquer les
 demandes d'édition légitimes avec les opérations adaptées (notamment

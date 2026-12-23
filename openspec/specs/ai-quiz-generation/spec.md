@@ -63,7 +63,13 @@ schéma zod strict ; les manches invalides (options vides ou dupliquées,
 en **titres seuls et dans un format homogène** (sans nom d'artiste : l'artiste
 n'apparaît que dans `artist` et `answerLabel` au format « Artiste — Titre »),
 et `answerLabel` SHALL rester cohérent avec le titre/artiste résolu. Le prompt
-système SHALL imposer ce format homogène avec un exemple cohérent. Le serveur
+système SHALL imposer ce format homogène avec un exemple cohérent et SHALL
+conseiller des propositions complètes, précises et reconnaissables (titre
+entier, pas un sous-titre ou fragment générique : « Tron : L'héritage », jamais
+« L'héritage » seul), homogènes, distinctes, de longueur comparable et sans
+ambiguïté pour les questions de catégorie film, jeu vidéo, série, œuvre, album,
+etc. (les titres de morceaux restant complets), sans garde-fou serveur ni rejet
+supplémentaire pour ce point. Le serveur
 SHALL ne jamais réécrire la proposition correcte avec `answerLabel` et SHALL
 retirer un éventuel préfixe « Artiste — » laissé par le LLM dans une
 proposition. Aucune URL audio fournie par le LLM n'est utilisée ; en mode image,
