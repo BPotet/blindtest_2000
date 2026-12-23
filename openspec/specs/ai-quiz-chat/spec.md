@@ -25,7 +25,9 @@ absent). L'endpoint SHALL exiger une session hôte (401 sinon), être limité en
 débit (15 requêtes / minute / IP, 429 `too_many_requests` au-delà) et répondre
 503 `ai_generation_disabled` avec un message clair si `OPENAI_API_KEY` est
 absente, sans jamais exposer la clé. La configuration SHALL réutiliser
-`OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL` et `YOUTUBE_API_KEY`.
+`OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL`, `YOUTUBE_API_KEY` et,
+en option pour le repli LLM, `OPENAI_FALLBACK_MODELS` (ou
+`OPENAI_FALLBACK_MODEL`).
 
 La requête SHALL être validée strictement (400 `invalid_input` sinon) :
 `message` de 1 à 1000 caractères, `scope` facultatif au format ci-dessus,
@@ -73,8 +75,9 @@ non borné.
 
 ### Requirement: Contrat LLM normalisé puis strict et opérations structurées
 Le serveur SHALL appeler l'API OpenAI-compatible via `fetch` natif (sans SDK),
-avec un timeout borné et des retries limités aux erreurs réseau/429/5xx. La
-réponse texte du LLM SHALL être un objet JSON
+avec un timeout borné (45 s par défaut) et des retries bornés (erreurs réseau,
+timeout, 429/5xx, réponses HTTP 200 vides ou inexploitables) avec backoff
+exponentiel et jitter. La réponse texte du LLM SHALL être un objet JSON
 `{ reply, operations }` : `reply` en français (≤ 1200 caractères après
 troncature si nécessaire) et `operations` (200 maximum, borne dure alignée sur 2 × 100 manches)
 composées uniquement de
@@ -676,6 +679,85 @@ avertissement, sans skip ni image manquante, `reply` SHALL être conservé.
   restriction technique ; une demande réellement irréalisable est expliquée en
   langage utilisateur simple avec une alternative quand elle existe
 
+### Requirement: Fiabilité des appels LLM et réponses 200 vides ou déguisées
+Le client LLM OpenAI-compatible SHALL détecter et traiter comme échecs (ou
+exploiter lorsqu'elles sont récupérables) toutes les réponses HTTP 200
+inexploitables : corps vide (0 octet), JSON invalide ou non-objet, absence de
+`choices`, `choices` vide, choix ou message vide, `content` absent/vide/null,
+`finish_reason` `length`/`content_filter`/`error` avec contenu vide, erreur
+fournisseur (`error`) dans un corps 200, et `reasoning_content`/`reasoning`
+seul. Si `content` est vide et que `reasoning_content`/`reasoning` contient un
+objet JSON valide exploitable, le client SHALL l'utiliser comme contenu de
+réponse (marqué `usedReasoningFallback` dans les diagnostics de succès) ; un
+raisonnement sans JSON exploitable reste un échec `llm_empty_response`. Le
+client SHALL retryer les réponses vides/déguisées, le JSON invalide de corps
+HTTP, les erreurs fournisseur dans un corps 200, les 429/5xx, les timeouts et
+les erreurs réseau (jamais 401/403) avec un backoff exponentiel borné et un
+jitter ; chaque nouveau retry SHALL varier la requête (rappel système borné
+signalant la tentative, et abandon de `response_format` après une réponse
+vide/inexploitable) pour ne pas renvoyer exactement le même payload
+problématique. Le timeout d'un appel reste borné (45 s par défaut), le
+`response_format: { type: "json_object" }` reste optionnel avec repli sans ce
+champ si l'endpoint le refuse, et le modèle par défaut (`gpt-4o-mini` via
+`OPENAI_MODEL`) ne SHALL pas être modifié.
+
+Des modèles de repli SHALL pouvoir être configurés via
+`OPENAI_FALLBACK_MODELS` (liste séparée par virgules, ou
+`OPENAI_FALLBACK_MODEL` au singulier), bornés à 2 modèles dédupliqués et
+différents du modèle principal ; ils sont essayés après l'épuisement des
+retries du modèle principal. Un échec après retries et repli éventuel SHALL
+renvoyer une erreur contrôlée `LLMGenerationError` de
+`failureType`/`code` `llm_empty_response` (ou `llm_provider_error` pour une
+erreur fournisseur dans un corps 200) avec le message utilisateur non
+technique « Le service d'IA n'a pas répondu (réponse vide), réessaie dans un
+instant. » (ou équivalent pour une erreur fournisseur), jamais de faux succès.
+Les logs d'échec SHALL inclure des détails bornés : `status`, `attempt`,
+`maxAttempts`, `model`, `responseModel`, `provider`, `finishReason`,
+`nativeFinishReason`, `usage`, `contentLength`, `contentType`, `choicesCount`,
+`emptyReason`, `hasReasoningContent`, `reasoningLength`, `responseLength`,
+`responseExcerpt`, `requestLength` et, pour une erreur fournisseur, `bodyError`
+bornée. Côté interface, un tel 502 `ai_chat_failed` SHALL afficher la raison
+claire avec `Code : …` et `Réf. logs : <requestId>.`, restaurer la demande dans
+le composer et la conserver en `pendingTurn` sans créer de bulle assistant ni
+modifier le brouillon.
+
+#### Scenario: Réponse 200 vide ou déguisée puis retry réussi
+- **WHEN** le fournisseur renvoie d'abord un corps HTTP 200 vide, `choices: []`,
+  `content: ""`, `content: null`, `finish_reason: "length"` avec contenu vide,
+  une absence de `choices` ou un `error` dans un corps 200, puis une réponse
+  JSON valide au retry
+- **THEN** le client retente avec backoff/jitter et une requête variée, puis
+  applique les opérations au brouillon (ou renvoie la réponse de génération)
+  sans exposer d'échec à l'hôte et en traçant le succès avec le fournisseur
+
+#### Scenario: Raisonnement seul exploité ou rejeté proprement
+- **WHEN** `content` est vide et que `reasoning_content` contient le JSON final
+  attendu, ou contient seulement du texte de raisonnement
+- **THEN** le JSON du raisonnement est exploité et les opérations sont
+  appliquées dans le premier cas ; dans le second cas la réponse est traitée
+  comme vide (`llm_empty_response`) avec `hasReasoningContent: true` et
+  `reasoningLength` dans les logs
+
+#### Scenario: Retries épuisés
+- **WHEN** toutes les tentatives (et replis éventuels) renvoient une réponse
+  200 vide ou inexploitable
+- **THEN** l'API répond 502 `ai_chat_failed` avec
+  `failureType`/`code` `llm_empty_response`,
+  `message = "Le service d'IA n'a pas répondu (réponse vide), réessaie dans un
+  instant."` suivi de `Réf. logs : <requestId>.`, une ligne `ai_chat_failure`
+  porte les détails bornés (`finishReason`, `provider`, `usage`,
+  `hasReasoningContent`, longueurs, extrait, tentative), aucune opération n'est
+  appliquée et l'interface restaure/conserve la demande sans faux message
+  assistant ni faux succès
+
+#### Scenario: Repli de modèle configuré
+- **WHEN** `OPENAI_FALLBACK_MODELS` (ou `OPENAI_FALLBACK_MODEL`) est défini et
+  que le modèle principal épuise ses retries
+- **THEN** le client essaie le modèle de repli suivant (en journalisant
+  `primaryModel` et `fallback: true` en cas d'échec) sans modifier le modèle
+  principal configuré, et applique les opérations si le repli répond
+  correctement
+
 ### Requirement: Diagnostics structurés, logs exploitables et expurgés
 Chaque requête `/api/quizzes/ai-chat`, qu'elle réussisse ou qu'elle échoue,
 SHALL produire au moins une ligne de log structurée JSON sur stdout/stderr
@@ -687,9 +769,13 @@ court. Les événements SHALL être `ai_chat_failure` (refus/échec),
 preview, YouTube, image) et `ai_chat_result` (succès, no-op, résultat de
 `dedupe`/déduplication finale). Les logs SHALL couvrir au minimum :
 - erreurs HTTP du LLM (statut, tentative, extrait borné du corps), timeout
-  (durée), erreur réseau, réponse vide, réponse non conforme, JSON
-  invalide/tronqué (`finish_reason`, longueur du contenu, extrait de début et
-  de fin borné, position/erreur de parsing) ;
+  (durée), erreur réseau, réponse vide ou fournisseur (`status`, `attempt`,
+  `maxAttempts`, `model`, `responseModel`, `provider`, `finishReason`,
+  `usage`, `hasReasoningContent`, `contentLength`, `contentType`,
+  `choicesCount`, `emptyReason`, `responseLength`, `responseExcerpt`,
+  `requestLength`), réponse non conforme, JSON invalide/tronqué
+  (`finish_reason`, longueur du contenu, extrait de début et de fin borné,
+  position/erreur de parsing) ;
 - échec de validation/normalisation du schéma (chemin zod, code zod, clé ou
   opération fautive, index et nombre d'opérations, type reçu, extrait borné),
   opération inconnue (nom borné + opérations supportées), index hors bornes

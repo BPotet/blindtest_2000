@@ -274,6 +274,7 @@ export function buildServer(
     openAiApiKey?: string;
     openAiModel?: string;
     openAiBaseUrl?: string;
+    openAiFallbackModels?: string[];
     llmFetch?: typeof fetch;
     youtubeSearch?: YouTubeSearcher | null;
     /** Résolveur d'images injectable (tests). */
@@ -319,6 +320,9 @@ export function buildServer(
     OPENAI_API_KEY: opts.openAiApiKey ?? process.env.OPENAI_API_KEY,
     OPENAI_MODEL: opts.openAiModel ?? process.env.OPENAI_MODEL,
     OPENAI_BASE_URL: opts.openAiBaseUrl ?? process.env.OPENAI_BASE_URL,
+    ...(opts.openAiFallbackModels
+      ? { OPENAI_FALLBACK_MODELS: opts.openAiFallbackModels.join(',') }
+      : {}),
   });
   const aiGenerationEnabled = aiConfig.enabled;
   const youtubeSearch: YouTubeSearcher | null =
@@ -338,6 +342,7 @@ export function buildServer(
         apiKey: aiConfig.apiKey,
         model: aiConfig.model,
         baseUrl: aiConfig.baseUrl,
+        fallbackModels: aiConfig.fallbackModels,
         fetchFn: opts.llmFetch,
         previewService,
         youtubeSearch,

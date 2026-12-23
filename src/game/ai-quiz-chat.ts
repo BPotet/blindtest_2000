@@ -188,6 +188,8 @@ export interface AiQuizChatOptions {
   timeoutMs?: number;
   maxRetries?: number;
   retryDelayMs?: number;
+  /** Modèles de repli essayés après les retries du modèle principal. */
+  fallbackModels?: string[];
   /** Résolveur d'images (injectable pour les tests). */
   imageResolver?: ImageResolver;
   /** Logger structuré des diagnostics (injectable pour les tests). */
@@ -2214,6 +2216,7 @@ export class AiQuizChat {
       timeoutMs: opts.timeoutMs ?? AI_DEFAULT_TIMEOUT_MS,
       maxRetries: opts.maxRetries,
       retryDelayMs: opts.retryDelayMs,
+      fallbackModels: opts.fallbackModels,
     });
   }
 
@@ -3003,6 +3006,8 @@ export class AiQuizChat {
         duplicateRemovals: finalDedupe.removed,
         finishReason: generation.finishReason,
         contentLength: generation.contentLength,
+        ...(generation.provider ? { provider: generation.provider } : {}),
+        ...(generation.usedReasoningFallback ? { usedReasoningFallback: true } : {}),
       },
     });
 

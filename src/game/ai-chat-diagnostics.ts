@@ -10,6 +10,7 @@ export type AiChatFailureType =
   | 'llm_timeout'
   | 'llm_network'
   | 'llm_empty_response'
+  | 'llm_provider_error'
   | 'llm_invalid_response'
   | 'llm_truncated'
   | 'json_invalid'

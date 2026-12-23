@@ -1601,6 +1601,7 @@ describe('Chat IA — diagnostics structurés, logs corrélés et doublons', () 
   const logs: AiChatLogEntry[] = [];
   const apiKey = 'sk-integration-secret-ne-doit-pas-fuiter';
   let llmHandler: () => Response | Promise<Response>;
+  const llmFetch = vi.fn(async () => llmHandler());
 
   beforeAll(async () => {
     const previewService = new PreviewService({
@@ -1612,7 +1613,6 @@ describe('Chat IA — diagnostics structurés, logs corrélés et doublons', () 
       }) as unknown as typeof fetch,
       cacheTtlMs: 0,
     });
-    const llmFetch = vi.fn(async () => llmHandler());
     server = buildServer({
       youtubeValidator: ACCEPT_YOUTUBE,
       authConfig,
@@ -1918,5 +1918,104 @@ describe('Chat IA — diagnostics structurés, logs corrélés et doublons', () 
       scope: 'quiz:quiz-mass-201',
       details: { operationCount: 201, maxOperations: 200 },
     });
+  });
+
+  it('réessaie une réponse HTTP 200 vide (corps 0 octet) puis applique les opérations', async () => {
+    llmFetch.mockClear();
+    let calls = 0;
+    llmHandler = () => {
+      calls += 1;
+      if (calls === 1) return new Response('', { status: 200 });
+      return llmReply({
+        reply: 'Titre changé après retry.',
+        operations: [{ op: 'title', title: 'Titre secouru' }],
+      });
+    };
+    const res = await chat({
+      message: 'Change le titre',
+      scope: 'quiz:quiz-retry-empty',
+      draft: { title: 'Quiz', rounds: [draftRound()] },
+    });
+    expect(res.status).toBe(200);
+    const requestId = res.headers.get('x-request-id');
+    const body = (await res.json()) as any;
+    expect(body.changed).toBe(true);
+    expect(body.title).toBe('Titre secouru');
+    expect(body.applied).toMatchObject({ titleChanged: true, operations: 1 });
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    const result = logs.find(
+      (entry) => entry.requestId === requestId && entry.event === 'ai_chat_result',
+    );
+    expect(result).toMatchObject({ code: 'applied', details: { changed: true, operationCount: 1 } });
+    expect(logs.some((entry) => entry.event === 'ai_chat_failure')).toBe(false);
+  });
+
+  it('retries épuisés : 502 llm_empty_response, message clair avec réf. logs et détails bornés', async () => {
+    llmFetch.mockClear();
+    const emptyBody = () =>
+      jsonResponse({
+        choices: [{ message: { content: '' }, finish_reason: 'stop' }],
+        model: 'gpt-reel',
+        provider: 'DeepSeek',
+        usage: { prompt_tokens: 40, completion_tokens: 0, total_tokens: 40 },
+      });
+    llmHandler = () => emptyBody();
+    const res = await chat({
+      message: 'Change le titre',
+      scope: 'quiz:quiz-empty-exhausted',
+      draft: { title: 'Quiz', rounds: [draftRound()] },
+    });
+    expect(res.status).toBe(502);
+    const requestId = res.headers.get('x-request-id');
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      error: 'ai_chat_failed',
+      code: 'llm_empty_response',
+      failureType: 'llm_empty_response',
+      requestId,
+    });
+    expect(String(body.message)).toContain(
+      "Le service d'IA n'a pas répondu (réponse vide), réessaie dans un instant.",
+    );
+    expect(String(body.message)).toContain(`Réf. logs : ${requestId}.`);
+    expect(llmFetch).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(body)).not.toContain(apiKey);
+    const failure = logs.find(
+      (entry) => entry.requestId === requestId && entry.event === 'ai_chat_failure',
+    );
+    expect(failure).toMatchObject({
+      requestId,
+      scope: 'quiz:quiz-empty-exhausted',
+      failureType: 'llm_empty_response',
+      code: 'llm_empty_response',
+      level: 'error',
+    });
+    expect(failure?.details).toMatchObject({
+      status: 200,
+      attempt: 3,
+      maxAttempts: 3,
+      model: 'gpt-diagnostics-test',
+      responseModel: 'gpt-reel',
+      provider: 'DeepSeek',
+      finishReason: 'stop',
+      contentLength: 0,
+      choicesCount: 1,
+      emptyReason: 'empty_content',
+      hasReasoningContent: false,
+      reasoningLength: 0,
+      usage: { prompt_tokens: 40, completion_tokens: 0, total_tokens: 40 },
+    });
+    expect(Number(failure?.details?.responseLength)).toBeGreaterThan(0);
+    expect(String(failure?.details?.responseExcerpt)).toContain('choices');
+    expect(Number(failure?.details?.requestLength)).toBeGreaterThan(0);
+    expect(JSON.stringify(logs)).not.toContain(apiKey);
+    expect(
+      logs.some(
+        (entry) =>
+          entry.requestId === requestId &&
+          entry.event === 'ai_chat_result' &&
+          entry.code === 'applied',
+      ),
+    ).toBe(false);
   });
 });

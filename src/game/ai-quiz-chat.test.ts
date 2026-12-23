@@ -4649,3 +4649,325 @@ describe('AiQuizChat — demandes de masse et plafond d’opérations', () => {
       .toMatchObject({ details: { operationCount: 41, changed: true } });
   });
 });
+
+describe('AiQuizChat — fiabilité des réponses LLM (200 vides, reasoning, repli)', () => {
+  function makeReliableChat(
+    llmFetch: ReturnType<typeof vi.fn>,
+    opts: {
+      maxRetries?: number;
+      retryDelayMs?: number;
+      fallbackModels?: string[];
+      model?: string;
+      timeoutMs?: number;
+    } = {},
+  ) {
+    return new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test-secret',
+      model: opts.model ?? 'modele-principal',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService: new PreviewService({
+        fetchFn: previewFetch({}) as unknown as typeof fetch,
+        cacheTtlMs: 0,
+      }),
+      maxRetries: opts.maxRetries ?? 0,
+      retryDelayMs: opts.retryDelayMs ?? 0,
+      ...(opts.fallbackModels ? { fallbackModels: opts.fallbackModels } : {}),
+      ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+    });
+  }
+
+  const validTitleReply = (title: string) =>
+    llmReply({
+      reply: `Titre changé en « ${title} ».`,
+      operations: [{ op: 'title', title }],
+    });
+
+  const retryCases: Array<{ label: string; firstBody: unknown }> = [
+    { label: 'choices vide', firstBody: { choices: [] } },
+    {
+      label: 'content vide',
+      firstBody: { choices: [{ message: { content: '' }, finish_reason: 'stop' }] },
+    },
+    {
+      label: 'content null',
+      firstBody: { choices: [{ message: { content: null }, finish_reason: 'stop' }] },
+    },
+    {
+      label: 'finish_reason length',
+      firstBody: { choices: [{ message: { content: '' }, finish_reason: 'length' }] },
+    },
+    {
+      label: 'erreur fournisseur dans un corps 200',
+      firstBody: {
+        error: { code: 'upstream_error', message: 'provider failed' },
+        provider: 'DeepSeek',
+        usage: { prompt_tokens: 12, completion_tokens: 0, total_tokens: 12 },
+      },
+    },
+    { label: 'absence de choices', firstBody: { model: 'modele-reel', provider: 'OpenRouter' } },
+  ];
+
+  it.each(retryCases)(
+    'réessaie après $label puis applique les opérations',
+    async ({ firstBody }) => {
+      const llmFetch = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(firstBody))
+        .mockResolvedValueOnce(validTitleReply('Titre après retry'));
+      const chat = makeReliableChat(llmFetch, { maxRetries: 1 });
+      const logs: AiChatLogEntry[] = [];
+
+      const result = await chat.chat(
+        { message: 'Change le titre', draft: emptyDraft([draftRound()]) },
+        { requestId: 'ai-retry-ok', accountId: 'u_retry', logger: (entry) => logs.push(entry) },
+      );
+
+      expect(result.changed).toBe(true);
+      expect(result.title).toBe('Titre après retry');
+      expect(result.applied).toMatchObject({ titleChanged: true, operations: 1 });
+      expect(result.count).toBe(1);
+      expect(llmFetch).toHaveBeenCalledTimes(2);
+      const firstBodySent = JSON.parse(
+        String((llmFetch.mock.calls[0] as unknown as [string, RequestInit])[1].body),
+      );
+      const secondBodySent = JSON.parse(
+        String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body),
+      );
+      expect(firstBodySent.response_format).toEqual({ type: 'json_object' });
+      // La requête de retry diffère : JSON mode désactivé + rappel système.
+      expect(secondBodySent.response_format).toBeUndefined();
+      expect(String(secondBodySent.messages[0].content)).toMatch(/Rappel tentative 1/);
+      expect(secondBodySent.messages[0].content).not.toBe(
+        firstBodySent.messages[0].content,
+      );
+      expect(logs.some((entry) => entry.event === 'ai_chat_result' && entry.code === 'applied')).toBe(
+        true,
+      );
+    },
+  );
+
+  it('exploite reasoning_content lorsqu’il contient le JSON final et content est vide', async () => {
+    const payload = {
+      reply: 'Titre changé via raisonnement.',
+      operations: [{ op: 'title', title: 'Titre raisonné' }],
+    };
+    const reasoning = `Analyse interne…\n${JSON.stringify(payload)}`;
+    const llmFetch = vi.fn(async () =>
+      jsonResponse({
+        choices: [
+          {
+            message: { content: '', reasoning_content: reasoning },
+            finish_reason: 'stop',
+          },
+        ],
+        provider: 'DeepSeek',
+      }),
+    );
+    const chat = makeReliableChat(llmFetch, { maxRetries: 2 });
+    const logs: AiChatLogEntry[] = [];
+
+    const result = await chat.chat(
+      { message: 'Change le titre', draft: emptyDraft([draftRound()]) },
+      { requestId: 'ai-reasoning', logger: (entry) => logs.push(entry) },
+    );
+
+    expect(result.changed).toBe(true);
+    expect(result.title).toBe('Titre raisonné');
+    expect(result.applied.titleChanged).toBe(true);
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+    expect(
+      logs.find((entry) => entry.event === 'ai_chat_result' && entry.code === 'applied')?.details,
+    ).toMatchObject({ usedReasoningFallback: true, provider: 'DeepSeek' });
+  });
+
+  it('échoue proprement quand reasoning_content ne contient aucun JSON exploitable', async () => {
+    const llmFetch = vi.fn(async () =>
+      jsonResponse({
+        choices: [
+          {
+            message: { content: '', reasoning_content: 'Je réfléchis encore à la réponse…' },
+            finish_reason: 'stop',
+          },
+        ],
+      }),
+    );
+    const chat = makeReliableChat(llmFetch, { maxRetries: 0 });
+    const logs: AiChatLogEntry[] = [];
+
+    const err = await captureChatError(
+      chat.chat(
+        { message: 'Change le titre', draft: emptyDraft([draftRound()]) },
+        { requestId: 'ai-reasoning-only', logger: (entry) => logs.push(entry) },
+      ),
+    );
+
+    expect(err.diagnostic?.failureType).toBe('llm_empty_response');
+    expect(err.message).toBe(
+      "Le service d'IA n'a pas répondu (réponse vide), réessaie dans un instant.",
+    );
+    const failure = logs.find((entry) => entry.event === 'ai_chat_failure');
+    expect(failure?.details).toMatchObject({
+      finishReason: 'stop',
+      hasReasoningContent: true,
+      emptyReason: 'empty_content',
+    });
+    expect(Number(failure?.details?.reasoningLength)).toBeGreaterThan(0);
+  });
+
+  it('retries épuisés : erreur contrôlée, logs détaillés (finish_reason/provider/usage) et aucun faux succès', async () => {
+    const llmFetch = vi.fn(async () =>
+      jsonResponse({
+        choices: [{ message: { content: '' }, finish_reason: 'length' }],
+        model: 'modele-reel',
+        provider: 'DeepSeek',
+        usage: { prompt_tokens: 50, completion_tokens: 0, total_tokens: 50 },
+      }),
+    );
+    const chat = makeReliableChat(llmFetch, { maxRetries: 2 });
+    const logs: AiChatLogEntry[] = [];
+
+    const err = await captureChatError(
+      chat.chat(
+        { message: 'Change le titre', draft: emptyDraft([draftRound()]) },
+        {
+          requestId: 'ai-empty-exhausted',
+          accountId: 'u_empty',
+          scope: 'quiz:q-empty',
+          logger: (entry) => logs.push(entry),
+        },
+      ),
+    );
+
+    expect(llmFetch).toHaveBeenCalledTimes(3);
+    expect(err.message).toBe(
+      "Le service d'IA n'a pas répondu (réponse vide), réessaie dans un instant.",
+    );
+    expect(err.diagnostic).toMatchObject({
+      failureType: 'llm_empty_response',
+      code: 'llm_empty_response',
+      userReason: "Réponse vide du service d'IA.",
+    });
+    const failure = logs.find((entry) => entry.event === 'ai_chat_failure');
+    expect(failure).toMatchObject({
+      requestId: 'ai-empty-exhausted',
+      accountId: 'u_empty',
+      scope: 'quiz:q-empty',
+      level: 'error',
+      failureType: 'llm_empty_response',
+      code: 'llm_empty_response',
+    });
+    expect(failure?.details).toMatchObject({
+      status: 200,
+      attempt: 3,
+      maxAttempts: 3,
+      model: 'modele-principal',
+      responseModel: 'modele-reel',
+      provider: 'DeepSeek',
+      finishReason: 'length',
+      contentLength: 0,
+      choicesCount: 1,
+      emptyReason: 'empty_content',
+      hasReasoningContent: false,
+      reasoningLength: 0,
+      usage: { prompt_tokens: 50, completion_tokens: 0, total_tokens: 50 },
+    });
+    expect(Number(failure?.details?.responseLength)).toBeGreaterThan(0);
+    expect(String(failure?.details?.responseExcerpt)).toContain('choices');
+    expect(Number(failure?.details?.requestLength)).toBeGreaterThan(0);
+    expect(logs.some((entry) => entry.event === 'ai_chat_result' && entry.code === 'applied')).toBe(
+      false,
+    );
+    const sentBodies = llmFetch.mock.calls.map((call) =>
+      JSON.parse(String((call as unknown as [string, RequestInit])[1].body)),
+    );
+    expect(sentBodies[0].response_format).toEqual({ type: 'json_object' });
+    expect(sentBodies[1].response_format).toBeUndefined();
+    expect(sentBodies[2].response_format).toBeUndefined();
+    expect(String(sentBodies[2].messages[0].content)).toMatch(/Rappel tentative 2/);
+  });
+
+  it('trace une réponse HTTP 200 totalement vide comme le fournisseur OpenRouter (corps 0 octet)', async () => {
+    const llmFetch = vi.fn(async () =>
+      new Response('', { status: 200, headers: { 'x-provider': 'OpenRouter' } }),
+    );
+    const chat = makeReliableChat(llmFetch, { maxRetries: 1 });
+    const logs: AiChatLogEntry[] = [];
+
+    const err = await captureChatError(
+      chat.chat(
+        { message: 'Change le titre', draft: emptyDraft([draftRound()]) },
+        { requestId: 'ai-empty-body', logger: (entry) => logs.push(entry) },
+      ),
+    );
+
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(err.message).toBe(
+      "Le service d'IA n'a pas répondu (réponse vide), réessaie dans un instant.",
+    );
+    const failure = logs.find((entry) => entry.event === 'ai_chat_failure');
+    expect(failure?.details).toMatchObject({
+      status: 200,
+      attempt: 2,
+      maxAttempts: 2,
+      model: 'modele-principal',
+      provider: 'OpenRouter',
+      finishReason: null,
+      contentLength: 0,
+      choicesCount: 0,
+      emptyReason: 'empty_http_body',
+      responseLength: 0,
+      responseExcerpt: '',
+      hasReasoningContent: false,
+      reasoningLength: 0,
+    });
+  });
+
+  it('bascule vers un modèle de repli configuré quand le modèle principal échoue', async () => {
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('', { status: 200 }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  reply: 'Titre changé par le modèle de repli.',
+                  operations: [{ op: 'title', title: 'Titre de secours' }],
+                }),
+              },
+              finish_reason: 'stop',
+            },
+          ],
+          provider: 'FallbackProvider',
+        }),
+      );
+    const chat = makeReliableChat(llmFetch, {
+      maxRetries: 0,
+      fallbackModels: ['modele-secours'],
+    });
+    const logs: AiChatLogEntry[] = [];
+
+    const result = await chat.chat(
+      { message: 'Change le titre', draft: emptyDraft([draftRound()]) },
+      { requestId: 'ai-fallback', logger: (entry) => logs.push(entry) },
+    );
+
+    expect(result.changed).toBe(true);
+    expect(result.title).toBe('Titre de secours');
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(
+      String((llmFetch.mock.calls[0] as unknown as [string, RequestInit])[1].body),
+    );
+    const secondBody = JSON.parse(
+      String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body),
+    );
+    expect(firstBody.model).toBe('modele-principal');
+    expect(secondBody.model).toBe('modele-secours');
+    expect(
+      logs.find((entry) => entry.event === 'ai_chat_result' && entry.code === 'applied')?.details,
+    ).toMatchObject({ provider: 'FallbackProvider' });
+  });
+});

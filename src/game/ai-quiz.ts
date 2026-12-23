@@ -17,6 +17,7 @@ import {
 import {
   boundedExcerpt,
   boundedTailExcerpt,
+  describeReceivedType,
   type LlmGenerationDiagnostic,
 } from './ai-chat-diagnostics';
 
@@ -34,6 +35,14 @@ export { coversTokens, expectedAnswerCategory, type ExpectedAnswerCategory };
 
 export const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
 export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
+export const AI_DEFAULT_MAX_RETRIES = 2;
+export const AI_DEFAULT_RETRY_DELAY_MS = 400;
+export const AI_MAX_RETRY_DELAY_MS = 8_000;
+export const AI_MAX_FALLBACK_MODELS = 2;
+export const LLM_EMPTY_RESPONSE_MESSAGE =
+  "Le service d'IA n'a pas répondu (réponse vide), réessaie dans un instant.";
+export const LLM_PROVIDER_ERROR_MESSAGE =
+  "Le service d'IA n'a pas répondu correctement (erreur du fournisseur), réessaie dans un instant.";
 export const AI_QUIZ_MIN_ROUNDS = 1;
 export const AI_QUIZ_MAX_ROUNDS = 100;
 export const AI_QUIZ_DEFAULT_ROUNDS = 10;
@@ -54,6 +63,19 @@ export interface AiGenerationConfig {
   apiKey?: string;
   model: string;
   baseUrl: string;
+  /** Modèles de repli essayés après épuisement des retries du modèle principal. */
+  fallbackModels: string[];
+}
+
+function parseFallbackModels(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const models: string[] = [];
+  for (const candidate of raw.split(/[,;\n]+/)) {
+    const trimmed = candidate.trim();
+    if (!trimmed || models.includes(trimmed)) continue;
+    models.push(trimmed);
+  }
+  return models;
 }
 
 /** Lit la configuration OpenAI-compatible depuis l'environnement (ou un objet injecté). */
@@ -63,7 +85,13 @@ export function resolveAiGenerationConfig(
   const apiKey = env.OPENAI_API_KEY?.trim() || undefined;
   const model = env.OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL;
   const baseUrl = (env.OPENAI_BASE_URL?.trim() || DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, '');
-  return { enabled: Boolean(apiKey), apiKey, model, baseUrl };
+  const fallbackRaw = [env.OPENAI_FALLBACK_MODELS, env.OPENAI_FALLBACK_MODEL]
+    .filter((value): value is string => Boolean(value && value.trim()))
+    .join(',');
+  const fallbackModels = parseFallbackModels(fallbackRaw)
+    .filter((m) => m !== model)
+    .slice(0, AI_MAX_FALLBACK_MODELS);
+  return { enabled: Boolean(apiKey), apiKey, model, baseUrl, fallbackModels };
 }
 
 export type { YouTubeSearchResult };
@@ -81,10 +109,12 @@ export interface QuizGeneratorOptions {
   youtubeValidator: YouTubeValidator;
   /** Timeout d'un appel LLM (ms). Défaut : 45 s (lots bornés). */
   timeoutMs?: number;
-  /** Nombre de retries après le premier essai (429 / 5xx / réseau). Défaut : 1. */
+  /** Nombre de retries après le premier essai (429 / 5xx / réseau / réponse vide). Défaut : 2. */
   maxRetries?: number;
-  /** Délai de base entre deux tentatives (ms). Défaut : 400 ms. */
+  /** Délai de base entre deux tentatives (ms, backoff exponentiel + jitter borné). Défaut : 400 ms. */
   retryDelayMs?: number;
+  /** Modèles de repli essayés après les retries du modèle principal (optionnel). */
+  fallbackModels?: string[];
   /**
    * Nombre total d'appels LLM max (lots successifs bornés). Par défaut :
    * un appel de réserve par lot de 15 candidats au-delà de 2 appels
@@ -819,6 +849,7 @@ export interface OpenAiCompatibleClientOptions {
   timeoutMs?: number;
   maxRetries?: number;
   retryDelayMs?: number;
+  fallbackModels?: string[];
 }
 
 export interface LlmGenerationResult {
@@ -827,12 +858,120 @@ export interface LlmGenerationResult {
   contentLength: number;
   usage?: unknown;
   model?: string;
+  provider?: string;
+  usedReasoningFallback?: boolean;
+  hasReasoningContent?: boolean;
+}
+
+/** Client minimal OpenAI-compatible, partagé par la génération et le chat. */
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+function readResponseProvider(response: Response): string | undefined {
+  try {
+    const headers = response.headers;
+    const value =
+      headers?.get('x-provider') ||
+      headers?.get('x-openrouter-provider') ||
+      headers?.get('x-openai-provider');
+    return value && value.trim() ? value.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractReasoningText(
+  message: Record<string, unknown> | null,
+  choice: Record<string, unknown> | null,
+  payload: Record<string, unknown>,
+): string | null {
+  const candidates: unknown[] = [
+    message?.reasoning_content,
+    message?.reasoning,
+    choice?.reasoning_content,
+    choice?.reasoning,
+    payload.reasoning_content,
+    payload.reasoning,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate;
+  }
+  return null;
+}
+
+function extractJsonTextFromReasoning(reasoning: string): string | null {
+  const trimmed = reasoning.trim();
+  if (!trimmed) return null;
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const candidates: string[] = [];
+  if (unfenced) candidates.push(unfenced);
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    const sliced = trimmed.slice(start, end + 1);
+    if (!candidates.includes(sliced)) candidates.push(sliced);
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object') return candidate;
+    } catch {
+      /* essaie le candidat suivant */
+    }
+  }
+  return null;
+}
+
+function appendRetryReminder(
+  messages: Array<{ role: string; content: string }>,
+  retryNumber: number,
+): Array<{ role: string; content: string }> {
+  const reminder = `\n\n[Rappel tentative ${retryNumber} : la réponse précédente était vide ou inexploitable. Réponds uniquement avec l'objet JSON demandé, sans texte vide ni commentaire hors JSON.]`;
+  const systemIndex = messages.findIndex((m) => m.role === 'system');
+  if (systemIndex >= 0) {
+    return messages.map((m, index) =>
+      index === systemIndex ? { ...m, content: `${m.content}${reminder}` } : m,
+    );
+  }
+  return [...messages, { role: 'system', content: reminder.trimStart() }];
+}
+
+function providerErrorInfo(bodyError: unknown): { code?: string; type?: string; message?: string } {
+  if (typeof bodyError === 'string') return { message: bodyError };
+  if (!bodyError || typeof bodyError !== 'object' || Array.isArray(bodyError)) return {};
+  const raw = bodyError as Record<string, unknown>;
+  const nested =
+    raw.error && typeof raw.error === 'object' && !Array.isArray(raw.error)
+      ? (raw.error as Record<string, unknown>)
+      : raw;
+  const pickString = (value: unknown): string | undefined => {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'number') return String(value);
+    return undefined;
+  };
+  const code = pickString(nested.code) ?? pickString(raw.code);
+  const type = pickString(nested.type) ?? pickString(raw.type);
+  const message =
+    pickString(nested.message) ??
+    pickString(raw.message) ??
+    pickString(nested.error) ??
+    pickString(raw.error);
+  return {
+    ...(code ? { code } : {}),
+    ...(type ? { type } : {}),
+    ...(message ? { message } : {}),
+  };
 }
 
 /** Client minimal OpenAI-compatible, partagé par la génération et le chat. */
 export class OpenAiCompatibleClient {
   private readonly apiKey: string;
   private readonly model: string;
+  private readonly fallbackModels: string[];
   private readonly baseUrl: string;
   private readonly fetchFn: typeof fetch;
   private readonly timeoutMs: number;
@@ -842,11 +981,16 @@ export class OpenAiCompatibleClient {
   constructor(opts: OpenAiCompatibleClientOptions) {
     this.apiKey = opts.apiKey;
     this.model = opts.model?.trim() || DEFAULT_OPENAI_MODEL;
+    const fallbacks = Array.isArray(opts.fallbackModels) ? opts.fallbackModels : [];
+    this.fallbackModels = fallbacks
+      .map((model) => (typeof model === 'string' ? model.trim() : ''))
+      .filter((model, index, list) => Boolean(model) && model !== this.model && list.indexOf(model) === index)
+      .slice(0, AI_MAX_FALLBACK_MODELS);
     this.baseUrl = (opts.baseUrl?.trim() || DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, '');
     this.fetchFn = opts.fetchFn ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? AI_DEFAULT_TIMEOUT_MS;
-    this.maxRetries = Math.max(0, opts.maxRetries ?? 1);
-    this.retryDelayMs = Math.max(0, opts.retryDelayMs ?? 400);
+    this.maxRetries = Math.max(0, opts.maxRetries ?? AI_DEFAULT_MAX_RETRIES);
+    this.retryDelayMs = Math.max(0, opts.retryDelayMs ?? AI_DEFAULT_RETRY_DELAY_MS);
   }
 
   private async sleep(ms: number): Promise<void> {
@@ -854,6 +998,71 @@ export class OpenAiCompatibleClient {
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, ms);
       timer.unref?.();
+    });
+  }
+
+  /** Backoff exponentiel borné + jitter, pour ne pas marteler le fournisseur. */
+  private retryDelay(retryIndex: number): number {
+    if (this.retryDelayMs <= 0) return 0;
+    const exponential = Math.min(
+      this.retryDelayMs * 2 ** Math.max(0, retryIndex),
+      AI_MAX_RETRY_DELAY_MS,
+    );
+    const jitterRange = Math.min(1_000, Math.max(1, Math.floor(exponential * 0.25)));
+    const jitter = Math.floor(Math.random() * jitterRange);
+    return Math.min(exponential + jitter, AI_MAX_RETRY_DELAY_MS + 1_000);
+  }
+
+  private emptyResponseError(input: {
+    status: number;
+    attempt: number;
+    maxAttempts: number;
+    model: string;
+    fallback: boolean;
+    responseModel?: string;
+    provider?: string;
+    finishReason?: string | null;
+    nativeFinishReason?: string | null;
+    usage?: unknown;
+    contentLength: number;
+    contentType?: string;
+    choicesCount?: number;
+    emptyReason: string;
+    hasReasoningContent?: boolean;
+    reasoningLength?: number;
+    responseLength: number;
+    responseExcerpt: string;
+    requestLength: number;
+  }): LLMGenerationError {
+    return new LLMGenerationError(LLM_EMPTY_RESPONSE_MESSAGE, undefined, {
+      failureType: 'llm_empty_response',
+      code: 'llm_empty_response',
+      userReason: "Réponse vide du service d'IA.",
+      details: {
+        status: input.status,
+        attempt: input.attempt,
+        maxAttempts: input.maxAttempts,
+        model: input.model,
+        ...(input.fallback ? { primaryModel: this.model, fallback: true } : {}),
+        ...(input.responseModel ? { responseModel: boundedExcerpt(input.responseModel, 120) } : {}),
+        ...(input.provider ? { provider: boundedExcerpt(input.provider, 80) } : {}),
+        finishReason: input.finishReason ?? null,
+        ...(input.nativeFinishReason
+          ? { nativeFinishReason: boundedExcerpt(input.nativeFinishReason, 80) }
+          : {}),
+        ...(input.usage !== undefined ? { usage: input.usage } : {}),
+        contentLength: input.contentLength,
+        ...(input.contentType ? { contentType: input.contentType } : {}),
+        ...(input.choicesCount !== undefined ? { choicesCount: input.choicesCount } : {}),
+        emptyReason: input.emptyReason,
+        ...(input.hasReasoningContent !== undefined
+          ? { hasReasoningContent: input.hasReasoningContent }
+          : {}),
+        ...(input.reasoningLength !== undefined ? { reasoningLength: input.reasoningLength } : {}),
+        responseLength: input.responseLength,
+        responseExcerpt: input.responseExcerpt,
+        requestLength: input.requestLength,
+      },
     });
   }
 
@@ -869,37 +1078,61 @@ export class OpenAiCompatibleClient {
    * Appel LLM détaillé : renvoie aussi `finishReason`, longueur du contenu et
    * usage pour corréler une réponse tronquée/invalide avec les logs. Chaque
    * erreur porte un diagnostic structuré (HTTP, timeout, réseau, vide, JSON).
+   * Les réponses vides/déguisées (HTTP 200 sans corps, `choices` vide,
+   * `content` vide/null, `reasoning_content` seul, erreur fournisseur dans un
+   * corps 200) sont retryées avec backoff/jitter et une requête variée
+   * (rappel système, JSON mode désactivé au besoin), puis éventuellement un
+   * modèle de repli configuré (`OPENAI_FALLBACK_MODELS`).
    */
   async completeDetailed(
     messages: Array<{ role: string; content: string }>,
     temperature = 0.7,
   ): Promise<LlmGenerationResult> {
     const url = `${this.baseUrl}/chat/completions`;
-    const maxAttempts = 1 + this.maxRetries;
+    const primaryAttempts = 1 + this.maxRetries;
+    const attemptsPlan: Array<{ model: string; localAttempt: number }> = [];
+    for (let i = 0; i < primaryAttempts; i += 1) {
+      attemptsPlan.push({ model: this.model, localAttempt: i });
+    }
+    for (const fallbackModel of this.fallbackModels) {
+      attemptsPlan.push({ model: fallbackModel, localAttempt: 0 });
+    }
+    const maxAttempts = attemptsPlan.length;
     let lastError: LLMGenerationError | null = null;
     let useResponseFormat = true;
 
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    for (let planIndex = 0; planIndex < attemptsPlan.length; planIndex += 1) {
+      const { model: currentModel, localAttempt } = attemptsPlan[planIndex];
+      const attempt = planIndex + 1;
+      const isFallback = currentModel !== this.model;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), this.timeoutMs);
       timer.unref?.();
+      const requestMessages =
+        localAttempt > 0 ? appendRetryReminder(messages, localAttempt) : messages;
+      let requestLength = 0;
       try {
-        const doRequest = (responseFormat: boolean) =>
-          this.fetchFn(url, {
+        const buildBody = (responseFormat: boolean) =>
+          JSON.stringify({
+            model: currentModel,
+            messages: requestMessages,
+            temperature,
+            ...(responseFormat ? { response_format: { type: 'json_object' } } : {}),
+          });
+        const doRequest = (responseFormat: boolean) => {
+          const body = buildBody(responseFormat);
+          requestLength = body.length;
+          return this.fetchFn(url, {
             method: 'POST',
             headers: {
               authorization: `Bearer ${this.apiKey}`,
               'content-type': 'application/json',
               accept: 'application/json',
             },
-            body: JSON.stringify({
-              model: this.model,
-              messages,
-              temperature,
-              ...(responseFormat ? { response_format: { type: 'json_object' } } : {}),
-            }),
+            body,
             signal: controller.signal,
           });
+        };
 
         let response = await doRequest(useResponseFormat);
         let errorBodyText = '';
@@ -919,98 +1152,272 @@ export class OpenAiCompatibleClient {
         }
         if (!response.ok) {
           const message = httpErrorMessage(response.status);
+          const provider = readResponseProvider(response);
           const mapped = new LLMGenerationError(message, response.status, {
             failureType: 'llm_http',
             code: `http_${response.status}`,
             userReason: message,
             details: {
               status: response.status,
-              attempt: attempt + 1,
+              attempt,
               maxAttempts,
               method: 'POST',
-              model: this.model,
+              model: currentModel,
+              ...(isFallback ? { primaryModel: this.model, fallback: true } : {}),
+              ...(provider ? { provider: boundedExcerpt(provider, 80) } : {}),
+              requestLength,
               responseLength: errorBodyText.length,
               responseExcerpt: boundedExcerpt(errorBodyText, 240),
             },
           });
-          if (response.status === 429 || response.status >= 500) {
+          if (isRetryableHttpStatus(response.status) && attempt < maxAttempts) {
             lastError = mapped;
-            if (attempt + 1 < maxAttempts) {
-              await this.sleep(this.retryDelayMs * (attempt + 1));
-              continue;
-            }
+            await this.sleep(this.retryDelay(attempt - 1));
+            continue;
           }
           throw mapped;
         }
+
         const rawText = await response.text().catch(() => '');
-        let payload: {
-          choices?: Array<{
-            message?: { content?: unknown };
-            finish_reason?: unknown;
-          }>;
-          usage?: unknown;
-          model?: unknown;
-        } | null = null;
-        try {
-          payload = rawText ? JSON.parse(rawText) : null;
-        } catch {
-          payload = null;
+        const providerHeader = readResponseProvider(response);
+        if (!rawText.trim()) {
+          const emptyErr = this.emptyResponseError({
+            status: response.status,
+            attempt,
+            maxAttempts,
+            model: currentModel,
+            fallback: isFallback,
+            provider: providerHeader,
+            finishReason: null,
+            contentLength: 0,
+            contentType: 'empty_body',
+            choicesCount: 0,
+            emptyReason: 'empty_http_body',
+            hasReasoningContent: false,
+            reasoningLength: 0,
+            responseLength: rawText.length,
+            responseExcerpt: boundedExcerpt(rawText, 240),
+            requestLength,
+          });
+          lastError = emptyErr;
+          if (attempt < maxAttempts) {
+            // La réponse vide peut venir d'un JSON mode mal supporté : on
+            // varie la requête au lieu de renvoyer exactement le même payload.
+            useResponseFormat = false;
+            await this.sleep(this.retryDelay(attempt - 1));
+            continue;
+          }
+          throw emptyErr;
         }
-        if (!payload || typeof payload !== 'object') {
-          const hasBody = rawText.trim().length > 0;
-          const message = hasBody
-            ? "La réponse du service d'IA est invalide (JSON attendu)."
-            : "Réponse vide du service d'IA.";
-          throw new LLMGenerationError(message, undefined, {
-            failureType: hasBody ? 'llm_invalid_response' : 'llm_empty_response',
-            code: hasBody ? 'llm_invalid_response' : 'llm_empty_response',
-            userReason: message,
+
+        let parsedJson: unknown;
+        let parseError: unknown = null;
+        try {
+          parsedJson = JSON.parse(rawText);
+        } catch (err) {
+          parseError = err;
+        }
+        if (
+          parseError !== null ||
+          !parsedJson ||
+          typeof parsedJson !== 'object' ||
+          Array.isArray(parsedJson)
+        ) {
+          const parseMessage =
+            parseError instanceof Error ? parseError.message : String(parseError ?? 'JSON non-objet');
+          const invalidErr = new LLMGenerationError(
+            "La réponse du service d'IA est invalide (JSON attendu).",
+            undefined,
+            {
+              failureType: 'llm_invalid_response',
+              code: 'llm_invalid_response',
+              userReason: "Réponse non conforme du service d'IA.",
+              details: {
+                status: response.status,
+                attempt,
+                maxAttempts,
+                model: currentModel,
+                ...(isFallback ? { primaryModel: this.model, fallback: true } : {}),
+                ...(providerHeader ? { provider: boundedExcerpt(providerHeader, 80) } : {}),
+                requestLength,
+                responseLength: rawText.length,
+                responseExcerpt: boundedExcerpt(rawText, 240),
+                parseError: boundedExcerpt(parseMessage, 240),
+                receivedType: describeReceivedType(parsedJson),
+              },
+            },
+          );
+          lastError = invalidErr;
+          if (attempt < maxAttempts) {
+            useResponseFormat = false;
+            await this.sleep(this.retryDelay(attempt - 1));
+            continue;
+          }
+          throw invalidErr;
+        }
+
+        const payload = parsedJson as Record<string, unknown>;
+        const choicesRaw = payload.choices;
+        const choices = Array.isArray(choicesRaw) ? choicesRaw : [];
+        const choicesCount = choices.length;
+        const usage =
+          payload.usage && typeof payload.usage === 'object' && !Array.isArray(payload.usage)
+            ? payload.usage
+            : undefined;
+        const responseModel =
+          typeof payload.model === 'string' && payload.model.trim()
+            ? payload.model.trim()
+            : undefined;
+        const payloadProvider =
+          typeof payload.provider === 'string' && payload.provider.trim()
+            ? payload.provider.trim()
+            : typeof payload.provider_name === 'string' && payload.provider_name.trim()
+              ? payload.provider_name.trim()
+              : undefined;
+        const provider = payloadProvider ?? providerHeader;
+        const bodyError = payload.error;
+        const hasBodyError =
+          bodyError !== undefined &&
+          bodyError !== null &&
+          !(typeof bodyError === 'string' && !bodyError.trim());
+        if (hasBodyError) {
+          const info = providerErrorInfo(bodyError);
+          const providerErr = new LLMGenerationError(LLM_PROVIDER_ERROR_MESSAGE, undefined, {
+            failureType: 'llm_provider_error',
+            code: 'llm_provider_error',
+            userReason: 'Erreur fournisseur renvoyée dans une réponse HTTP 200.',
             details: {
               status: response.status,
-              attempt: attempt + 1,
+              attempt,
               maxAttempts,
-              model: this.model,
+              model: currentModel,
+              ...(isFallback ? { primaryModel: this.model, fallback: true } : {}),
+              ...(responseModel ? { responseModel: boundedExcerpt(responseModel, 120) } : {}),
+              ...(provider ? { provider: boundedExcerpt(provider, 80) } : {}),
+              ...(usage !== undefined ? { usage } : {}),
+              choicesCount,
+              bodyError: boundedExcerpt(bodyError, 240),
+              ...(info.code ? { providerErrorCode: boundedExcerpt(info.code, 80) } : {}),
+              ...(info.type ? { providerErrorType: boundedExcerpt(info.type, 80) } : {}),
+              ...(info.message ? { providerErrorMessage: boundedExcerpt(info.message, 160) } : {}),
+              requestLength,
               responseLength: rawText.length,
               responseExcerpt: boundedExcerpt(rawText, 240),
             },
           });
+          lastError = providerErr;
+          if (attempt < maxAttempts) {
+            useResponseFormat = false;
+            await this.sleep(this.retryDelay(attempt - 1));
+            continue;
+          }
+          throw providerErr;
         }
-        const choice = payload.choices?.[0];
-        const content = choice?.message?.content;
+
+        const choiceRaw = choices[0];
+        const choice =
+          choiceRaw && typeof choiceRaw === 'object' && !Array.isArray(choiceRaw)
+            ? (choiceRaw as Record<string, unknown>)
+            : null;
+        const messageRaw = choice?.message;
+        const messageObj =
+          messageRaw && typeof messageRaw === 'object' && !Array.isArray(messageRaw)
+            ? (messageRaw as Record<string, unknown>)
+            : null;
+        const rawContent = messageObj?.content;
+        let contentText: string | null = null;
+        if (typeof rawContent === 'string') {
+          contentText = rawContent;
+        } else if (Array.isArray(rawContent)) {
+          contentText = rawContent
+            .map((part) => {
+              if (typeof part === 'string') return part;
+              if (part && typeof part === 'object' && !Array.isArray(part)) {
+                const text = (part as Record<string, unknown>).text;
+                return typeof text === 'string' ? text : '';
+              }
+              return '';
+            })
+            .join('');
+        }
         const finishReason =
-          typeof choice?.finish_reason === 'string' ? choice.finish_reason : null;
-        const contentLength = typeof content === 'string' ? content.length : 0;
-        const usage = payload.usage && typeof payload.usage === 'object' ? payload.usage : undefined;
-        const responseModel = typeof payload.model === 'string' ? payload.model : undefined;
-        if (typeof content !== 'string' || !content.trim()) {
-          throw new LLMGenerationError("Réponse vide du service d'IA.", undefined, {
-            failureType: 'llm_empty_response',
-            code: 'llm_empty_response',
-            userReason: "Réponse vide du service d'IA.",
-            details: {
-              status: response.status,
-              attempt: attempt + 1,
-              maxAttempts,
-              finishReason,
-              contentLength,
-              model: responseModel ?? this.model,
-              ...(usage ? { usage } : {}),
-              responseExcerpt: boundedExcerpt(rawText, 240),
-            },
-          });
+          typeof choice?.finish_reason === 'string'
+            ? choice.finish_reason
+            : typeof choice?.finishReason === 'string'
+              ? choice.finishReason
+              : null;
+        const nativeFinishReason =
+          typeof choice?.native_finish_reason === 'string'
+            ? choice.native_finish_reason
+            : typeof choice?.nativeFinishReason === 'string'
+              ? choice.nativeFinishReason
+              : null;
+        const reasoningText = extractReasoningText(messageObj, choice, payload) ?? '';
+        const hasReasoningContent = reasoningText.trim().length > 0;
+        let usedReasoningFallback = false;
+        if ((!contentText || !contentText.trim()) && hasReasoningContent) {
+          const extracted = extractJsonTextFromReasoning(reasoningText);
+          if (extracted) {
+            contentText = extracted;
+            usedReasoningFallback = true;
+          }
         }
+        if (typeof contentText !== 'string' || !contentText.trim()) {
+          const emptyReason =
+            !messageObj
+              ? choicesCount === 0
+                ? 'no_choices'
+                : 'missing_message'
+              : rawContent === null
+                ? 'null_content'
+                : rawContent === undefined
+                  ? 'missing_content'
+                  : finishReason === 'content_filter'
+                    ? 'content_filter'
+                    : 'empty_content';
+          const emptyErr = this.emptyResponseError({
+            status: response.status,
+            attempt,
+            maxAttempts,
+            model: currentModel,
+            fallback: isFallback,
+            responseModel,
+            provider,
+            finishReason,
+            nativeFinishReason,
+            usage,
+            contentLength: typeof contentText === 'string' ? contentText.length : 0,
+            contentType: describeReceivedType(rawContent),
+            choicesCount,
+            emptyReason,
+            hasReasoningContent,
+            reasoningLength: reasoningText.length,
+            responseLength: rawText.length,
+            responseExcerpt: boundedExcerpt(rawText, 240),
+            requestLength,
+          });
+          lastError = emptyErr;
+          if (attempt < maxAttempts) {
+            useResponseFormat = false;
+            await this.sleep(this.retryDelay(attempt - 1));
+            continue;
+          }
+          throw emptyErr;
+        }
+        const content = contentText;
+        const contentLength = content.length;
         return {
           content,
           finishReason,
           contentLength,
-          ...(usage ? { usage } : {}),
+          ...(usage !== undefined ? { usage } : {}),
           ...(responseModel ? { model: responseModel } : {}),
+          ...(provider ? { provider } : {}),
+          ...(usedReasoningFallback ? { usedReasoningFallback: true } : {}),
+          ...(hasReasoningContent ? { hasReasoningContent: true } : {}),
         };
       } catch (err) {
-        if (err instanceof LLMGenerationError) {
-          if (err.status === 401 || err.status === 403) throw err;
-          throw err;
-        }
+        if (err instanceof LLMGenerationError) throw err;
         const aborted = controller.signal.aborted || (err instanceof Error && err.name === 'AbortError');
         const message = aborted
           ? "Le service d'IA n'a pas répondu à temps."
@@ -1020,16 +1427,19 @@ export class OpenAiCompatibleClient {
           code: aborted ? 'timeout' : 'network_error',
           userReason: message,
           details: {
-            attempt: attempt + 1,
+            attempt,
             maxAttempts,
+            model: currentModel,
+            ...(isFallback ? { primaryModel: this.model, fallback: true } : {}),
+            requestLength,
             ...(aborted ? { timeoutMs: this.timeoutMs } : {}),
             errorName: err instanceof Error ? err.name : typeof err,
             errorMessage: boundedExcerpt(err instanceof Error ? err.message : String(err), 240),
           },
         });
         lastError = networkErr;
-        if (attempt + 1 < maxAttempts) {
-          await this.sleep(this.retryDelayMs * (attempt + 1));
+        if (attempt < maxAttempts) {
+          await this.sleep(this.retryDelay(attempt - 1));
           continue;
         }
         throw networkErr;
@@ -1037,11 +1447,14 @@ export class OpenAiCompatibleClient {
         clearTimeout(timer);
       }
     }
-    throw lastError ?? new LLMGenerationError("Le service d'IA est indisponible.", undefined, {
-      failureType: 'llm_network',
-      code: 'llm_unavailable',
-      userReason: "Le service d'IA est indisponible.",
-    });
+    throw (
+      lastError ??
+      new LLMGenerationError("Le service d'IA est indisponible.", undefined, {
+        failureType: 'llm_network',
+        code: 'llm_unavailable',
+        userReason: "Le service d'IA est indisponible.",
+      })
+    );
   }
 }
 
@@ -1555,6 +1968,7 @@ export class QuizGenerator {
       timeoutMs: opts.timeoutMs,
       maxRetries: opts.maxRetries,
       retryDelayMs: opts.retryDelayMs,
+      fallbackModels: opts.fallbackModels,
     });
     this.configuredMaxLlmCalls =
       opts.maxLlmCalls === undefined

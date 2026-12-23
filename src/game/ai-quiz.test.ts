@@ -192,6 +192,7 @@ describe('resolveAiGenerationConfig', () => {
       apiKey: undefined,
       model: DEFAULT_OPENAI_MODEL,
       baseUrl: DEFAULT_OPENAI_BASE_URL,
+      fallbackModels: [],
     });
   });
 
@@ -206,7 +207,24 @@ describe('resolveAiGenerationConfig', () => {
       apiKey: 'sk-abc',
       model: 'gpt-4.1-mini',
       baseUrl: 'https://proxy.test/v1',
+      fallbackModels: [],
     });
+  });
+
+  it('lit les modèles de repli (liste ou singulier), déduplique et exclut le modèle principal', () => {
+    const fromList = resolveAiGenerationConfig({
+      OPENAI_API_KEY: 'sk-abc',
+      OPENAI_MODEL: 'modele-principal',
+      OPENAI_FALLBACK_MODELS: ' modele-secours , modele-principal, modele-tertiaire, modele-secours ',
+    });
+    expect(fromList.model).toBe('modele-principal');
+    expect(fromList.fallbackModels).toEqual(['modele-secours', 'modele-tertiaire']);
+
+    const fromSingular = resolveAiGenerationConfig({
+      OPENAI_API_KEY: 'sk-abc',
+      OPENAI_FALLBACK_MODEL: ' modele-secours ',
+    });
+    expect(fromSingular.fallbackModels).toEqual(['modele-secours']);
   });
 
   it('considère une clé vide comme absente', () => {
