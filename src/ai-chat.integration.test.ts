@@ -780,13 +780,33 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
     | 'film_harmonize'
     | 'film_harmonize_same_label'
     | 'film_harmonize_lie'
-    | 'film_harmonize_partial';
+    | 'film_harmonize_partial'
+    | 'replace_tenet_five_ops';
   const llmFetch = vi.fn();
   const previewFetch = vi.fn();
   const youtubeSearch = vi.fn();
 
   beforeAll(async () => {
-    previewFetch.mockImplementation(async () => {
+    previewFetch.mockImplementation(async (input: string | URL | Request) => {
+      if (llmMode === 'replace_tenet_five_ops') {
+        const url = decodeURIComponent(String(input));
+        if (url.includes('itunes.apple.com/search')) {
+          return jsonResponse({
+            results: url.toLowerCase().includes('the plan')
+              ? [
+                  itunesTrack({
+                    trackId: 777,
+                    trackName: 'The Plan',
+                    artistName: 'Ludwig Göransson',
+                    previewUrl: 'https://audio.test/tenet.m4a',
+                  }),
+                ]
+              : [],
+          });
+        }
+        if (url.includes('api.deezer.com/search')) return jsonResponse({ data: [] });
+        throw new Error(`URL preview inattendue : ${url}`);
+      }
       throw new Error('La preview audio ne doit pas être appelée pour une reformulation.');
     });
     youtubeSearch.mockImplementation(async () => []);
@@ -854,6 +874,30 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
           reply:
             "J'ai harmonisé les propositions : « Star Wars, épisode V : L'Empire contre-attaque » au lieu de « L'Empire contre-attaque ». Les bonnes réponses et les autres manches restent inchangées.",
           operations: [],
+        });
+      }
+      if (llmMode === 'replace_tenet_five_ops') {
+        return llmReply({
+          reply: "J'ai harmonisé 4 questions et remplacé la manche 13 par le thème de Tenet.",
+          operations: [
+            ...[0, 1, 2, 3].map((index) => ({
+              op: 'update' as const,
+              index,
+              patch: { question: 'De quel film provient ce thème musical ?' },
+            })),
+            {
+              op: 'replace',
+              index: 12,
+              round: candidate({
+                title: 'The Plan (Ludwig Göransson)',
+                artist: 'Tenet',
+                question: 'De quel film provient ce thème ?',
+                options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+                correctIndex: 0,
+                answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
+              }),
+            },
+          ],
         });
       }
       if (llmMode === 'film_harmonize_partial') {
@@ -1151,6 +1195,84 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
     const userPrompt = String(llmBody.messages.at(-1).content);
     expect(userPrompt).toContain("L'Empire contre-attaque");
     expect(userPrompt).toContain(ownerFilmLabel);
+  });
+
+  it('applique 5 opérations (4 updates film + replace Tenet sur la manche 13) sans invalid_candidate_round', async () => {
+    llmMode = 'replace_tenet_five_ops';
+    const films = [
+      ['Inception', 'Time', 'Hans Zimmer'],
+      ['Interstellar', 'Cornfield Chase', 'Hans Zimmer'],
+      ['Gladiator', 'Now We Are Free', 'Lisa Gerrard'],
+      ['Titanic', 'Rose', 'James Horner'],
+      ['Dunkerque', 'Supermarine', 'Hans Zimmer'],
+      ['Memento', 'Opening', 'David Julyan'],
+      ['Insomnia', 'Main Title', 'David Julyan'],
+      ['The Prestige', 'Are You Watching Closely', 'David Julyan'],
+      ['Batman Begins', 'Eptesicus', 'Hans Zimmer'],
+      ['Dune', "Paul's Dream", 'Hans Zimmer'],
+      ['Arrival', 'Heptapod B', 'Jóhann Jóhannsson'],
+      ['Blade Runner 2049', 'Tears in the Rain', 'Hans Zimmer'],
+      ['Soul', 'Epiphany', 'Trent Reznor & Atticus Ross'],
+    ] as const;
+    const rounds = films.map(([work, track, artist], i) =>
+      draftRound({
+        previewProviderId: String(800 + i),
+        previewTitle: track,
+        previewArtist: artist,
+        previewUrl: `https://audio.test/existing-${i}.m4a`,
+        answerLabel: `${work} — ${track} (${artist})`,
+        question: 'De quel film provient ce thème ?',
+        options: [
+          work,
+          films[(i + 1) % films.length][0],
+          films[(i + 2) % films.length][0],
+          films[(i + 3) % films.length][0],
+        ],
+        correctIndex: 0,
+      }),
+    );
+
+    const res = await chat({
+      message: 'Harmonise les 4 premières questions et remplace la manche 13 par le thème de Tenet',
+      draft: {
+        title: 'Blindtest films',
+        theme: 'films',
+        rounds,
+      },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.changed).toBe(true);
+    expect(body.count).toBe(13);
+    expect(body.skipped).toEqual([]);
+    expect(body.applied).toMatchObject({
+      updated: 4,
+      replaced: 1,
+      operations: 5,
+    });
+    expect(body.rounds[0]).toMatchObject({
+      question: 'De quel film provient ce thème musical ?',
+      options: rounds[0].options,
+      answerLabel: rounds[0].answerLabel,
+      previewProviderId: '800',
+    });
+    expect(body.rounds[3]).toMatchObject({
+      question: 'De quel film provient ce thème musical ?',
+      previewProviderId: '803',
+    });
+    expect(body.rounds[12]).toMatchObject({
+      question: 'De quel film provient ce thème ?',
+      options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+      correctIndex: 0,
+      answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
+      previewProvider: 'itunes',
+      previewProviderId: '777',
+      previewTitle: 'The Plan',
+      previewArtist: 'Ludwig Göransson',
+      previewUrl: 'https://audio.test/tenet.m4a',
+    });
+    expect(previewFetch).toHaveBeenCalledTimes(1);
+    expect(youtubeSearch).not.toHaveBeenCalled();
   });
 });
 

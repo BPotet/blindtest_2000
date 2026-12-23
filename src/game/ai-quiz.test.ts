@@ -6,6 +6,7 @@ import {
   resolveAiGenerationConfig,
   previewMatchesCandidate,
   normalizeOptionsTitlesOnly,
+  parseCandidateRound,
   parseLlmResponse,
   DEFAULT_OPENAI_MODEL,
   DEFAULT_OPENAI_BASE_URL,
@@ -245,6 +246,130 @@ describe('previewMatchesCandidate', () => {
   });
 });
 
+describe('parseCandidateRound — cohérence des questions de catégorie (film, série, jeu…)', () => {
+  const tenet = (overrides: Record<string, unknown> = {}) =>
+    candidate({
+      title: 'The Plan (Ludwig Göransson)',
+      artist: 'Tenet',
+      question: 'De quel film provient ce thème ?',
+      options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+      correctIndex: 0,
+      answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
+      ...overrides,
+    });
+
+  it('accepte la candidature Tenet exacte et normalise title/artist inversés', () => {
+    const result = parseCandidateRound(tenet());
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.candidate).toMatchObject({
+      title: 'The Plan',
+      artist: 'Ludwig Göransson',
+      question: 'De quel film provient ce thème ?',
+      options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+      correctIndex: 0,
+      answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
+    });
+  });
+
+  it('accepte les variantes cohérentes (sans compositeur, séparateur -, correctIndex différent, série, jeu)', () => {
+    const withoutPerformer = parseCandidateRound(
+      candidate({
+        title: 'The Plan',
+        artist: 'Ludwig Göransson',
+        question: 'De quel film provient ce thème ?',
+        options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+        correctIndex: 0,
+        answerLabel: 'Tenet — The Plan',
+      }),
+    );
+    expect(withoutPerformer.success).toBe(true);
+
+    const otherIndex = parseCandidateRound(
+      tenet({
+        options: ['Dunkerque', 'Memento', 'Tenet', 'Insomnia'],
+        correctIndex: 2,
+        answerLabel: 'Tenet - The Plan (Ludwig Göransson)',
+      }),
+    );
+    expect(otherIndex.success).toBe(true);
+    if (otherIndex.success) {
+      expect(otherIndex.candidate).toMatchObject({
+        title: 'The Plan',
+        artist: 'Ludwig Göransson',
+        correctIndex: 2,
+      });
+    }
+
+    const series = parseCandidateRound(
+      candidate({
+        title: 'Succession Main Title (Nicholas Britell)',
+        artist: 'Succession',
+        question: 'De quelle série provient ce thème ?',
+        options: ['Succession', 'The Crown', 'Mad Men', 'Breaking Bad'],
+        correctIndex: 0,
+        answerLabel: 'Succession — Succession Main Title (Nicholas Britell)',
+      }),
+    );
+    expect(series.success).toBe(true);
+
+    const game = parseCandidateRound(
+      candidate({
+        title: 'Megalovania (Toby Fox)',
+        artist: 'Undertale',
+        question: 'De quel jeu vidéo provient ce thème ?',
+        options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+        correctIndex: 0,
+        answerLabel: 'Undertale — Megalovania (Toby Fox)',
+      }),
+    );
+    expect(game.success).toBe(true);
+  });
+
+  it('rejette toujours les candidatures réellement incohérentes', () => {
+    const rejected = (payload: Record<string, unknown>) => {
+      const result = parseCandidateRound(payload);
+      expect(result.success).toBe(false);
+    };
+
+    // Question film avec des options qui restent des titres de morceaux.
+    rejected(
+      candidate({
+        title: 'Halo Theme',
+        artist: 'Halo',
+        question: 'De quel jeu vidéo provient ce thème ?',
+        options: ['Halo Theme', 'Mass Effect Theme', 'Elder Scrolls Theme', 'Uncharted Theme'],
+        correctIndex: 0,
+        answerLabel: 'Halo — Halo Theme',
+      }),
+    );
+    // Bonne proposition incohérente avec answerLabel (Dunkerque vs Tenet).
+    rejected(
+      tenet({
+        options: ['Autre Film', 'Dunkerque', 'Memento', 'Insomnia'],
+        correctIndex: 1,
+      }),
+    );
+    // AnswerLabel ne contient pas le titre du morceau.
+    rejected(tenet({ answerLabel: 'Tenet — Autre Morceau' }));
+    // Format « Œuvre — Morceau » interdit dans les options.
+    rejected(
+      tenet({
+        options: ['Tenet — The Plan', 'Dunkerque', 'Memento', 'Insomnia'],
+      }),
+    );
+    // La bonne proposition égale le titre du morceau au lieu du film.
+    rejected(
+      tenet({
+        title: 'The Plan',
+        artist: 'Ludwig Göransson',
+        options: ['The Plan', 'Dunkerque', 'Memento', 'Insomnia'],
+        answerLabel: 'Tenet — The Plan',
+      }),
+    );
+  });
+});
+
 describe('parseLlmResponse', () => {
   it('extrait le JSON même entouré de balises de code', () => {
     const content = '```json\n' + JSON.stringify(envelope([candidate()])) + '\n```';
@@ -335,6 +460,51 @@ describe('QuizGenerator — résolution des extraits', () => {
     expect(body.messages[0].content).toMatch(/jamais la partie située après/i);
     expect(body.messages[1].content).toContain('Années 70');
     expect(body.messages[1].content).toContain('"mode":"theme"');
+  });
+
+  it('résout un thème de film dont les métadonnées LLM sont inversées (Tenet / The Plan) et conserve le QCM film', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          candidate({
+            title: 'The Plan (Ludwig Göransson)',
+            artist: 'Tenet',
+            question: 'De quel film provient ce thème ?',
+            options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+            correctIndex: 0,
+            answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
+          }),
+        ]),
+      ),
+    );
+    const generator = makeGenerator(llmFetch, {
+      previews: {
+        itunes: [
+          itunesTrack({
+            trackId: 777,
+            trackName: 'The Plan',
+            artistName: 'Ludwig Göransson',
+            previewUrl: 'https://audio.test/tenet.m4a',
+          }),
+        ],
+      },
+    });
+
+    const result = await generator.generate({ theme: 'Films', count: 1 });
+    expect(result.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '777',
+      previewTitle: 'The Plan',
+      previewArtist: 'Ludwig Göransson',
+      previewUrl: 'https://audio.test/tenet.m4a',
+      question: 'De quel film provient ce thème ?',
+      options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+      correctIndex: 0,
+      answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
+    });
+    const body = JSON.parse(String((llmFetch.mock.calls[0] as any)[1].body));
+    expect(String(body.messages[0].content)).toContain('Tenet — The Plan (Ludwig Göransson)');
   });
 
   it('normalise en titres seuls homogènes une bonne proposition préfixée par l’artiste', async () => {

@@ -126,6 +126,38 @@ describe('parseLlmChatResponse — contrat normalisé et strict', () => {
     expect(parsed.operations).toHaveLength(5);
   });
 
+  it('accepte un replace de question film cohérent (Tenet / The Plan) sans rejeter la requête', () => {
+    const parsed = parseLlmChatResponse(
+      JSON.stringify({
+        reply: 'Manche 13 remplacée.',
+        operations: [
+          {
+            op: 'replace',
+            index: 12,
+            round: candidate({
+              title: 'The Plan (Ludwig Göransson)',
+              artist: 'Tenet',
+              question: 'De quel film provient ce thème ?',
+              options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+              correctIndex: 0,
+              answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
+            }),
+          },
+        ],
+      }),
+      { roundCount: 13 },
+    );
+    expect(parsed.operations).toHaveLength(1);
+    expect(parsed.operations[0]).toMatchObject({
+      op: 'replace',
+      index: 12,
+      round: {
+        options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+        answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
+      },
+    });
+  });
+
   it('accepte les champs image stricts sur add, replace et update', () => {
     const imageRound = {
       title: 'Tour Eiffel',
@@ -1394,6 +1426,71 @@ describe('AiQuizChat — édition conversationnelle', () => {
     ).rejects.toThrow(/incohérente/);
   });
 
+  it('remplace une manche par un thème de film (Tenet / The Plan) et conserve le QCM film', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Manche remplacée.',
+        operations: [
+          {
+            op: 'replace',
+            index: 0,
+            round: candidate({
+              title: 'The Plan (Ludwig Göransson)',
+              artist: 'Tenet',
+              question: 'De quel film provient ce thème ?',
+              options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+              correctIndex: 0,
+              answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
+            }),
+          },
+        ],
+      }),
+    );
+    const previewFetchMock = previewFetch({
+      itunes: [
+        {
+          match: 'the plan',
+          track: itunesTrack({
+            trackId: 777,
+            trackName: 'The Plan',
+            artistName: 'Ludwig Göransson',
+            previewUrl: 'https://audio.test/tenet.m4a',
+          }),
+        },
+      ],
+    });
+    const previewService = new PreviewService({
+      fetchFn: previewFetchMock as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+    const result = await chat.chat({
+      message: 'Remplace la manche 1 par le thème de Tenet',
+      draft: emptyDraft([draftRound()]),
+    });
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ replaced: 1, operations: 1 });
+    expect(result.skipped).toEqual([]);
+    expect(result.rounds[0]).toMatchObject({
+      question: 'De quel film provient ce thème ?',
+      options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+      correctIndex: 0,
+      answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
+      previewProviderId: '777',
+      previewTitle: 'The Plan',
+      previewArtist: 'Ludwig Göransson',
+      previewUrl: 'https://audio.test/tenet.m4a',
+    });
+    expect(previewFetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('remplace une manche avec des options homogènes en titres seuls et answerLabel « Artiste — Titre »', async () => {
     const llmFetch = vi.fn(async () =>
       llmReply({
@@ -2632,6 +2729,8 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(systemPrompt).toMatch(/Ne divulgue ni ne mentionne jamais dans reply/i);
     expect(systemPrompt).toMatch(/NE CONFONDS JAMAIS LE TITRE DE L'ŒUVRE ET LE TITRE DU MORCEAU/);
     expect(systemPrompt).toMatch(/Star Wars, épisode V : L'Empire contre-attaque/);
+    expect(systemPrompt).toMatch(/Tenet — The Plan \(Ludwig Göransson\)/);
+    expect(systemPrompt).toMatch(/N'inverse jamais title/i);
     expect(systemPrompt).toMatch(/HARMONISATION DES PROPOSITIONS/);
     expect(systemPrompt).toMatch(/ne prétends jamais avoir modifié le brouillon/i);
     expect(systemPrompt).not.toMatch(/contrainte technique/i);
