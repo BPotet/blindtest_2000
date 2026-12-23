@@ -5,10 +5,22 @@ import { ImageResolver } from './images';
 import type { YouTubeValidator } from './youtube-availability';
 import type { PreviewProvider, PreviewSearchResult } from '../types';
 import {
+  ANSWER_CATEGORY_LABELS,
+  coversTokens,
+  expectedAnswerCategory,
+  findQuestionOptionsIncoherence,
+  isWorkAnswerCategory,
+  splitAnswerLabel,
+  textsCoherent,
+  type ExpectedAnswerCategory,
+} from './ai-round-coherence';
+import {
   boundedExcerpt,
   boundedTailExcerpt,
   type LlmGenerationDiagnostic,
 } from './ai-chat-diagnostics';
+
+export { coversTokens, expectedAnswerCategory, type ExpectedAnswerCategory };
 
 // Génération de quiz par IA : un LLM OpenAI-compatible propose des morceaux ou
 // des manches image, et des QCM. En mode audio, le serveur résout CHAQUE
@@ -231,14 +243,6 @@ function tokenList(value: string): string[] {
   return normalizePreviewText(value).split(' ').filter(Boolean);
 }
 
-/** Tous les tokens de `needle` sont présents dans `haystack` (titres tolérants aux mentions d'édition). */
-export function coversTokens(needle: string, haystack: string): boolean {
-  const n = tokenList(needle);
-  if (n.length === 0) return false;
-  const h = new Set(tokenList(haystack));
-  return n.every((token) => h.has(token));
-}
-
 function artistMatches(candidateArtist: string, resolvedArtist: string): boolean {
   const c = tokenList(candidateArtist);
   const r = tokenList(resolvedArtist);
@@ -390,6 +394,130 @@ export type CandidateRoundParseResult =
   | { success: true; candidate: LlmCandidate }
   | { success: false; title: string; artist: string; detail: string };
 
+const TRACK_PARENTHETICAL_RE = /^(.*\S)\s*\(([^()]+)\)\s*$/;
+const NON_PERFORMER_PARENTHETICAL_RE =
+  /\b(?:remaster(?:ed)?|live|edit|version|mix|mono|stereo|deluxe|explicit|clean|radio|single|album|ost|soundtrack|theme|song|from|bande originale|bof|instrumental|acoustic|demo|extended|short|opening|ending)\b/i;
+
+/** Variantes du titre de piste : complet, puis sans suffixe entre parenthèses (compositeur/artiste). */
+function trackTitleVariants(title: string): string[] {
+  const full = String(title ?? '').trim();
+  if (!full) return [];
+  const variants = [full];
+  const match = TRACK_PARENTHETICAL_RE.exec(full);
+  if (match && match[1].trim()) variants.push(match[1].trim());
+  return variants;
+}
+
+function answerLabelContainsTrackTitle(title: string, answerLabel: string): boolean {
+  return trackTitleVariants(title).some((variant) => coversTokens(variant, answerLabel));
+}
+
+/**
+ * Certains LLM inversent l'œuvre (film, série, jeu, album…) et le morceau :
+ * pour une question de catégorie œuvre, `artist` porte le titre de l'œuvre et
+ * `title` porte le morceau suivi du compositeur entre parenthèses
+ * (« The Plan (Ludwig Göransson) » / « Tenet »). Lorsque `artist` correspond
+ * bien à la bonne proposition, on normalise prudemment ces métadonnées pour la
+ * résolution audio, sans toucher au QCM ni à answerLabel.
+ */
+function normalizeCategoryCandidateMetadata(
+  candidate: LlmCandidate,
+  options: string[],
+  category: ExpectedAnswerCategory | null,
+): Pick<LlmCandidate, 'title' | 'artist'> | null {
+  if (!isWorkAnswerCategory(category)) return null;
+  const correctOption = options[candidate.correctIndex] ?? '';
+  const artist = candidate.artist.trim();
+  if (!artist || !correctOption || !textsCoherent(artist, correctOption)) return null;
+  const match = TRACK_PARENTHETICAL_RE.exec(candidate.title.trim());
+  if (!match) return null;
+  const title = match[1].trim();
+  const performer = match[2].trim();
+  if (!title || !performer) return null;
+  if (/^\d{4}$/.test(performer) || NON_PERFORMER_PARENTHETICAL_RE.test(performer)) return null;
+  return { title, artist: performer };
+}
+
+export type CandidateQcmValidation =
+  | { ok: true; candidate: LlmCandidate; options: string[] }
+  | { ok: false; detail: string };
+
+/**
+ * Valide le QCM et la cohérence sémantique d'une manche candidate déjà
+ * conforme au schéma zod. Pour une question sans catégorie explicite, la bonne
+ * proposition et answerLabel doivent contenir le titre du morceau. Pour une
+ * question de catégorie explicite (film, série, jeu, album, personnage, œuvre,
+ * artiste, année), la bonne proposition correspond à la réponse révélée de
+ * cette catégorie, answerLabel contient aussi le titre du morceau, et les
+ * options restent homogènes du bon type (pas de format « Artiste — Titre », pas
+ * de suffixe « Theme »/« OST », des années pour une année).
+ */
+export function validateCandidateQcm(candidate: LlmCandidate): CandidateQcmValidation {
+  const category = expectedAnswerCategory(candidate.question);
+  const options =
+    category === null
+      ? normalizeOptionsTitlesOnly(candidate.options, [candidate.artist])
+      : candidate.options.map((option) => option.trim());
+  const normalized = options.map((o) => normalizePreviewText(o));
+  if (normalized.some((o) => !o) || new Set(normalized).size !== options.length) {
+    return { ok: false, detail: 'Les 4 propositions doivent être non vides et distinctes.' };
+  }
+  const correctOption = options[candidate.correctIndex];
+  if (category === null) {
+    if (!coversTokens(candidate.title, correctOption) || !coversTokens(candidate.title, candidate.answerLabel)) {
+      return {
+        ok: false,
+        detail: 'Option correcte ou réponse révélée incohérente avec le titre.',
+      };
+    }
+    return { ok: true, candidate: { ...candidate, options }, options };
+  }
+  const metadata = normalizeCategoryCandidateMetadata(candidate, options, category);
+  const checkedCandidate: LlmCandidate = {
+    ...candidate,
+    ...(metadata ?? {}),
+    options,
+  };
+  const expected = ANSWER_CATEGORY_LABELS[category];
+  const labelAnswer = splitAnswerLabel(checkedCandidate.answerLabel).artist;
+  if (!textsCoherent(correctOption, checkedCandidate.answerLabel)) {
+    return {
+      ok: false,
+      detail: `La bonne proposition « ${correctOption} » ne correspond pas à la réponse révélée « ${checkedCandidate.answerLabel} » pour ${expected}.`,
+    };
+  }
+  if (labelAnswer && !textsCoherent(correctOption, labelAnswer)) {
+    return {
+      ok: false,
+      detail: `La bonne proposition « ${correctOption} » ne correspond pas à la réponse révélée « ${checkedCandidate.answerLabel} » pour ${expected}.`,
+    };
+  }
+  if (
+    category === 'artist' &&
+    checkedCandidate.artist.trim() &&
+    !textsCoherent(correctOption, checkedCandidate.artist)
+  ) {
+    return {
+      ok: false,
+      detail: `La bonne proposition « ${correctOption} » ne correspond pas à l'artiste attendu pour cette question.`,
+    };
+  }
+  if (!answerLabelContainsTrackTitle(checkedCandidate.title, checkedCandidate.answerLabel)) {
+    return {
+      ok: false,
+      detail: `La réponse révélée ne contient pas le titre du morceau « ${candidate.title} ».`,
+    };
+  }
+  const incoherence = findQuestionOptionsIncoherence(
+    checkedCandidate.question,
+    options,
+    checkedCandidate.correctIndex,
+    checkedCandidate.answerLabel,
+  );
+  if (incoherence) return { ok: false, detail: incoherence };
+  return { ok: true, candidate: checkedCandidate, options };
+}
+
 /**
  * Valide une manche candidate proposée par le LLM : schéma strict (4 options
  * distinctes, bornes) puis cohérence titre / bonne réponse / answerLabel.
@@ -441,26 +569,16 @@ export function parseCandidateRound(
       detail: 'Artiste manquant pour une manche audio.',
     };
   }
-  const options = normalizeOptionsTitlesOnly(candidate.options, [candidate.artist]);
-  const normalized = options.map((o) => normalizePreviewText(o));
-  if (normalized.some((o) => !o) || new Set(normalized).size !== options.length) {
+  const validation = validateCandidateQcm(candidate);
+  if (!validation.ok) {
     return {
       success: false,
       title: candidate.title,
       artist: candidate.artist,
-      detail: 'Les 4 propositions doivent être non vides et distinctes.',
+      detail: validation.detail,
     };
   }
-  const correctOption = options[candidate.correctIndex];
-  if (!coversTokens(candidate.title, correctOption) || !coversTokens(candidate.title, candidate.answerLabel)) {
-    return {
-      success: false,
-      title: candidate.title,
-      artist: candidate.artist,
-      detail: 'Option correcte ou réponse révélée incohérente avec le titre.',
-    };
-  }
-  return { success: true, candidate: { ...candidate, options } };
+  return { success: true, candidate: validation.candidate };
 }
 
 /**
@@ -497,14 +615,30 @@ function buildTitleOnlyOptions(
   resolvedArtist?: string,
 ): string[] | null {
   if (answerLabel.length > 120) return null;
+  const category = expectedAnswerCategory(candidate.question);
   // Ne réécrit jamais la bonne proposition avec answerLabel (« Artiste — Titre ») :
-  // les 4 propositions restent des titres seuls, homogènes. Un préfixe artiste
-  // éventuellement laissé par le LLM est retiré.
-  const options = normalizeOptionsTitlesOnly(candidate.options, [candidate.artist, resolvedArtist]);
+  // pour une question de morceau, les 4 propositions restent des titres seuls
+  // homogènes et un préfixe artiste laissé par le LLM est retiré. Pour une
+  // question de catégorie (film, série, jeu, album, artiste, année…), les
+  // propositions sont déjà des réponses homogènes du bon type : ne jamais les
+  // rogner sur un séparateur interne.
+  const options =
+    category === null
+      ? normalizeOptionsTitlesOnly(candidate.options, [candidate.artist, resolvedArtist])
+      : candidate.options.map((option) => String(option ?? '').trim());
   if (options.some((o) => !o || o.length > 120)) return null;
   const normalized = options.map((o) => normalizePreviewText(o));
   if (normalized.some((o) => !o) || new Set(normalized).size !== options.length) return null;
-  if (!coversTokens(candidate.title, options[candidate.correctIndex])) return null;
+  if (category === null) {
+    if (!coversTokens(candidate.title, options[candidate.correctIndex])) return null;
+  } else {
+    const answerLabelAnswer = splitAnswerLabel(answerLabel).artist;
+    if (!textsCoherent(options[candidate.correctIndex], answerLabel)) return null;
+    if (answerLabelAnswer && !textsCoherent(options[candidate.correctIndex], answerLabelAnswer)) {
+      return null;
+    }
+    if (!answerLabelContainsTrackTitle(candidate.title, answerLabel)) return null;
+  }
   return options;
 }
 
@@ -547,6 +681,7 @@ const SYSTEM_PROMPT = [
   "- Les 4 propositions doivent être dans le même format homogène : des titres de morceaux seuls, SANS nom d'artiste. L'artiste ne va que dans le champ artist et dans answerLabel au format « Artiste — Titre ».",
   "- Exemple cohérent : pour title « La vie en rose » et artist « Édith Piaf », options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »] (jamais « Édith Piaf — La vie en rose » parmi les options), correctIndex 0, answerLabel « Édith Piaf — La vie en rose ».",
   "- La proposition correcte et answerLabel doivent contenir le titre du morceau ; la proposition correcte ne doit jamais être la seule à contenir le nom de l'artiste.",
+  "- Pour une question qui demande une œuvre (film, série, jeu vidéo, album…), garde toujours title = titre exact du morceau, artist = compositeur ou artiste du morceau, options = 4 titres d'œuvres homogènes (sans titre de morceau ni suffixe « Theme »/« OST »), et answerLabel = « Œuvre — Titre du morceau (Artiste) ». N'inverse jamais title et artist : pour The Plan (Ludwig Göransson) associé au film Tenet, écris title « The Plan », artist « Ludwig Göransson », question « De quel film provient ce thème ? », options [« Tenet », « Dunkerque », « Memento », « Insomnia »], correctIndex 0, answerLabel « Tenet — The Plan (Ludwig Göransson) ».",
   "- Les mauvaises propositions doivent être plausibles (même thème, époque ou genre) et différentes de la bonne réponse.",
   "- Chaque proposition doit être un intitulé complet, précis et reconnaissable par un joueur : titre entier, jamais un sous-titre ni un fragment trop générique, et jamais la partie située après « : », « — » ou « - ». Exemples : écrire « Tron : L'héritage » et non « L'héritage » seul ; écrire « X-Files : Aux frontières du réel » et non « Aux frontières du réel » seul, y compris quand le titre du morceau ou la réponse révélée contient un suffixe (thème, série) ou un artiste. Toujours écrire la proposition avec le titre principal complet et reconnaissable. Les 4 propositions restent homogènes (même type/catégorie que la question, même format), distinctes, de longueur comparable et sans ambiguïté ; ne mélange pas un titre complet et une variante réduite à un sous-titre ou à un fragment incomplet. Cela vaut pour les films, jeux vidéo, séries, œuvres, albums, etc. (pour les morceaux, garder le titre complet).",
   "- Question en français (par défaut : « Quel est ce morceau ? »).",
@@ -917,6 +1052,20 @@ export async function resolveGeneratedCandidate(params: {
 }): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate }> {
   const { candidate, durationSeconds, previewService, youtubeSearch, youtubeValidator, used } = params;
   const base = { title: candidate.title, artist: candidate.artist };
+  const category = expectedAnswerCategory(candidate.question);
+  const correctOption = candidate.options[candidate.correctIndex] ?? '';
+  const workArtistIsAnswer =
+    isWorkAnswerCategory(category) &&
+    candidate.artist.trim().length > 0 &&
+    correctOption.trim().length > 0 &&
+    textsCoherent(candidate.artist, correctOption);
+  const matchesCandidate = (result: PreviewSearchResult): boolean => {
+    if (previewMatchesCandidate(candidate, result)) return true;
+    // Pour une question d'œuvre, le champ `artist` du LLM peut porter le titre
+    // de l'œuvre (film, série, jeu…) plutôt que l'artiste/compositeur du
+    // morceau : un résultat dont le titre couvre celui du morceau reste fiable.
+    return workArtistIsAnswer && coversTokens(candidate.title, result.title);
+  };
   const notify = (attempt: ResolutionAttempt) => {
     try {
       params.onAttempt?.(attempt);
@@ -943,7 +1092,7 @@ export async function resolveGeneratedCandidate(params: {
       detail: boundedExcerpt(err instanceof Error ? err.message : String(err), 240),
     });
   }
-  const matching = results.filter((r) => previewMatchesCandidate(candidate, r));
+  const matching = results.filter((r) => matchesCandidate(r));
   if (!previewError) {
     notify({
       stage: 'preview_search',
@@ -975,7 +1124,11 @@ export async function resolveGeneratedCandidate(params: {
         skip: { ...base, reason: 'duplicate', detail: 'Ce morceau est déjà dans le quiz.' },
       };
     }
-    const answerLabel = `${chosen.artist} — ${chosen.title}`.slice(0, 120);
+    const answerLabel = (
+      category === null
+        ? `${chosen.artist} — ${chosen.title}`
+        : candidate.answerLabel.trim() || `${chosen.artist} — ${chosen.title}`
+    ).slice(0, 120);
     const options = buildTitleOnlyOptions(candidate, answerLabel, chosen.artist);
     if (!options) {
       notify({
@@ -1132,7 +1285,11 @@ export async function resolveGeneratedCandidate(params: {
       },
     };
   }
-  const answerLabel = `${candidate.artist} — ${candidate.title}`.slice(0, 120);
+  const answerLabel = (
+    category === null
+      ? `${candidate.artist} — ${candidate.title}`
+      : candidate.answerLabel.trim() || `${candidate.artist} — ${candidate.title}`
+  ).slice(0, 120);
   const options = buildTitleOnlyOptions(candidate, answerLabel, candidate.artist);
   if (!options) {
     return {
@@ -1230,14 +1387,18 @@ export async function resolveGeneratedImageCandidate(params: {
       skip: { ...base, reason: 'image_unavailable', detail: resolved.detail },
     };
   }
-  const options = normalizeOptionsTitlesOnly(candidate.options, [candidate.artist]);
-  const normalized = options.map((o) => normalizePreviewText(o));
-  if (
-    normalized.some((o) => !o) ||
-    new Set(normalized).size !== options.length ||
-    options.some((o) => o.length > 120) ||
-    !coversTokens(candidate.title, options[candidate.correctIndex])
-  ) {
+  const validation = validateCandidateQcm(candidate);
+  if (!validation.ok) {
+    return {
+      skip: {
+        ...base,
+        reason: 'invalid_llm_round',
+        detail: validation.detail,
+      },
+    };
+  }
+  const options = validation.options;
+  if (options.some((o) => o.length > 120)) {
     return {
       skip: {
         ...base,
@@ -1247,12 +1408,12 @@ export async function resolveGeneratedImageCandidate(params: {
     };
   }
   const answerLabel = candidate.answerLabel.trim().slice(0, 200);
-  if (!answerLabel || !coversTokens(candidate.title, answerLabel)) {
+  if (!answerLabel) {
     return {
       skip: {
         ...base,
         reason: 'invalid_llm_round',
-        detail: 'Réponse révélée incohérente avec le titre.',
+        detail: 'Réponse révélée manquante.',
       },
     };
   }

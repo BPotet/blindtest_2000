@@ -5,7 +5,6 @@ import {
   AI_QUIZ_MAX_THEME_LENGTH,
   LLMGenerationError,
   OpenAiCompatibleClient,
-  coversTokens,
   candidateImageSpec,
   extractJsonObject,
   llmRoundSchema,
@@ -19,6 +18,16 @@ import {
   type UsedTrackRegistry,
   type YouTubeSearcher,
 } from './ai-quiz';
+import {
+  coversTokens,
+  expectedAnswerCategory,
+  findQuestionOptionsIncoherence,
+  hasOptionFormatSeparator,
+  splitAnswerLabel,
+  textsCoherent,
+  titleFromLabel,
+  type ExpectedAnswerCategory,
+} from './ai-round-coherence';
 import {
   boundedExcerpt,
   describeReceivedType,
@@ -1456,7 +1465,8 @@ const CHAT_SYSTEM_PROMPT = [
   "Règles :",
   `- La playlist résultante doit contenir entre 1 et ${AI_QUIZ_MAX_ROUNDS} manches. Les index sont 0-based (manche 1 = index 0).`,
   "- Applique toujours les demandes d'édition légitimes avec les opérations adaptées : reformuler ou préciser les questions (update de `question` sur toutes les manches concernées, sans toucher aux options ni à answerLabel quand le type de réponse attendu ne change pas), changer le titre, déplacer/réordonner, retirer, changer une image, adapter les propositions. Ne refuse pas une demande légitime par principe.",
-  "- Pour chaque manche ajoutée ou remplacée : 4 propositions distinctes, une seule bonne réponse, correctIndex entre 0 et 3, answerLabel au format « Artiste — Titre » et la proposition correcte doit contenir le titre du morceau. Les 4 propositions doivent être dans le même format homogène : par défaut des titres de morceaux seuls, SANS nom d'artiste (l'artiste ne va que dans artist et answerLabel) ; la proposition correcte ne doit jamais être la seule à contenir l'artiste. Exemple : options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »], answerLabel « Édith Piaf — La vie en rose ».",
+  "- Pour chaque manche ajoutée ou remplacée : 4 propositions distinctes, une seule bonne réponse, correctIndex entre 0 et 3. Pour la question par défaut qui demande le morceau (« Quel est ce morceau ? »), answerLabel est au format « Artiste — Titre » et la proposition correcte doit contenir le titre du morceau. Les 4 propositions ont le même format homogène : par défaut des titres de morceaux seuls, SANS nom d'artiste (l'artiste ne va que dans artist et answerLabel) ; la proposition correcte ne doit jamais être la seule à contenir l'artiste. Exemple : options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »], answerLabel « Édith Piaf — La vie en rose ».",
+  "- Pour une manche ajoutée ou remplacée dont la question demande explicitement une œuvre (film, série, jeu vidéo, album…), ne mets pas les noms d'œuvres dans title ni artist : title reste le titre exact du morceau, artist le compositeur ou l'artiste du morceau, les 4 options sont uniquement les titres homogènes des œuvres (sans suffixe « Theme »/« OST » ni format « Œuvre — Morceau »), correctIndex désigne l'œuvre correcte, et answerLabel suit « Œuvre — Titre du morceau (Artiste) ». N'inverse jamais title (morceau) et artist (œuvre) : pour le thème du film Tenet, écris title « The Plan », artist « Ludwig Göransson », options [« Tenet », « Dunkerque », « Memento », « Insomnia »], answerLabel « Tenet — The Plan (Ludwig Göransson) ».",
   "- Pour update : les 4 propositions doivent former un format homogène (même format pour les 4, non vides et distinctes). Par défaut, ce sont des titres seuls ; si l'utilisateur demande explicitement un autre format homogène (noms d'artistes, noms de jeux vidéo, œuvres, etc.), fournis les 4 propositions dans ce format et mets answerLabel en cohérence (par exemple « Artiste — Jeu » ou le nom du jeu suivi du titre) afin que la bonne proposition corresponde à la réponse révélée. La proposition correcte ne doit pas être la seule à porter un artiste ou un qualificatif discriminant.",
   "- PROPOSITIONS COMPLÈTES ET RECONNAISSABLES : chaque proposition doit être un intitulé complet, précis et reconnaissable par un joueur (titre entier, jamais un sous-titre ni un fragment trop générique, et jamais la partie située après « : », « — » ou « - »). Exemples : écrire « Tron : L'héritage » et non « L'héritage » seul ; écrire « X-Files : Aux frontières du réel » et non « Aux frontières du réel » seul, y compris quand le titre du morceau ou la réponse révélée contient un suffixe (thème, série) ou un artiste. Toujours écrire la proposition avec le titre principal complet et reconnaissable. Les 4 propositions restent homogènes (même type/catégorie que la question, même format), distinctes, de longueur comparable et sans ambiguïté : ne mélange pas un titre complet et une autre proposition réduite à son sous-titre, à un surnom ou à un fragment incomplet. Cette règle vaut pour les films, jeux vidéo, séries, œuvres, albums, etc. (pour les morceaux, garder le titre complet).",
   "- NE CONFONDS JAMAIS LE TITRE DE L'ŒUVRE ET LE TITRE DU MORCEAU : quand la question demande un film, une série, un jeu vidéo, un animé, un album ou une œuvre, chaque proposition contient uniquement le titre complet de cette œuvre, sans y accoler le titre du morceau, un suffixe « Theme »/« Song »/« OST » ni le nom de l'artiste après « — ». Exemple pour « De quel film provient cette musique ? » : écrire « Star Wars, épisode V : L'Empire contre-attaque » (et non « L'Empire contre-attaque » seul ni « Star Wars, épisode V : L'Empire contre-attaque — The Imperial March »). La réponse révélée `answerLabel` garde sa convention existante (« Réponse attendue — Titre du morceau (Artiste) » ou libellé inchangé) ; une harmonisation des propositions ne doit pas transformer une option en mélange œuvre + morceau.",
@@ -1478,14 +1488,6 @@ const CHAT_SYSTEM_PROMPT = [
   "- Si aucune modification n'est nécessaire ou possible malgré tout, renvoie operations: [] et explique brièvement pourquoi en langage simple.",
   "- reply est toujours rédigé en français, concis, et décrit uniquement les changements réellement portés par les opérations (ou l'alternative proposée) sans jargon technique ; si aucune opération n'est appliquée, ne prétends jamais avoir modifié le brouillon.",
 ].join('\n');
-
-function splitAnswerLabel(label: string): { artist: string; title: string } {
-  const parts = String(label || '').split(/\s+[—–-]\s+/);
-  if (parts.length >= 2) {
-    return { artist: parts[0].trim(), title: parts.slice(1).join(' — ').trim() };
-  }
-  return { artist: '', title: String(label || '').trim() };
-}
 
 function compactDraftForLlm(
   title: string,
@@ -1849,26 +1851,6 @@ function finalizeReply(
   return `${base.slice(0, maxBase).trimEnd()}${notes}`.slice(0, AI_CHAT_MAX_REPLY_LENGTH);
 }
 
-function textsCoherent(a: string, b: string): boolean {
-  const normA = normalizePreviewText(a);
-  const normB = normalizePreviewText(b);
-  if (!normA || !normB) return false;
-  return (
-    normA === normB ||
-    coversTokens(a, b) ||
-    coversTokens(b, a)
-  );
-}
-
-// Séparateur structurel d'une proposition au format « X — Y » / « X - Y ».
-// Sert uniquement à vérifier que les 4 propositions partagent le même format
-// (toutes avec séparateur ou toutes sans), pas à juger leur contenu.
-const OPTION_FORMAT_SEPARATOR_RE = /\s+(?:—|–|-|\|)\s+/;
-
-function hasOptionFormatSeparator(option: string): boolean {
-  return OPTION_FORMAT_SEPARATOR_RE.test(String(option ?? '').trim());
-}
-
 /**
  * Détecte une demande explicite de format alternatif homogène pour les
  * propositions (noms d'artistes, de jeux vidéo, d'œuvres…). Une demande de
@@ -1890,10 +1872,6 @@ function requestsAlternativeOptionFormat(message: string): boolean {
     text,
   );
   return !asksToRemove || asksToReplace;
-}
-
-function titleFromLabel(label: string): string {
-  return splitAnswerLabel(label).title;
 }
 
 function titleForUpdatedQcm(
@@ -1976,150 +1954,6 @@ function validateUpdatedQcm(
   if (answerLabel && !textsCoherent(answerLabel, title || answerLabel)) {
     throw new LLMGenerationError('La réponse révélée est incohérente avec le titre du morceau.');
   }
-}
-
-// Type de réponse explicitement attendu par une question. On ne classe que les
-// formulations interrogatives sans ambiguïté (« de quel jeu vidéo… », « quelle
-// année… », « quel artiste… ») pour ne pas rejeter à tort une simple mention
-// contextuelle (« ce thème est tiré d'un jeu vidéo : quel est ce morceau ? »).
-export type ExpectedAnswerCategory =
-  | 'game'
-  | 'film'
-  | 'series'
-  | 'artist'
-  | 'year'
-  | 'album'
-  | 'character'
-  | 'work';
-
-const ANSWER_CATEGORY_LABELS: Record<ExpectedAnswerCategory, string> = {
-  game: 'un jeu vidéo',
-  film: 'un film',
-  series: 'une série',
-  artist: 'un artiste',
-  year: 'une année',
-  album: 'un album',
-  character: 'un personnage',
-  work: 'une œuvre',
-};
-
-export function expectedAnswerCategory(question: string): ExpectedAnswerCategory | null {
-  const q = normalizePreviewText(question);
-  if (
-    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:le\s+|ce\s+|cette\s+)?(?:(?:nom|titre)\s+(?:du|de\s+ce|de\s+la|de|des)\s+)?jeu(?:\s+video)?\b/.test(
-      q,
-    )
-  ) {
-    return 'game';
-  }
-  if (
-    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:le\s+|ce\s+|cette\s+)?(?:film)\b/.test(q)
-  ) {
-    return 'film';
-  }
-  if (
-    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:la\s+|le\s+|ce\s+|cette\s+)?(?:serie)\b/.test(q)
-  ) {
-    return 'series';
-  }
-  if (/\b(?:en\s+)?quelle?\s+annee\b/.test(q)) {
-    return 'year';
-  }
-  if (
-    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:l\s*|le\s+|la\s+|cet\s+|cette\s+)?(?:artiste|compositeur|compositrice)\b/.test(
-      q,
-    ) ||
-    /\bqui\s+(?:est\s+)?(?:l\s*|le\s+|la\s+)?(?:artiste|auteur|compositeur|compositrice|interprete)\b/.test(
-      q,
-    ) ||
-    /\bqui\s+(?:a\s+)?(?:interprete|chante|compose|joue)\b/.test(q)
-  ) {
-    return 'artist';
-  }
-  if (
-    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:l\s*|le\s+|la\s+|cet\s+|cette\s+)?(?:album)\b/.test(q)
-  ) {
-    return 'album';
-  }
-  if (
-    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:le\s+|la\s+|ce\s+|cette\s+)?(?:personnage)\b/.test(
-      q,
-    )
-  ) {
-    return 'character';
-  }
-  if (
-    /\b(?:de\s+)?quel(?:le)?\s+(?:est\s+)?(?:l\s*|le\s+|la\s+|cet\s+|cette\s+)?(?:oe)?uvre\b/.test(
-      q,
-    )
-  ) {
-    return 'work';
-  }
-  return null;
-}
-
-// Suffixes de titres de morceaux qui trahissent une réponse de type « titre »
-// alors que la question attend un jeu, un film, un artiste, etc.
-const OPTION_MEDIA_SUFFIX_RE =
-  /\b(?:theme|themes|ost|soundtrack|song|songs|score|bso|bande originale|remix|medley|main title|ending|opening)\b/;
-
-const YEAR_OPTION_RE = /\b(?:1[5-9]\d{2}|20\d{2})\b/;
-
-/**
- * Détecte une incohérence évidente entre le type de réponse demandé par la
- * question et les propositions / la réponse révélée. Retourne un détail
- * explicatif (pour la note honnête) ou null si rien d'évident ne cloche.
- */
-export function findQuestionOptionsIncoherence(
-  question: string,
-  options: string[],
-  correctIndex: number,
-  answerLabel: string,
-  previous?: { correctOption?: string; answerLabel?: string },
-): string | null {
-  const category = expectedAnswerCategory(question);
-  if (!category) return null;
-  const opts = options.map((option) => String(option ?? '').trim());
-  const correct = opts[correctIndex] ?? '';
-  if (category === 'year') {
-    if (opts.some((option) => !YEAR_OPTION_RE.test(option))) {
-      return 'La question demande une année, mais les propositions ne sont pas des années.';
-    }
-    return null;
-  }
-  const expected = ANSWER_CATEGORY_LABELS[category];
-  if (opts.some((option) => hasOptionFormatSeparator(option))) {
-    return `La question attend ${expected}, mais les propositions gardent un format « Artiste — Titre » au lieu de réponses homogènes.`;
-  }
-  const normalized = opts.map((option) => normalizePreviewText(option));
-  const suffixed = normalized.filter((option) => OPTION_MEDIA_SUFFIX_RE.test(option));
-  const correctSuffixed = Boolean(correct) && OPTION_MEDIA_SUFFIX_RE.test(normalizePreviewText(correct));
-  if (suffixed.length >= 1 || correctSuffixed) {
-    return `La question attend ${expected}, mais les propositions sont encore des titres de morceaux (suffixe « Theme »/« Song »/« OST »).`;
-  }
-  const trackTitle = titleFromLabel(answerLabel);
-  const correctNorm = normalizePreviewText(correct);
-  const trackNorm = normalizePreviewText(trackTitle);
-  if (correctNorm && trackNorm && correctNorm === trackNorm) {
-    return `La question attend ${expected}, mais la bonne proposition « ${correct} » est le titre du morceau.`;
-  }
-  if (answerLabel && correct && !textsCoherent(correct, answerLabel)) {
-    // Une proposition qui complète la proposition correcte précédente (ajout
-    // du titre principal complet, ex. « L'Empire contre-attaque » →
-    // « Star Wars, épisode V : L'Empire contre-attaque ») reste cohérente même
-    // si `answerLabel` n'est pas modifié en « Film — Morceau ».
-    const previousCorrect = String(previous?.correctOption ?? '').trim();
-    const answerLabelUnchanged =
-      previous?.answerLabel === undefined ||
-      normalizePreviewText(previous.answerLabel) === normalizePreviewText(answerLabel);
-    const completesPrevious = Boolean(
-      answerLabelUnchanged && previousCorrect && coversTokens(previousCorrect, correct),
-    );
-    if (!completesPrevious) {
-      return `La bonne proposition « ${correct} » ne correspond pas à la réponse révélée « ${answerLabel} » pour ${expected}.`;
-    }
-  }
-  return null;
 }
 
 function roundHasAudio(round: AiChatRound): boolean {
