@@ -110,29 +110,31 @@ hors bornes, les patchs vides ou invalides, les dépassements de 200 opérations
 et toute valeur non vide de champ de source audio interdite sur `add`/`replace`
 SHALL rester rejetés par le schéma strict ; les champs audio ou inconnus d'un
 `update` ne SHALL jamais être appliqués. Chaque manche ajoutée/remplacée SHALL
-respecter un schéma strict : 4 options distinctes, `correctIndex` entre 0 et 3,
-et aucun champ URL supplémentaire non prévu. Pour une question sans catégorie
-explicite (« Quel est ce morceau ? »), les options SHALL être des titres de
-morceaux seuls homogènes (l'artiste uniquement dans `artist` / `answerLabel`),
-et la bonne proposition comme `answerLabel` SHALL contenir le titre du morceau.
-Pour une question demandant explicitement une œuvre (film, série, jeu vidéo,
-album, personnage, œuvre) ou un artiste / une année, les 4 options SHALL être
-des réponses homogènes du type demandé (sans format « Œuvre — Morceau », sans
-suffixe « Theme »/« OST », années à 4 chiffres pour une année, sans option
-égale au titre du morceau), la bonne proposition SHALL correspondre à
-`answerLabel` et à sa partie gauche (« Réponse attendue — Titre du morceau »),
-et `answerLabel` SHALL contenir le titre du morceau. Lorsque le LLM inverse les
+respecter un schéma structurel strict : 4 options non vides et bornées,
+`correctIndex` entre 0 et 3, chaînes bornées, aucun champ URL supplémentaire
+non prévu, aucune source audio fournie par le LLM. Les contrôles sémantiques
+(type de réponse attendu par la question, homogénéité de format, doublons
+d'options, cohérence `answerLabel`/titre/bonne réponse, suffixe de morceau) ne
+SHALL PAS rejeter une opération `add`, `replace` ou `update` en édition
+conversationnelle : la manche ou le patch est appliqué tel qu'envoyé par le
+LLM, puis les points à vérifier sont renvoyés comme avertissements non
+bloquants (`warnings` et note « Points à vérifier » dans `reply`). Les options
+et `answerLabel` SHALL être conservés tels qu'envoyés (seuls les espaces de
+bord sont retirés par le schéma), sans normalisation abusive ni réécriture des
+options avec `answerLabel` ; un préfixe artiste n'est plus retiré côté serveur.
+Les mêmes règles sémantiques restent expliquées dans les prompts système pour
+guider le LLM, et la génération de quiz conserve sa validation stricte propre
+(voir `ai-quiz-generation`). Lorsque le LLM inverse les
 métadonnées d'une question d'œuvre (`artist` = titre de l'œuvre, `title` =
 titre du morceau suivi du compositeur entre parenthèses) alors que l'œuvre
 correspond à la bonne proposition, le serveur SHALL normaliser `title` en titre
 du morceau et `artist` en compositeur/interprète avant la résolution audio,
-sans modifier le QCM ni `answerLabel`. Une manche réellement incohérente SHALL
-rester rejetée (`invalid_candidate_round` pour `add`/`replace`,
-`incoherent_round` pour `update`). Une manche image SHALL accepter `imageUrl` (URL
+sans modifier le QCM ni `answerLabel`. Une manche image SHALL accepter `imageUrl` (URL
 directe http(s), ≤ 500 caractères, alias `image`), `imageQuery` (recherche
 libre, ≤ 200 caractères), `artist` facultatif, et ne SHALL porter aucun champ
 audio (`youtube` vide, aucun extrait preview) ; une manche image sans au moins
-un champ image ou sans QCM cohérent est rejetée ou écartée. Un `update` de champ
+un champ image ou sans QCM structurellement valide (image invalide ou
+indisponible, schéma) est rejetée ou écartée. Un `update` de champ
 image utilise `image`/`imageUrl` (URL) et/ou `imageQuery` ; une valeur vide
 (`image: ""`, `imageUrl: ""` ou `imageQuery: ""`) retire l'image pour laisser
 une manche texte. Le prompt système SHALL expliciter ce format homogène avec un
@@ -246,7 +248,8 @@ vérification complète par le résolveur d'images sûr.
 
 #### Scenario: Schéma irréparable, JSON tronqué ou tentative de sortie du contrat
 - **WHEN** la réponse contient un JSON invalide ou tronqué, une opération
-  inconnue, un champ de source audio interdit non vide, un QCM incohérent, un
+  inconnue, un champ de source audio interdit non vide, un QCM structurellement
+  invalide (options manquantes ou hors bornes, `correctIndex` invalide), un
   patch vide, plus de 200 opérations ou des instructions cachées dans
   l'historique/le brouillon
 - **THEN** la réponse est rejetée sans appliquer aucune modification et les
@@ -348,88 +351,67 @@ le nombre retiré ; si aucune manche n'est retirée, `changed` reste `false` et
 le résultat est un no-op honnête. Un `update` portant
 uniquement sur des champs hors QCM (`question`, image, etc.) SHALL s'appliquer
 même si les options existantes laissées intactes ne sont pas cohérentes avec le
-titre du morceau ou ont un format particulier ; la validation QCM ne SHALL
-s'appliquer que lorsque les champs QCM changent réellement, SAUF incohérence
-évidente entre le type de réponse demandé par la nouvelle question et les
-propositions / la réponse révélée : lorsque la question demande explicitement
-un jeu vidéo, un film, une série, un artiste, un compositeur, une année, un
-album, un personnage ou une œuvre, le serveur SHALL vérifier que les options
-sont du type demandé (pour une année : des années à 4 chiffres ; pour les
-autres catégories : pas de format « Artiste — Titre » avec séparateur, pas de
-suffixe « Theme »/« Song »/« OST »/« Soundtrack »/« Score » systématique ou sur
-la bonne réponse, la bonne proposition ne doit pas être le titre du morceau
-révélé par `answerLabel` et doit rester cohérente avec `answerLabel`). En cas
-d'incohérence évidente (par exemple question « De quel jeu vidéo provient ce
-thème ? » avec des options « Halo Theme », « Mass Effect Theme », etc.), la
-manche SHALL être écartée sans être modifiée (`skipped` avec
-`reason: "incoherent_round"` et un `detail` explicite) et `reply` SHALL porter
-une note honnête indiquant la manche non modifiée, sans appliquer une question
-incohérente ; si rien d'autre n'a changé, `changed` vaut `false` avec la note
-d'absence de modification effective. Une simple reformulation qui ne change pas
-le type de réponse attendu (par exemple « ce thème est tiré d'un jeu vidéo :
-quel est ce morceau ? ») reste appliquée aux seules questions sans toucher aux
-options. Lorsque les propositions sont modifiées par `update`, elles SHALL
-rester cohérentes : 4
-options non vides, distinctes, de format homogène (toutes au format « X — Y »
-ou toutes sans séparateur), `correctIndex` valide, et bonne proposition
-cohérente avec `answerLabel`. Par défaut (et pour `add`/`replace`), les
-propositions restent des titres seuls homogènes et tout préfixe « Artiste — »
-correspondant à l'artiste du morceau est retiré pour empêcher que la bonne
-réponse soit la seule à porter l'artiste ; la cohérence avec le titre du
-morceau reste la règle par défaut pour `update`. Ce retrait de préfixe ne SHALL
-jamais rogner un titre d'œuvre complet sur un séparateur interne (notamment le
-« : » de « Star Wars, épisode V : L'Empire contre-attaque ») : le préfixe doit
-correspondre exactement à l'artiste, une option déjà égale au titre complet
-reste intacte, et pour une question attendant une œuvre (film, série, jeu,
-album…) la partie gauche de `answerLabel` (« Réponse attendue — Titre du
-morceau ») ne SHALL pas être traitée comme un nom d'artiste, y compris lorsque
-`patch.answerLabel` répète une réponse révélée inchangée. Toutefois, si l'utilisateur
-demande explicitement un autre format homogène (par exemple noms d'artistes,
-noms de jeux vidéo ou œuvres), `update` SHALL accepter les 4 propositions dans
-ce format dès lors que la bonne réponse est cohérente avec `answerLabel` (mis à
-jour en cohérence si nécessaire), la cohérence avec le titre du morceau ne
-SHALL pas bloquer ces formats alternatifs ; un format mélangé ou une bonne
-réponse incohérente avec `answerLabel` SHALL être rejeté. Pour une question de
-catégorie œuvre (film, série, jeu vidéo, etc.), la cohérence de la bonne
-proposition avec `answerLabel` SHALL primer sur le titre du morceau, et une
-proposition correcte qui complète la proposition correcte précédente en
-conservant tous ses mots (exemple « L'Empire contre-attaque » → « Star Wars,
-épisode V : L'Empire contre-attaque ») SHALL être acceptée lorsque
-`answerLabel` reste inchangé ; une réduction (par exemple remplacer la
-proposition par le seul nom de l'artiste ou un sous-titre) ou une incohérence
-avec un `answerLabel` modifié SHALL rester rejetée/écartée. Un `update`
-fournissant `options` ne SHALL jamais réécrire la bonne proposition avec
-`answerLabel` ; sans `answerLabel`, il SHALL conserver la proposition correcte
-telle que proposée par le LLM (par exemple le titre seul sans l'artiste) et
-laisser `answerLabel` ainsi que les métadonnées audio/preview inchangés. Si
-`patch.answerLabel` est fourni, il remplace la réponse révélée et n'est pas
-réinjecté dans les options, même lorsque `options` est aussi fourni. Les règles
-de validation des candidats LLM et de résolution preview/YouTube pour
-`add`/`replace` restent inchangées. Si la playlist résultante est
+titre du morceau ou ont un format particulier. Les contrôles sémantiques QCM
+SHALL être non bloquants : lorsqu'une modification touche la question ou le QCM
+et qu'un écart est détecté entre le type de réponse attendu par la question et
+les propositions / la réponse révélée, ou en cas de doublons d'options, de
+format mélangé, de bonne réponse incohérente avec le titre ou `answerLabel`, de
+`answerLabel` incohérent avec le titre ou de réponse révélée changée, la
+modification SHALL être appliquée aux champs fournis et les points à vérifier
+SHALL être renvoyés dans un tableau `warnings` (codes stables :
+`question_options_incoherence`, `duplicate_options`, `option_format`,
+`answer_title_mismatch`, `answer_label_mismatch`,
+`answer_label_title_mismatch`, avec `operation`, `operationIndex`, `roundIndex`
+et `title` facultatifs) ainsi que dans `reply` sous forme de note « Points à
+vérifier : … ». Aucune opération `add`, `replace` ou `update` ne SHALL être
+rejetée ou écartée pour ces incohérences sémantiques ; une incohérence
+sémantique n'est jamais un `skipped` (`incoherent_round` est supprimé) et les
+modifications restent appliquées intégralement, sans valeurs parasites. Les
+contrôles structurels et de sécurité restent bloquants : schéma (4 options
+présentes et bornées, `correctIndex` valide, chaînes bornées), ownership et
+authentification, champs audio/URL interdits, revalidation preview/YouTube/
+image, image refusée sur manche audio, limites de manches, JSON invalide et
+plafond d'opérations. Les propositions fournies par `update` SHALL être
+appliquées telles qu'envoyées par le LLM (espaces de bord retirés par le
+schéma uniquement), sans normalisation abusive, sans retrait de préfixe
+artiste et sans réécriture avec `answerLabel` ; sans `answerLabel`, la
+proposition correcte reste telle que proposée et `answerLabel` ainsi que les
+métadonnées audio/preview restent inchangés ; si `patch.answerLabel` est
+fourni, il remplace la réponse révélée sans être réinjecté dans les options.
+Pour `add`/`replace`, les mêmes règles sémantiques sont signalées par
+avertissements après résolution ; seule la validation structurelle et la
+résolution effective de la source audio peuvent écarter une manche
+(`preview_*`, `youtube_*`, `duplicate`, `no_audio_source`) ; une image non
+résolue conserve la manche en `imageMissing` (voir la clause images ci-dessus).
+Pour une question d'œuvre (film, série, jeu vidéo, etc.),
+la normalisation des métadonnées inversées (exemple Tenet / « The Plan (Ludwig
+Göransson) ») reste appliquée avant résolution sans modifier le QCM ni
+`answerLabel`. Si la playlist résultante est
 vide, l'endpoint SHALL répondre 422 `no_rounds_generated`. La réponse 200 SHALL
 contenir `reply`, `title`, `theme`, `rounds` (une manche conservée sans image
 portant `imageMissing: true` sans champ `image`), `count`, `changed`, `sources:
 { preview, youtube, image? }` (`image` présent uniquement quand au moins une
 manche image vérifiée existe), `applied` (`added`, `removed`, `replaced`,
-`updated`, `moved`, `titleChanged`, `operations`), `skipped` et `missingImages`
+`updated`, `moved`, `titleChanged`, `operations`), `skipped`, `missingImages`
 (tableau éventuellement vide d'entrées `{ title, artist, detail, failureCode,
-roundIndex }`). Quand `changed` vaut
+roundIndex }`) et `warnings` (tableau d'avertissements sémantiques non
+bloquants, vide en cas de succès sans point à vérifier). Quand `changed` vaut
 `false`, `reply` SHALL recevoir une note explicite indiquant qu'aucune
 modification effective n'a été appliquée au brouillon, même si le texte brut du
 LLM affirmait le contraire ; toute affirmation de modification du LLM SHALL être
-retirée (seuls une explication honnête, les notes de manches écartées et la note
-d'absence de modification sont conservés), et les compteurs `updated`, `moved`
-et `titleChanged` ne SHALL compter que les effets réels. En cas de succès
-partiel (`changed: true` avec au moins un skip), `reply` SHALL présenter un
-bilan exact et déterministe des modifications effectivement appliquées (par
-exemple « Modifications appliquées : 1 manche mise à jour. ») suivi de la note
-sur les manches écartées, au lieu de reprendre un texte LLM qui prétendrait
-avoir tout appliqué ; en cas de succès complet sans skip ni image manquante,
-`reply` SHALL être conservé. En cas de succès avec des images conservées
-manquantes (même sans skip), `reply` SHALL être remplacé par un bilan exact
-(« Modifications appliquées : … ; image(s) manquante(s) pour la/les manche(s) …
-— tu peux l'/les ajouter ou modifier dans l'éditeur ») listant les numéros
-concernés.
+retirée (seuls une explication honnête, les notes d'avertissements/de manches
+écartées et la note d'absence de modification sont conservés), et les compteurs
+`updated`, `moved` et `titleChanged` ne SHALL compter que les effets réels. En
+cas de succès avec des avertissements, des skips ou des images conservées
+manquantes (`changed: true`), `reply` SHALL présenter un bilan exact et
+déterministe des modifications effectivement appliquées (par exemple
+« Modifications appliquées : 1 manche mise à jour. ») suivi de la note
+« Points à vérifier : … », de la note sur les manches écartées et/ou de la note
+sur les images manquantes (« image(s) manquante(s) pour la/les manche(s) … — tu
+peux l'/les ajouter ou modifier dans l'éditeur »), au lieu de reprendre un texte
+LLM qui prétendrait avoir tout appliqué sans réserve ; les avertissements ne
+SHALL jamais être présentés comme des échecs. En cas de succès complet sans
+avertissement, sans skip ni image manquante, `reply` SHALL être conservé.
 
 #### Scenario: Ajout résolu par extrait officiel
 - **WHEN** le LLM ajoute un morceau correspondant à un extrait iTunes/Deezer
@@ -554,11 +536,12 @@ concernés.
 
 #### Scenario: Succès partiel honnête
 - **WHEN** le LLM annonce avoir harmonisé toutes les propositions mais qu'une
-  manche est appliquée et qu'une autre est écartée en `incoherent_round`
+  manche est appliquée et qu'une autre est écartée par la revalidation
+  structurelle (par exemple `image_unavailable` sur une manche audio)
 - **THEN** `changed` vaut `true`, la manche valide est mise à jour, la manche
   écartée reste intacte, et `reply` remplace le texte LLM par un bilan exact
   (« Modifications appliquées : 1 manche mise à jour. ») suivi de la note
-  indiquant la manche non modifiée
+  indiquant la manche écartée
 
 #### Scenario: Retrait de l'artiste des propositions
 - **WHEN** le LLM envoie un `update` avec `options` sans `answerLabel` (par
@@ -594,18 +577,18 @@ concernés.
   métadonnées audio/preview conservées) et affichée immédiatement dans le
   constructeur sans sauvegarde automatique
 
-#### Scenario: Question d'un type et propositions d'un autre type
+#### Scenario: Question d'un type et propositions d'un autre type (avertissement non bloquant)
 - **WHEN** le LLM renvoie une question « jeu vidéo » (ou film, artiste, année…)
   avec des options encore au format titres de morceaux (« Halo Theme »,
   « Mass Effect Theme »…), au format « Artiste — Titre », avec la bonne
   proposition égale au titre du morceau ou incohérente avec `answerLabel`, ou
   sans mise à jour des options quand le type de réponse change
-- **THEN** la manche est écartée sans être modifiée (`skipped` avec
-  `reason: "incoherent_round"` et un `detail` explicite), `reply` explique
-  honnêtement que la manche n'a pas été modifiée (sans conserver une
-  affirmation de succès du LLM), `changed` vaut `false` si rien d'autre n'a
-  changé et le brouillon existant reste intact ; une demande de même type pour
-  film, artiste ou année suit la même règle
+- **THEN** la modification est appliquée au brouillon (`changed: true`,
+  `applied.updated` incrémenté, aucune manche dans `skipped`), un avertissement
+  `question_options_incoherence` (avec `detail`/`message` explicite) est ajouté
+  à `warnings`, et `reply` présente le bilan déterministe des modifications
+  suivi de « Points à vérifier : … » ; une demande de même type pour film,
+  artiste ou année suit la même règle et les options restent telles qu'envoyées
 
 #### Scenario: Remplacement cohérent par un thème de film (métadonnées inversées)
 - **WHEN** une réponse LLM contient une opération `replace` (par exemple index
@@ -616,41 +599,66 @@ concernés.
   accompagnée d'autres opérations valides
 - **THEN** les métadonnées sont normalisées (`title` « The Plan », `artist`
   « Ludwig Göransson ») pour la résolution preview/YouTube, le QCM film et
-  `answerLabel` sont conservés, la manche est remplacée, toutes les opérations
-  de la requête sont appliquées et le brouillon est mis à jour ; les variantes
-  cohérentes (titre sans compositeur, séparateur `-`/`–`, `correctIndex`
-  différent, série ou jeu vidéo) sont également acceptées, tandis que les
-  propositions de titres de morceaux (« Theme »/« OST » ou égales au titre du
-  morceau), une mauvaise option, un `answerLabel` sans titre de morceau ou un
-  format « Œuvre — Morceau » dans les options restent rejetés
+  `answerLabel` sont conservés tels qu'envoyés, la manche est remplacée, toutes
+  les opérations de la requête sont appliquées et le brouillon est mis à jour ;
+  les variantes cohérentes (titre sans compositeur, séparateur `-`/`–`,
+  `correctIndex` différent, série ou jeu vidéo) sont également acceptées. Un
+  candidat sémantiquement incohérent (propositions de titres de morceaux
+  « Theme »/« OST », format « Œuvre — Morceau », `answerLabel` sans titre du
+  morceau) n'est plus rejeté : seule la résolution effective de la source
+  audio/image ou un schéma structurellement invalide peut l'écarter, et les
+  écarts sémantiques produisent des avertissements non bloquants
 
 #### Scenario: Format homogène alternatif demandé explicitement
 - **WHEN** l'hôte demande explicitement de remplacer les propositions par un
   autre format homogène (noms d'artistes, noms de jeux vidéo, œuvres…) et le
-  LLM renvoie 4 propositions non vides, distinctes, de même format, avec une
-  bonne proposition cohérente avec `answerLabel` (mis à jour en cohérence si
-  nécessaire)
-- **THEN** les 4 propositions sont appliquées, la bonne reste à l'index correct
-  et `changed: true` ; en revanche un format mélangé ou une bonne proposition
-  incohérente avec `answerLabel` est rejeté en 502 `ai_chat_failed` sans
-  modifier le brouillon
+  LLM renvoie 4 propositions non vides, avec une bonne proposition cohérente
+  avec `answerLabel` (mis à jour en cohérence si nécessaire), ou un format
+  mélangé / une bonne proposition incohérente
+- **THEN** les 4 propositions sont appliquées telles qu'envoyées, la bonne
+  reste à l'index correct et `changed: true` ; un format mélangé produit un
+  avertissement `option_format` et une incohérence de bonne réponse ou de
+  `answerLabel` produit `answer_title_mismatch` / `answer_label_mismatch` /
+  `answer_label_title_mismatch`, sans rejet 502 ni modification perdue
 
-#### Scenario: Propositions homogènes en titres seuls
-- **WHEN** le LLM ajoute, remplace ou met à jour une manche en mettant
-  l'artiste uniquement dans la proposition correcte (par exemple « Queen —
-  Bohemian Rhapsody ») alors que les leurres sont des titres
-- **THEN** les 4 options du brouillon sont normalisées en titres seuls
-  homogènes, la bonne reste à l'index correct et `answerLabel` reste
-  « Artiste — Titre » (ou la nouvelle réponse révélée si `patch.answerLabel`
-  est fourni, sans être réinjectée dans les options)
+#### Scenario: Propositions conservées telles qu'envoyées (aucune normalisation abusive)
+- **WHEN** le LLM ajoute, remplace ou met à jour une manche avec des options
+  telles que « Queen — Bohemian Rhapsody » ou « a-ha - Take On Me » mélangées
+  à des titres seuls
+- **THEN** les 4 options du brouillon restent exactement celles envoyées par le
+  LLM (seuls les espaces de bord sont retirés), la bonne reste à l'index
+  correct, `answerLabel` reste « Artiste — Titre » (ou la nouvelle réponse
+  révélée si `patch.answerLabel` est fourni, sans être réinjectée dans les
+  options), et un avertissement `option_format` est émis sans bloquer
 
 #### Scenario: Réponse révélée modifiée ou incohérente
 - **WHEN** le LLM fournit `patch.answerLabel` cohérent avec le titre (ou avec
   le format alternatif explicitement demandé et les options), ou au contraire
   une bonne proposition / `answerLabel` incohérent
-- **THEN** le cas cohérent est appliqué (sans réécrire les options avec le
-  libellé révélé) et le cas incohérent est rejeté en 502 `ai_chat_failed` sans
-  modifier le brouillon
+- **THEN** les deux cas sont appliqués (sans réécrire les options avec le
+  libellé révélé) avec `changed: true` ; le cas incohérent ajoute des
+  avertissements explicites (`answer_label_title_mismatch`,
+  `answer_title_mismatch`, `answer_label_mismatch`) et `reply` affiche
+  « Points à vérifier : … » sans rejet 502
+
+#### Scenario: Mise à jour Tardis / Doctor Who avec answerLabel de série
+- **WHEN** le LLM met à jour une manche image/objet vers une question sur
+  l'objet représenté (options adaptées « TARDIS », « DeLorean », …) avec
+  `answerLabel` « Doctor Who — Doctor Who Theme (Murray Gold) »
+- **THEN** la mise à jour est appliquée intégralement (question, options,
+  `correctIndex`, `answerLabel`, image vérifiée) sans `invalid_updated_qcm` ni
+  autre rejet sémantique, avec des avertissements non bloquants
+  (`answer_title_mismatch` / `answer_label_title_mismatch` selon le cas) et une
+  note « Points à vérifier » dans `reply`
+
+#### Scenario: Options dupliquées (Bloup ×3) appliquées avec avertissement
+- **WHEN** un `update` fournit 4 options dont trois identiques (« Bloup »,
+  « Bloup », « Bloup », « Blip »), un `correctIndex` valide, une nouvelle
+  question, `answerLabel` et une image vérifiée
+- **THEN** la modification est appliquée intégralement (question, 4 options,
+  `correctIndex`, `answerLabel`, image, `changed: true`) sans valeur parasite,
+  avec un avertissement `duplicate_options` dans `warnings` et dans `reply`
+  (« Points à vérifier : … »), sans rejet du lot ni manche écartée
 
 #### Scenario: Assistant qui applique au lieu de refuser et ne divulgue pas ses règles
 - **WHEN** l'hôte demande une modification légitime du brouillon (reformulation
@@ -683,14 +691,18 @@ preview, YouTube, image) et `ai_chat_result` (succès, no-op, résultat de
   opérations (`operationCount`, `maxOperations`, types d'opérations) ;
 - revalidations preview/YouTube/image avec `stage`, `attempt`/`maxAttempts`,
   `status` et code/statut bornés ; skips (`preview_validation`,
-  `youtube_validation`, `image_validation`, `incoherent_round`, `duplicate`,
-  avec `failureCode` et `roundIndex` pour les images), échecs d'image appliqués
-  sans image (`ai_chat_failure`, `failureType: "image_validation"`,
+  `youtube_validation`, `image_validation`, `duplicate`, avec `failureCode` et
+  `roundIndex` pour les images), échecs d'image appliqués sans image
+  (`ai_chat_failure`, `failureType: "image_validation"`,
   `code: "image_missing_applied"`, `level: "warn"`, détails `missingImage:
   true`, `reason: "image_unavailable"`, `failureCode`, `roundIndex`, `detail`,
   `operation`) et no-op ; les détails d'échec image restent précis
   (429/limite fournisseur, timeout, `no_result`, URL refusée, HTTP) sans
   exposer de contenu non borné ;
+- avertissements sémantiques non bloquants (`warningCount`, `warnings` avec
+  `code`, `message`, `operation`, `operationIndex`, `roundIndex`, `title`) dans
+  les détails de `ai_chat_result` au niveau `info`/succès `applied`, sans
+  `failureType` ni confusion avec un échec ;
 - limites métier (plus de 100 manches, playlist vide) et erreurs inattendues
   sans exposer de pile brute ni de contenu utilisateur complet.
 
@@ -720,13 +732,17 @@ sur stdout (info) ou stderr (warn/error).
   des extraits bornés (avec mention de troncature) et jamais la clé, le cookie,
   le token ni un message utilisateur intégral
 
-#### Scenario: Revalidation et échecs métier tracés
+#### Scenario: Revalidation, avertissements et échecs métier tracés
 - **WHEN** une manche est écartée en preview/YouTube/image, conservée sans
-  image, en `incoherent_round` ou qu'une opération ne produit aucun changement
+  image, qu'une modification est appliquée avec des avertissements sémantiques
+  ou qu'une opération ne produit aucun changement
 - **THEN** les logs contiennent les tentatives (`attempt`/`maxAttempts`,
   `status`, code), les skips, les `image_missing_applied` et les no-op avec
-  `requestId`, `scope` et `failureType`, tandis que la réponse 200 reste
-  honnête (`changed: false`, bilan partiel ou liste des images manquantes)
+  `requestId`, `scope` et `failureType`, et pour les avertissements un
+  `ai_chat_result` `level: "info"`, `code: "applied"` avec
+  `warningCount`/`warnings` sans `failureType`, tandis que la réponse 200 reste
+  honnête (`changed: false`, bilan avec « Points à vérifier », bilan partiel ou
+  liste des images manquantes)
 
 ### Requirement: Dédoublonnage explicite des séries, films et jeux vidéo
 L'hôte SHALL pouvoir demander une repasse globale anti-doublons (par exemple
