@@ -337,15 +337,29 @@ image vérifiée) avant de renvoyer un brouillon.
   - URL `http(s)` uniquement, ≤ 500 caractères ; recherche libre
     `imageQuery` (≤ 200 caractères) résolue via **Wikimedia Commons puis
     Openverse** (API publiques sans clé, fetch natif) ;
+  - **recherche fiabilisée** : espacement minimal entre appels, tentatives
+    bornées (2 à 3) avec backoff exponentiel et respect de `Retry-After` sur
+    HTTP 429, HTTP 5xx, timeouts et erreurs réseau, détection des enveloppes
+    d'erreur renvoyées en HTTP 200 (par exemple `cirrussearch-too-busy-error`
+    de Wikimedia) ; variantes de requête de la plus précise à la plus simple
+    (requête du LLM, titre seul, titre sans ponctuation, `titre film`), puis
+    bascule sur le fournisseur alternatif (Wikimedia Commons ↔ Openverse) ;
+    cache mémoire borné des succès/échecs avec TTL et mise en quarantaine
+    temporaire d'un fournisseur limité pour éviter les boucles. Le quota
+    anonyme Openverse est très bas (10 recherches/jour) : les variantes qui lui
+    sont adressées sont limitées et le prompt demande des `imageQuery` courtes
+    et simples (2 à 5 mots, par exemple « Terminator film »). Les contrôles de
+    sécurité (anti-SSRF, type, taille, timeout) restent inchangés ;
   - **anti-SSRF** : refus de `localhost`, des noms `.local`/`.internal`, des IP
     privées/loopback/link-local/CGNAT/multicast/métadonnées cloud et de toute IP
     illisible ; résolution DNS contrôlée ; redirections suivies (max 3) et
     revérifiées à chaque saut ;
   - timeout de **5 s**, réponse 2xx avec `Content-Type: image/*`, corps
     ≤ **5 Mo**, image accessible et lisible ;
-  - une image refusée/introuvable est écartée avec `reason:
-    "image_unavailable"` et un détail contrôlé ; aucune manche image vérifiée
-    n'est renvoyée en cas d'échec (422 si aucune ne l'est). Aucun appel
+  - une image refusée/introuvable/limitée par le fournisseur est écartée avec
+    `reason: "image_unavailable"`, un détail contrôlé et un `failureCode`
+    (`rate_limited`, `no_result`, etc.) ; aucune manche image vérifiée n'est
+    renvoyée en cas d'échec (422 si aucune ne l'est). Aucun appel
     preview/YouTube n'est effectué en mode image.
 - **Interface** : le brouillon s'ouvre dans le constructeur existant
   (« Nouveau quiz généré par IA — à relire ») avec titre, questions, QCM,
@@ -516,14 +530,22 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   chaque manche image (`imageUrl`/`image`/`imageQuery`) est résolue par le même
   résolveur d'images sûr que la génération (URL http(s) ≤ 500, anti-SSRF + DNS
   + redirections revérifiées, timeout 5 s, `Content-Type: image/*`, ≤ 5 Mo,
-  Wikimedia Commons puis Openverse pour `imageQuery`) sans aucun appel
-  preview/YouTube. Une manche image retenue a `youtube: ""`, `image`, aucune
-  métadonnée audio/preview, 4 options et `answerLabel` cohérents (`artist`
-  facultatif). Les manches existantes non touchées sont conservées telles
-  quelles sans appel réseau supplémentaire. Les propositions introuvables,
-  refusées ou en doublon sont écartées (`image_unavailable` pour une image
-  refusée/indisponible) et expliquées ; aucune manche sans audio vérifié en
-  mode audio ou sans image vérifiée en mode image n'est ajoutée. Une opération
+  Wikimedia Commons puis Openverse pour `imageQuery`, avec throttling, retries
+  bornés/backoff/`Retry-After`, variantes de requête titre seul/`titre film`,
+  cache mémoire et quarantaine fournisseur) sans aucun appel preview/YouTube.
+  Une manche image retenue a `youtube: ""`, `image`, aucune métadonnée
+  audio/preview, 4 options et `answerLabel` cohérents (`artist` facultatif).
+  Les manches existantes non touchées sont conservées telles quelles sans appel
+  réseau supplémentaire. Les propositions introuvables, refusées ou en doublon
+  sont écartées (`image_unavailable` pour une image refusée/indisponible, avec
+  `failureCode` et `roundIndex` 0-based) et expliquées ; aucune manche sans
+  audio vérifié en mode audio ou sans image vérifiée en mode image n'est
+  ajoutée. Quand des images restent non résolues (par exemple 5 remplacements
+  en série), la réponse cite les numéros de manche (`manche N`) et une cause
+  actionnable (« recherche limitée par le fournisseur, réessaie dans un
+  instant », « recherche trop lente… », « aucune image libre trouvée ») au lieu
+  d'une note « Aucune modification effective » sans explication, et les logs
+  conservent le détail précis (`failureCode`, `roundIndex`, statut). Une opération
   `dedupe` (ou un alias) retire d'un coup les doublons de morceaux **et**
   d'œuvres (film, série, jeu vidéo, album, personnage, œuvre) en comparant le
   titre d'œuvre normalisé, même si les manches portent des morceaux ou
@@ -820,7 +842,14 @@ npm run typecheck # vérification TypeScript
   quota, panne 503, migration `draft → quiz` et nettoyage à la suppression).
   Les tests unitaires `src/game/images.test.ts` couvrent l'anti-SSRF, les
   redirections, le timeout, le type/la taille, la recherche
-  Wikimedia/Openverse et l'accessibilité.
+  Wikimedia/Openverse, les retries bornés sur 429 avec respect de
+  `Retry-After`, l'enveloppe d'erreur CirrusSearch « too busy » en HTTP 200,
+  les variantes de requête (titre+directeur → titre seul → `titre film`), le
+  repli Openverse et la quarantaine fournisseur, le cache succès/échec et
+  l'accessibilité ; `src/game/ai-quiz-chat.test.ts` couvre aussi 5
+  remplacements d'images sur 38 manches avec 429 transitoires (appliqués) ou
+  persistants (5 skips `rate_limited` avec numéros de manche et cause
+  actionnable).
 - **e2e multi-navigateurs** (`e2e/`, Playwright) : une partie complète (login →
   salle → un joueur → réponse → résultat) rejouée sur **Chromium (Chrome/Opera/
   Edge), Firefox (Gecko) et WebKit (Safari)**, plus le parcours des extraits

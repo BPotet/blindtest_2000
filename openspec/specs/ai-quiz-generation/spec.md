@@ -195,11 +195,29 @@ renvoyée au navigateur :
   `Content-Type: image/*` et corps ≤ 5 Mo ; image accessible et lisible.
 - Recherche libre `imageQuery` : résolue via Wikimedia Commons puis Openverse
   (API publiques sans clé, `fetch` natif, timeout borné, aucun SDK), puis l'URL
-  candidate subit la même validation sûre.
+  candidate subit la même validation sûre. La recherche est fiabilisée sans
+  jamais affaiblir ces contrôles : espacement minimal entre appels aux
+  fournisseurs, tentatives bornées (2 à 3) avec backoff exponentiel et respect
+  de `Retry-After` sur HTTP 429, HTTP 5xx, timeouts et erreurs réseau/d'enveloppe
+  (dont l'erreur Wikimedia `cirrussearch-too-busy-error` renvoyée en HTTP 200),
+  variantes de requête de la plus précise à la plus simple (requête du LLM,
+  titre seul, titre sans ponctuation complexe, `titre film`), puis bascule sur
+  le fournisseur alternatif (Wikimedia Commons ↔ Openverse) ; cache mémoire
+  borné des résultats et des échecs avec TTL, et mise en quarantaine
+  temporaire (cooldown/backoff) d'un fournisseur limité pour éviter les boucles
+  d'appels. Le quota anonyme Openverse très bas (10 recherches/jour) est pris
+  en compte en limitant les variantes qui lui sont adressées lorsque Wikimedia
+  est disponible. Le résolveur distingue une limitation fournisseur
+  (`rate_limited`) d'une absence de résultat (`no_result`) dans ses détails
+  contrôlés.
 
-Une image introuvable, non-image, trop volumineuse, en timeout ou refusée par
-l'anti-SSRF SHALL faire écarter la manche avec `reason: "image_unavailable"` et
-un `detail` contrôlé ; le brouillon reste inchangé pour cette manche. En mode
+Une image introuvable, non-image, trop volumineuse, en timeout, limitée par le
+fournisseur ou refusée par l'anti-SSRF SHALL faire écarter la manche avec
+`reason: "image_unavailable"`, un `detail` contrôlé et un code d'échec
+(`failureCode`, par exemple `rate_limited` ou `no_result`) ; le brouillon reste
+inchangé pour cette manche. Le prompt image SHALL demander des `imageQuery`
+courtes et simples (2 à 5 mots, sans réalisateur ni année ni ponctuation
+complexe, par exemple « Terminator film »). En mode
 image, aucune API audio (preview/YouTube) n'est appelée et une manche retenue
 porte `youtube: ""`, `image: "<url vérifiée>"`, aucun `audioSource` ni champ
 `preview*`. `sources` vaut `{ preview: 0, youtube: 0, image: n }` avec `image`
@@ -219,11 +237,25 @@ proposition comportant un champ image SHALL être écartée comme
 
 #### Scenario: Image refusée ou indisponible
 - **WHEN** l'image est introuvable, n'est pas de type `image/*`, dépasse 5 Mo,
-  dépasse le timeout ou cible une adresse locale/privée/métadonnées cloud
-- **THEN** la manche est écartée avec `reason: "image_unavailable"` et un
-  détail contrôlé ; si aucune image n'est vérifiée, l'endpoint répond 422
+  dépasse le timeout, est temporairement limitée par le fournisseur ou cible
+  une adresse locale/privée/métadonnées cloud
+- **THEN** la manche est écartée avec `reason: "image_unavailable"`, un détail
+  contrôlé et un `failureCode` distinguant notamment `rate_limited` de
+  `no_result` ; si aucune image n'est vérifiée, l'endpoint répond 422
   `no_rounds_generated` avec le message dédié et aucune manche image n'est
   renvoyée
+
+#### Scenario: Recherche d'image fiabilisée malgré 429 et requêtes complexes
+- **WHEN** le fournisseur répond HTTP 429 (avec ou sans `Retry-After`), HTTP
+  5xx, timeout, ou une enveloppe d'erreur « too busy » en HTTP 200, ou que la
+  requête `imageQuery` combinant titre et réalisateur/année ne renvoie rien
+- **THEN** le résolveur respecte l'espacement entre appels, réessaie de façon
+  bornée avec backoff (et `Retry-After`), essaie les variantes simplifiées
+  (titre seul puis `titre film`) et bascule sur Wikimedia Commons/Openverse
+  selon le fournisseur en échec, avec cache et quarantaine temporaire ; si une
+  image sûre est finalement trouvée la manche est retenue, sinon elle est
+  écartée avec un détail contrôlé sans jamais contourner l'anti-SSRF, le
+  contrôle de type ou la limite de taille
 
 #### Scenario: Mode audio rétrocompatible
 - **WHEN** la requête omet `mediaMode` ou fournit `mediaMode: "audio"` et que le

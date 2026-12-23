@@ -272,16 +272,30 @@ repli. Les manches image ajoutées ou remplacées (candidat portant `imageUrl`,
 aucun appel preview/YouTube : URL http(s) ≤ 500 caractères, anti-SSRF avec
 résolution DNS et redirections revérifiées, timeout 5 s, `Content-Type:
 image/*`, taille ≤ 5 Mo, accessibilité ; `imageQuery` interroge Wikimedia
-Commons puis Openverse. Une manche image retenue porte `youtube: ""`,
+Commons puis Openverse avec espacement des appels, tentatives bornées sur
+429/5xx/timeouts avec backoff et `Retry-After`, variantes de requête (requête
+du LLM, titre seul, `titre film` simplifié), cache mémoire et quarantaine
+temporaire d'un fournisseur limité. Une manche image retenue porte `youtube: ""`,
 `image: "<url vérifiée>"`, aucun `audioSource` ni champ `preview*`, et 4
 options/`answerLabel` cohérents ; son `artist` peut être absent. Les manches
 existantes non touchées SHALL être conservées telles quelles sans appel réseau
 supplémentaire. Les propositions non résolvables ou en doublon SHALL être
-écartées et signalées (`skipped` avec `title`, `artist`, `reason`, `detail`)
-puis mentionnées dans `reply` ; aucune manche sans source audio vérifiée (mode
-audio) ou sans image vérifiée (mode image) ne SHALL être ajoutée, et une image
-refusée/indisponible produit `reason: "image_unavailable"`. Un remplacement non
-résolvable SHALL laisser la manche existante intacte.
+écartées et signalées (`skipped` avec `title`, `artist`, `reason`, `detail` et,
+pour une image, `failureCode` et `roundIndex` 0-based quand une manche est
+visée) puis mentionnées dans `reply` ; aucune manche sans source audio vérifiée
+(mode audio) ou sans image vérifiée (mode image) ne SHALL être ajoutée, et une
+image refusée/indisponible produit `reason: "image_unavailable"`. Pour les
+images non résolues, `reply` SHALL citer les numéros de manche concernés
+(`manche N`) et une cause actionnable contrôlée (par exemple « recherche
+limitée par le fournisseur, réessaie dans un instant » pour un HTTP 429, une
+erreur CirrusSearch « too busy » ou une quarantaine, « recherche trop lente,
+réessaie dans un instant »
+pour un timeout, « aucune image libre trouvée » pour un `no_result`), y compris
+quand 5 remplacements ou plus échouent en série, afin de ne jamais se limiter à
+une note « Aucune modification effective » sans explication. Le prompt système
+SHALL demander des `imageQuery` courtes et simples (2 à 5 mots, sans
+réalisateur/année ni ponctuation complexe). Un remplacement non résolvable SHALL
+laisser la manche existante intacte.
 
 Pour un `update` portant sur une image : ajouter ou modifier une image sur une
 manche qui contient déjà un extrait audio est refusé avec un skip
@@ -415,10 +429,25 @@ conservé.
 
 #### Scenario: Image refusée ou introuvable
 - **WHEN** l'image proposée échoue à la validation sûre (anti-SSRF, timeout,
-  type non image, taille, HTTP, recherche sans résultat)
+  type non image, taille, HTTP, recherche sans résultat ou fournisseur
+  temporairement limité)
 - **THEN** la manche n'est pas ajoutée ou reste intacte, un skip
-  `image_unavailable` avec détail est renvoyé, `changed` vaut `false` si rien
-  d'autre n'a changé et `reply` contient la note honnête
+  `image_unavailable` avec détail, `failureCode` et `roundIndex` est renvoyé,
+  `changed` vaut `false` si rien d'autre n'a changé et `reply` cite la manche
+  concernée (`manche N`) avec une cause actionnable (limite fournisseur,
+  lenteur, aucune image libre trouvée) en plus de la note honnête
+
+#### Scenario: Rafale de 5 remplacements d'images sur 38 manches avec 429 transitoires
+- **WHEN** le LLM renvoie 5 opérations `replace` de manches par des images sur
+  un brouillon de 38 manches et que le fournisseur répond 429 de façon
+  transitoire avant de réussir, ou reste limité (429 persistant)
+- **THEN** dans le cas transitoire les 5 images vérifiées sont appliquées
+  (`changed: true`, `applied.replaced` = 5) après retries bornés/throttling ;
+  dans le cas persistant aucune manche n'est modifiée (`changed: false`), les 5
+  skips portent `failureCode: "rate_limited"` et leur `roundIndex`, la
+  quarantaine fournisseur évite les boucles d'appels, et `reply` cite les 5
+  numéros de manche avec « recherche limitée par le fournisseur, réessaie dans
+  un instant » sans prétendre avoir remplacé les manches
 
 #### Scenario: Ajout d'image refusé sur une manche audio
 - **WHEN** le LLM tente d'ajouter ou modifier une image via `update` sur une
@@ -603,8 +632,10 @@ preview, YouTube, image) et `ai_chat_result` (succès, no-op, résultat de
   opérations (`operationCount`, `maxOperations`, types d'opérations) ;
 - revalidations preview/YouTube/image avec `stage`, `attempt`/`maxAttempts`,
   `status` et code/statut bornés ; skips (`preview_validation`,
-  `youtube_validation`, `image_validation`, `incoherent_round`, `duplicate`)
-  et no-op ;
+  `youtube_validation`, `image_validation`, `incoherent_round`, `duplicate`,
+  avec `failureCode` et `roundIndex` pour les images) et no-op ; les détails
+  d'échec image restent précis (429/limite fournisseur, timeout, `no_result`,
+  URL refusée, HTTP) sans exposer de contenu non borné ;
 - limites métier (plus de 100 manches, playlist vide) et erreurs inattendues
   sans exposer de pile brute ni de contenu utilisateur complet.
 
