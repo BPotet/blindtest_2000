@@ -1496,7 +1496,7 @@ describe('Chat IA — serveur configuré (mode image)', () => {
     expect(countAfter).toBe(countBefore);
   });
 
-  it('refuse une image sur une manche audio et ignore une image bloquée, honnêtement', async () => {
+  it('refuse une image sur une manche audio et conserve une manche image bloquée sans image, honnêtement', async () => {
     const audioRound = draftRound();
     llmMode = 'refuse_audio';
     const refusedRes = await chat({
@@ -1524,14 +1524,33 @@ describe('Chat IA — serveur configuré (mode image)', () => {
     });
     expect(blockedRes.status).toBe(200);
     const blocked = (await blockedRes.json()) as any;
-    expect(blocked.changed).toBe(false);
-    expect(blocked.count).toBe(1);
-    expect(blocked.rounds).toEqual([visualDraftRound()]);
-    expect(blocked.skipped[0]).toMatchObject({
-      reason: 'image_unavailable',
-      detail: expect.stringMatching(/refusée/),
+    expect(blocked.changed).toBe(true);
+    expect(blocked.count).toBe(2);
+    expect(blocked.applied).toMatchObject({ added: 1, operations: 1 });
+    expect(blocked.skipped).toEqual([]);
+    expect(blocked.rounds[0]).toEqual(visualDraftRound());
+    expect(blocked.rounds[1]).toMatchObject({
+      youtube: '',
+      imageMissing: true,
+      question: 'Quel monument est représenté ?',
+      options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Louvre',
     });
-    expect(blocked.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(blocked.rounds[1].image).toBeUndefined();
+    expect(blocked.missingImages).toEqual([
+      expect.objectContaining({
+        title: 'Louvre',
+        artist: 'Paris',
+        detail: expect.stringMatching(/refusée/),
+        failureCode: 'blocked_url',
+        roundIndex: 1,
+      }),
+    ]);
+    expect(blocked.sources).toEqual({ preview: 0, youtube: 0, image: 1 });
+    expect(blocked.reply).toContain('Modifications appliquées : 1 manche ajoutée');
+    expect(blocked.reply).toContain('image manquante pour la manche 2');
+    expect(blocked.reply).toContain("tu peux l'ajouter ou la modifier dans l'éditeur");
     expect(imageFetch).not.toHaveBeenCalled();
   });
 

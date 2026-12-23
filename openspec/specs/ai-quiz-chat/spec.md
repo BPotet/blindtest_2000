@@ -7,7 +7,10 @@ ajouté ou remplacé est résolu côté serveur (extraits officiels iTunes/Deeze
 prioritaires, puis recherche YouTube en dernier recours) ; les manches image
 sans audio sont résolues par le même résolveur d'images sûr que la génération
 (URL directe ou recherche libre Wikimedia Commons/Openverse, anti-SSRF,
-timeout, type et taille contrôlés). Le résultat reste un brouillon local : rien
+timeout, type et taille contrôlés). Si une image reste introuvable après toutes
+les tentatives sur une manche ajoutée/remplacée ou sur une manche déjà sans
+image, la manche est conservée/appliquée sans image (`imageMissing: true`) et
+signalée au lieu d'être écartée. Le résultat reste un brouillon local : rien
 n'est enregistré en base sans validation manuelle._
 
 ## Requirements
@@ -29,9 +32,10 @@ La requête SHALL être validée strictement (400 `invalid_input` sinon) :
 `history` facultatif de 20 messages maximum
 (`{ role: "user" | "assistant", content: 1..1000 }`), et `draft`
 `{ title (≤ 120), theme? (≤ 300), rounds? (0..100 manches) }` contenant les
-champs du constructeur (`youtube`, `image`, `audioSource`, champs `preview*`,
-`previewTitle`, `previewArtist`, `startSeconds`, `durationSeconds`, `question`,
-`options`, `correctIndex`, `answerLabel`). Aucun champ inconnu n'est accepté.
+champs du constructeur (`youtube`, `image`, `imageMissing`, `audioSource`,
+champs `preview*`, `previewTitle`, `previewArtist`, `startSeconds`,
+`durationSeconds`, `question`, `options`, `correctIndex`, `answerLabel`). Aucun
+champ inconnu n'est accepté.
 
 Chaque réponse d'erreur (400, 401, 422, 429, 502, 503) SHALL avoir un corps JSON
 structuré `{ error, code, requestId, message }` (plus `failureType` pour les
@@ -279,33 +283,56 @@ temporaire d'un fournisseur limité. Une manche image retenue porte `youtube: ""
 `image: "<url vérifiée>"`, aucun `audioSource` ni champ `preview*`, et 4
 options/`answerLabel` cohérents ; son `artist` peut être absent. Les manches
 existantes non touchées SHALL être conservées telles quelles sans appel réseau
-supplémentaire. Les propositions non résolvables ou en doublon SHALL être
-écartées et signalées (`skipped` avec `title`, `artist`, `reason`, `detail` et,
-pour une image, `failureCode` et `roundIndex` 0-based quand une manche est
-visée) puis mentionnées dans `reply` ; aucune manche sans source audio vérifiée
-(mode audio) ou sans image vérifiée (mode image) ne SHALL être ajoutée, et une
-image refusée/indisponible produit `reason: "image_unavailable"`. Pour les
-images non résolues, `reply` SHALL citer les numéros de manche concernés
-(`manche N`) et une cause actionnable contrôlée (par exemple « recherche
+supplémentaire. Les propositions audio non résolvables ou les doublons SHALL
+être écartés et signalés (`skipped` avec `title`, `artist`, `reason`, `detail`)
+puis mentionnés dans `reply` ; aucune manche sans source audio vérifiée (mode
+audio) ne SHALL être ajoutée. Pour les images, une manche image ajoutée ou
+remplacée dont le QCM est valide mais dont l'image reste introuvable/refusée
+après toutes les tentatives (429 persistant ou `no_result`, timeout, image
+invalide/trop lourde, URL anti-SSRF, etc.) SHALL être APPLIQUÉE au brouillon
+sans image (`youtube: ""`, aucun champ `image`, `imageMissing: true`, QCM
+complet avec question, 4 options, `correctIndex`, `answerLabel`,
+titre/artiste) au lieu d'être écartée : elle est listée dans `missingImages`
+(`title`, `artist`, `detail` contrôlé, `failureCode` et `roundIndex` 0-based),
+journalisée en `image_missing_applied`, absente de `skipped`, exclue de
+`sources.image`, et `applied`/`changed` reflètent l'ajout/remplacement réel.
+Une image refusée/indisponible ne produit `reason: "image_unavailable"` que
+pour les cas où l'opération n'est pas appliquée (image existante conservée lors
+d'un `update`, image sur manche audio, ou QCM candidat invalide). Pour les
+images conservées manquantes, `reply` SHALL lister les numéros de manche
+concernés (`manche N`, triés) et inviter à les compléter dans l'éditeur (par
+exemple « 5 manches remplacées ; images manquantes pour les manches 1, 10, 22,
+23, 28 — tu peux les ajouter ou les modifier dans l'éditeur ») au lieu de
+« aucune modification effective », tout en conservant dans les logs le détail
+précis des échecs (`failureCode`, `roundIndex`, cause actionnable : « recherche
 limitée par le fournisseur, réessaie dans un instant » pour un HTTP 429, une
 erreur CirrusSearch « too busy » ou une quarantaine, « recherche trop lente,
-réessaie dans un instant »
-pour un timeout, « aucune image libre trouvée » pour un `no_result`), y compris
-quand 5 remplacements ou plus échouent en série, afin de ne jamais se limiter à
-une note « Aucune modification effective » sans explication. Le prompt système
-SHALL demander des `imageQuery` courtes et simples (2 à 5 mots, sans
-réalisateur/année ni ponctuation complexe). Un remplacement non résolvable SHALL
-laisser la manche existante intacte.
+réessaie dans un instant » pour un timeout, « aucune image libre trouvée » pour
+un `no_result`). Le prompt système SHALL demander des `imageQuery` courtes et
+simples (2 à 5 mots, sans réalisateur/année ni ponctuation complexe) et
+documenter `imageMissing: true` (l'assistant peut proposer un `update` avec
+`imageUrl`/`imageQuery` sans rechanger le QCM). Un remplacement audio non
+résolvable laisse la manche existante intacte ; un remplacement image non
+résolvable remplace la manche par la version sans image signalée
+`imageMissing`.
 
 Pour un `update` portant sur une image : ajouter ou modifier une image sur une
 manche qui contient déjà un extrait audio est refusé avec un skip
 `image_unavailable` et un détail explicite (l'indice visuel n'est pas affiché
 sur les manches audio ; convertir via `replace` en manche visuelle complète ou
 retirer d'abord l'audio) ; dans ce cas aucune autre modification du même patch
-n'est appliquée et `changed` reste cohérent. Si la résolution de l'image
-échoue, la manche reste strictement intacte avec un skip `image_unavailable`.
-Retirer l'image (`image`/`imageUrl`/`imageQuery` vide) est appliqué
-(`image: ""`) et réduit d'autant le compteur d'images.
+n'est appliquée et `changed` reste cohérent. Si la manche contient déjà une
+image vérifiée et que sa résolution de remplacement échoue, la manche reste
+strictement intacte avec un skip `image_unavailable` (`failureCode` et
+`roundIndex`). Si la manche n'a pas d'image (manche texte/quiz pur ou déjà
+`imageMissing`) et que la résolution échoue, le reste du patch SHALL être
+appliqué et la manche conservée sans image avec `imageMissing: true` et une
+entrée `missingImages` (si rien d'autre ne change et que la manche était déjà
+`imageMissing`, `changed` reste `false` avec une note honnête). Retirer l'image
+(`image`/`imageUrl`/`imageQuery` vide) est appliqué (`image: ""`), retire
+`imageMissing` et réduit d'autant le compteur d'images. Ajouter une image
+valide à une manche `imageMissing` retire `imageMissing` et alimente
+`sources.image`.
 
 La playlist résultante SHALL être dédupliquée en préservant l'ordre (première
 occurrence conservée) et contenir entre 1 et 100 manches. La déduplication
@@ -380,10 +407,13 @@ réinjecté dans les options, même lorsque `options` est aussi fourni. Les règ
 de validation des candidats LLM et de résolution preview/YouTube pour
 `add`/`replace` restent inchangées. Si la playlist résultante est
 vide, l'endpoint SHALL répondre 422 `no_rounds_generated`. La réponse 200 SHALL
-contenir `reply`, `title`, `theme`, `rounds`, `count`, `changed`, `sources:
+contenir `reply`, `title`, `theme`, `rounds` (une manche conservée sans image
+portant `imageMissing: true` sans champ `image`), `count`, `changed`, `sources:
 { preview, youtube, image? }` (`image` présent uniquement quand au moins une
 manche image vérifiée existe), `applied` (`added`, `removed`, `replaced`,
-`updated`, `moved`, `titleChanged`, `operations`) et `skipped`. Quand `changed` vaut
+`updated`, `moved`, `titleChanged`, `operations`), `skipped` et `missingImages`
+(tableau éventuellement vide d'entrées `{ title, artist, detail, failureCode,
+roundIndex }`). Quand `changed` vaut
 `false`, `reply` SHALL recevoir une note explicite indiquant qu'aucune
 modification effective n'a été appliquée au brouillon, même si le texte brut du
 LLM affirmait le contraire ; toute affirmation de modification du LLM SHALL être
@@ -394,8 +424,12 @@ partiel (`changed: true` avec au moins un skip), `reply` SHALL présenter un
 bilan exact et déterministe des modifications effectivement appliquées (par
 exemple « Modifications appliquées : 1 manche mise à jour. ») suivi de la note
 sur les manches écartées, au lieu de reprendre un texte LLM qui prétendrait
-avoir tout appliqué ; en cas de succès complet sans skip, `reply` SHALL être
-conservé.
+avoir tout appliqué ; en cas de succès complet sans skip ni image manquante,
+`reply` SHALL être conservé. En cas de succès avec des images conservées
+manquantes (même sans skip), `reply` SHALL être remplacé par un bilan exact
+(« Modifications appliquées : … ; image(s) manquante(s) pour la/les manche(s) …
+— tu peux l'/les ajouter ou modifier dans l'éditeur ») listant les numéros
+concernés.
 
 #### Scenario: Ajout résolu par extrait officiel
 - **WHEN** le LLM ajoute un morceau correspondant à un extrait iTunes/Deezer
@@ -427,15 +461,29 @@ conservé.
   la manche reste sans audio et `changed`/`applied.updated` reflètent l'effet
   réel
 
-#### Scenario: Image refusée ou introuvable
-- **WHEN** l'image proposée échoue à la validation sûre (anti-SSRF, timeout,
-  type non image, taille, HTTP, recherche sans résultat ou fournisseur
-  temporairement limité)
-- **THEN** la manche n'est pas ajoutée ou reste intacte, un skip
-  `image_unavailable` avec détail, `failureCode` et `roundIndex` est renvoyé,
-  `changed` vaut `false` si rien d'autre n'a changé et `reply` cite la manche
-  concernée (`manche N`) avec une cause actionnable (limite fournisseur,
-  lenteur, aucune image libre trouvée) en plus de la note honnête
+#### Scenario: Image refusée ou introuvable sur ajout/remplacement
+- **WHEN** le LLM ajoute ou remplace une manche image par un QCM valide et
+  que l'image échoue à la validation sûre (anti-SSRF, timeout, type non image,
+  taille, HTTP, recherche sans résultat ou fournisseur temporairement limité)
+- **THEN** la manche est appliquée sans image (`imageMissing: true`, aucun
+  champ `image`), avec QCM complet et `answerLabel`, elle figure dans
+  `missingImages` avec détail, `failureCode` et `roundIndex`, `skipped` ne la
+  contient pas, `changed: true` et `applied.added`/`applied.replaced` la
+  comptent, `sources.image` ne la compte pas, les logs contiennent
+  `image_missing_applied` avec le détail précis, et `reply` indique les
+  modifications appliquées puis cite les numéros de manche (`manche N`) comme
+  images manquantes à compléter dans l'éditeur
+
+#### Scenario: Mise à jour d'image en échec sur manche existante
+- **WHEN** le LLM tente de remplacer l'image d'une manche qui possède déjà une
+  image vérifiée et que la résolution échoue, ou tente d'ajouter une image sur
+  une manche audio
+- **THEN** la manche reste strictement intacte, un skip `image_unavailable`
+  avec détail, `failureCode` et `roundIndex` est renvoyé, `changed` vaut `false`
+  si rien d'autre n'a changé et `reply` donne la note honnête avec la cause
+  actionnable ; sur une manche sans image (ou déjà `imageMissing`), le reste
+  du patch est appliqué et la manche reste `imageMissing` avec une entrée
+  `missingImages`
 
 #### Scenario: Rafale de 5 remplacements d'images sur 38 manches avec 429 transitoires
 - **WHEN** le LLM renvoie 5 opérations `replace` de manches par des images sur
@@ -443,11 +491,14 @@ conservé.
   transitoire avant de réussir, ou reste limité (429 persistant)
 - **THEN** dans le cas transitoire les 5 images vérifiées sont appliquées
   (`changed: true`, `applied.replaced` = 5) après retries bornés/throttling ;
-  dans le cas persistant aucune manche n'est modifiée (`changed: false`), les 5
-  skips portent `failureCode: "rate_limited"` et leur `roundIndex`, la
-  quarantaine fournisseur évite les boucles d'appels, et `reply` cite les 5
-  numéros de manche avec « recherche limitée par le fournisseur, réessaie dans
-  un instant » sans prétendre avoir remplacé les manches
+  dans le cas persistant les 5 manches sont tout de même remplacées sans image
+  (`changed: true`, `applied.replaced` = 5, `imageMissing: true`), `missingImages`
+  contient les 5 entrées avec `failureCode: "rate_limited"` et leur
+  `roundIndex`, `skipped` reste vide, la quarantaine fournisseur évite les
+  boucles d'appels (6 requêtes maximum), les logs `image_missing_applied`
+  conservent le détail précis, et `reply` liste les 5 manches (« images
+  manquantes pour les manches … — tu peux les ajouter ou les modifier dans
+  l'éditeur ») sans reprendre une affirmation trompeuse du LLM
 
 #### Scenario: Ajout d'image refusé sur une manche audio
 - **WHEN** le LLM tente d'ajouter ou modifier une image via `update` sur une
@@ -633,9 +684,13 @@ preview, YouTube, image) et `ai_chat_result` (succès, no-op, résultat de
 - revalidations preview/YouTube/image avec `stage`, `attempt`/`maxAttempts`,
   `status` et code/statut bornés ; skips (`preview_validation`,
   `youtube_validation`, `image_validation`, `incoherent_round`, `duplicate`,
-  avec `failureCode` et `roundIndex` pour les images) et no-op ; les détails
-  d'échec image restent précis (429/limite fournisseur, timeout, `no_result`,
-  URL refusée, HTTP) sans exposer de contenu non borné ;
+  avec `failureCode` et `roundIndex` pour les images), échecs d'image appliqués
+  sans image (`ai_chat_failure`, `failureType: "image_validation"`,
+  `code: "image_missing_applied"`, `level: "warn"`, détails `missingImage:
+  true`, `reason: "image_unavailable"`, `failureCode`, `roundIndex`, `detail`,
+  `operation`) et no-op ; les détails d'échec image restent précis
+  (429/limite fournisseur, timeout, `no_result`, URL refusée, HTTP) sans
+  exposer de contenu non borné ;
 - limites métier (plus de 100 manches, playlist vide) et erreurs inattendues
   sans exposer de pile brute ni de contenu utilisateur complet.
 
@@ -666,12 +721,12 @@ sur stdout (info) ou stderr (warn/error).
   le token ni un message utilisateur intégral
 
 #### Scenario: Revalidation et échecs métier tracés
-- **WHEN** une manche est écartée en preview/YouTube/image, en
-  `incoherent_round` ou qu'une opération ne produit aucun changement
+- **WHEN** une manche est écartée en preview/YouTube/image, conservée sans
+  image, en `incoherent_round` ou qu'une opération ne produit aucun changement
 - **THEN** les logs contiennent les tentatives (`attempt`/`maxAttempts`,
-  `status`, code) et les skips/no-op avec `requestId`, `scope` et
-  `failureType`, tandis que la réponse 200 reste honnête (`changed: false` ou
-  bilan partiel)
+  `status`, code), les skips, les `image_missing_applied` et les no-op avec
+  `requestId`, `scope` et `failureType`, tandis que la réponse 200 reste
+  honnête (`changed: false`, bilan partiel ou liste des images manquantes)
 
 ### Requirement: Dédoublonnage explicite des séries, films et jeux vidéo
 L'hôte SHALL pouvoir demander une repasse globale anti-doublons (par exemple
@@ -896,6 +951,22 @@ sur desktop avec la sidebar hôte.
   remplies, aucun audio/preview n'est affiché et aucune requête d'enregistrement
   n'est envoyée ; un no-op ou une erreur ultérieure conserve cette manche et
   son aperçu intacts
+
+#### Scenario: Manche image manquante appliquée dans le constructeur
+- **WHEN** l'assistant renvoie `changed: true` avec une manche
+  `imageMissing: true` et `missingImages` (par exemple ajout/remplacement dont
+  l'image reste introuvable)
+- **THEN** le constructeur affiche la manche avec son QCM complet, le champ
+  `.r-img` vide et le volet Image ouvert, un badge « Image manquante » dans le
+  rail (`#rail-rounds .round-item__badge`), une pastille/avertissement
+  « Image manquante » dans le volet (`.builder-round--image-missing`,
+  `.builder-round__warning`), et la barre d'enregistrement signale
+  l'avertissement sans bloquer ; le brouillon suivant envoyé au chat contient
+  `imageMissing: true` ; saisir une URL d'image valide retire badge et
+  avertissement et rend la manche prête ; l'enregistrement manuel reste
+  possible sans image (toast d'avertissement listant les manches, manche
+  persistée sans `imageUrl`, jouable en quiz pur) et aucun enregistrement
+  automatique n'a lieu
 
 #### Scenario: Sauvegarde manuelle après édition
 - **WHEN** l'hôte clique sur « Enregistrer le quiz » après une édition

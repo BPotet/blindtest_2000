@@ -105,6 +105,7 @@ const aiChatDraftRoundSchema = z.object({
       return id;
     }),
   image: chatOptionalHttpUrl,
+  imageMissing: z.boolean().optional(),
   audioSource: z.enum(['youtube', 'preview']).optional(),
   previewProvider: z
     .enum(['itunes', 'deezer'])

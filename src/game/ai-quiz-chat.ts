@@ -12,7 +12,9 @@ import {
   parseCandidateRound,
   resolveGeneratedCandidate,
   resolveGeneratedImageCandidate,
+  type GeneratedRound,
   type LlmCandidate,
+  type MissingImage,
   type ResolutionAttempt,
   type SkippedCandidate,
   type UsedTrackRegistry,
@@ -72,6 +74,8 @@ export const AI_CHAT_DEFAULT_TEMPERATURE = 0.4;
 export interface ChatDraftRoundInput {
   youtube?: string;
   image?: string;
+  /** Manche image conservée sans image après échec de résolution (avertissement éditeur). */
+  imageMissing?: boolean;
   audioSource?: 'youtube' | 'preview';
   previewProvider?: PreviewProvider;
   previewProviderId?: string;
@@ -107,6 +111,8 @@ export interface AiChatInput {
 export interface AiChatRound {
   youtube: string;
   image?: string;
+  /** Manche conservée sans image (image introuvable après toutes les tentatives). */
+  imageMissing?: boolean;
   audioSource?: 'preview' | 'youtube';
   previewProvider?: PreviewProvider;
   previewProviderId?: string;
@@ -142,6 +148,8 @@ export interface AiChatResult {
   sources: { preview: number; youtube: number; image?: number };
   applied: AiChatAppliedSummary;
   skipped: SkippedCandidate[];
+  /** Manches appliquées sans image après échec de résolution (détail pour logs/UI). */
+  missingImages: MissingImage[];
 }
 
 export class EmptyPlaylistError extends Error {
@@ -1477,6 +1485,7 @@ const CHAT_SYSTEM_PROMPT = [
   "Si patch.options est fourni sans answerLabel, conserve la proposition correcte telle que demandée sans la réécrire avec l'ancien answerLabel ; si patch.answerLabel est fourni, il remplace la réponse révélée sans être réinjecté dans les options.",
   "- Ne fournis jamais d'URL audio ou vidéo : le serveur résout et vérifie lui-même chaque source audio. Pour une manche image sans audio, tu peux fournir imageUrl (URL d'image http(s) directe) ou imageQuery (recherche d'image libre), que le serveur valide strictement avant application.",
   "- imageQuery doit rester court et simple (2 à 5 mots, sans nom de réalisateur ni année, sans ponctuation complexe) pour faciliter la recherche d'image libre : par exemple « Terminator film », « Tron Legacy film » ou « Tour Eiffel Paris ». Le serveur essaie aussi automatiquement le titre seul.",
+  "- Certaines manches peuvent porter imageMissing: true (image introuvable automatiquement, manche conservée sans image) : tu peux proposer un update avec imageUrl ou imageQuery pour leur ajouter une image, sans rechanger la question ni les options.",
   "- Une manche image est SANS AUDIO (youtube vide, aucun extrait audio/preview). L'image est un indice visuel affiché flouté ; elle ne doit pas contenir le texte de la réponse, le titre ni answerLabel.",
   "- Pour ajouter ou remplacer une manche image complète, fournis question + 4 options distinctes + correctIndex + answerLabel cohérents + imageUrl/imageQuery. Pour retirer l'image d'une manche (manche texte/quiz pur), utilise update avec patch.image: \"\" (ou imageUrl/imageQuery vide).",
   "- Si la manche ciblée contient déjà un extrait audio, ne lui ajoute pas d'image : l'indice visuel n'est pas affiché sur les manches audio. Pour la transformer en manche visuelle sans audio, utilise replace avec un round image complet ; le serveur appliquera la conversion ou signalera l'image comme non appliquée.",
@@ -1516,6 +1525,7 @@ function compactDraftForLlm(
         answerLabel: r.answerLabel,
         audioSource,
         ...(r.image ? { imageUrl: r.image } : {}),
+        ...(r.imageMissing ? { imageMissing: true } : {}),
         ...(hasPreview
           ? { previewProvider: r.previewProvider, previewTitle, previewArtist }
           : {}),
@@ -1567,6 +1577,7 @@ function normalizeDraftRound(r: ChatDraftRoundInput): AiChatRound {
   const round: AiChatRound = {
     youtube,
     ...(r.image ? { image: r.image } : {}),
+    ...(r.imageMissing && !r.image ? { imageMissing: true } : {}),
     ...(hasPreview
       ? {
           audioSource: 'preview' as const,
@@ -1851,7 +1862,7 @@ function skippedNote(skipped: SkippedCandidate[]): string {
   );
 }
 
-function appliedSummaryNote(applied: AiChatAppliedSummary): string {
+function appliedSummaryParts(applied: AiChatAppliedSummary): string[] {
   const parts: string[] = [];
   const count = (n: number, singular: string, plural: string) =>
     `${n} ${n > 1 ? plural : singular}`;
@@ -1869,8 +1880,44 @@ function appliedSummaryNote(applied: AiChatAppliedSummary): string {
     parts.push(count(applied.moved, 'manche déplacée', 'manches déplacées'));
   }
   if (applied.titleChanged) parts.push('titre modifié');
-  if (parts.length === 0) return '';
-  return ` Modifications appliquées : ${parts.join(', ')}.`;
+  return parts;
+}
+
+/**
+ * Clause honnête sur les manches conservées sans image : liste les numéros de
+ * manche (1-based, triés) et invite à les compléter dans l'éditeur.
+ */
+function missingImagesClause(missingImages: MissingImage[]): string {
+  if (missingImages.length === 0) return '';
+  const roundNumbers = Array.from(
+    new Set(
+      missingImages
+        .filter((entry) => typeof entry.roundIndex === 'number')
+        .map((entry) => (entry.roundIndex as number) + 1),
+    ),
+  ).sort((a, b) => a - b);
+  if (roundNumbers.length === 1) {
+    return (
+      `image manquante pour la manche ${roundNumbers[0]} — ` +
+      "tu peux l'ajouter ou la modifier dans l'éditeur."
+    );
+  }
+  if (roundNumbers.length > 1) {
+    return (
+      `images manquantes pour les manches ${roundNumbers.join(', ')} — ` +
+      "tu peux les ajouter ou les modifier dans l'éditeur."
+    );
+  }
+  const titles = missingImages
+    .slice(0, 6)
+    .map((entry) => `${entry.artist ? `${entry.artist} — ` : ''}${entry.title}`)
+    .join(' · ');
+  return `images manquantes : ${titles} — tu peux les ajouter ou les modifier dans l'éditeur.`;
+}
+
+function capitalizeFirst(text: string): string {
+  if (!text) return text;
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function finalizeReply(
@@ -1878,20 +1925,39 @@ function finalizeReply(
   skipped: SkippedCandidate[],
   changed: boolean,
   applied: AiChatAppliedSummary,
+  missingImages: MissingImage[] = [],
 ): string {
   const skip = skippedNote(skipped);
+  const missing = missingImagesClause(missingImages);
   if (changed) {
-    if (skipped.length === 0) return reply;
-    // Succès partiel : on remplace le texte du LLM (qui peut prétendre avoir
-    // tout appliqué) par un bilan exact de ce qui a été appliqué et écarté.
-    return `${appliedSummaryNote(applied)}${skip}`.trimStart().slice(0, AI_CHAT_MAX_REPLY_LENGTH);
+    if (skipped.length === 0 && missingImages.length === 0) return reply;
+    // Succès (même partiel) : on remplace le texte du LLM (qui peut prétendre
+    // avoir tout appliqué) par un bilan exact de ce qui a été appliqué, des
+    // images éventuellement manquantes et des propositions réellement écartées.
+    const summary = appliedSummaryParts(applied);
+    if (summary.length === 0) {
+      const fallback = `${missing ? capitalizeFirst(missing) : ''}${skip}`.trim();
+      return fallback.slice(0, AI_CHAT_MAX_REPLY_LENGTH);
+    }
+    const missingPart = missing ? ` ; ${missing}` : '.';
+    const skipPart = skip ? ` ${skip.trimStart()}` : '';
+    return `Modifications appliquées : ${summary.join(', ')}${missingPart}${skipPart}`.slice(
+      0,
+      AI_CHAT_MAX_REPLY_LENGTH,
+    );
   }
-  const notes = `${skip}${NO_CHANGE_NOTE}`;
+  const missingSentence = missing ? capitalizeFirst(missing) : '';
+  const notes = `${missingSentence ? ` ${missingSentence}` : ''}${skip}${NO_CHANGE_NOTE}`;
   // `changed: false` : jamais de faux succès. Si le LLM affirme avoir modifié
   // quelque chose sans effet réel, on ne conserve pas cette affirmation ; une
   // explication honnête (refus, alternative, « rien à modifier ») est gardée.
   const base = replyClaimsModification(reply) ? '' : reply.trim();
-  if (!base) return notes.trim().slice(0, AI_CHAT_MAX_REPLY_LENGTH);
+  if (!base) {
+    return (missingSentence
+      ? `${missingSentence}${skip ? skip.trimStart() : NO_CHANGE_NOTE}`
+      : `${skip}${NO_CHANGE_NOTE}`
+    ).trim().slice(0, AI_CHAT_MAX_REPLY_LENGTH);
+  }
   const maxBase = Math.max(0, AI_CHAT_MAX_REPLY_LENGTH - notes.length);
   return `${base.slice(0, maxBase).trimEnd()}${notes}`.slice(0, AI_CHAT_MAX_REPLY_LENGTH);
 }
@@ -2128,6 +2194,7 @@ export class AiQuizChat {
     const initialSnapshot = JSON.stringify({ title, rounds });
     const used = seedRegistry(rounds);
     const skipped: SkippedCandidate[] = [];
+    const missingImages: MissingImage[] = [];
     const applied: AiChatAppliedSummary = {
       added: 0,
       removed: 0,
@@ -2216,6 +2283,34 @@ export class AiQuizChat {
       });
     };
 
+    const recordMissingImage = (
+      failure: MissingImage,
+      roundIndex: number,
+      meta: { operation: string; operationIndex: number },
+    ): void => {
+      const entry: MissingImage = { ...failure, roundIndex };
+      missingImages.push(entry);
+      log({
+        event: 'ai_chat_failure',
+        level: 'warn',
+        failureType: 'image_validation',
+        code: 'image_missing_applied',
+        message: failure.detail,
+        details: {
+          ...meta,
+          roundIndex,
+          title: failure.title,
+          artist: failure.artist,
+          reason: 'image_unavailable',
+          detail: failure.detail,
+          ...(failure.failureCode ? { failureCode: failure.failureCode } : {}),
+          missingImage: true,
+          roundCount: rounds.length,
+          operationCount: parsed.operations.length,
+        },
+      });
+    };
+
     const throwOutOfBounds = (
       operation: string,
       operationIndex: number,
@@ -2289,7 +2384,11 @@ export class AiQuizChat {
             });
           }
           const attemptLog = logAttempt(opIndex, 'add');
-          const resolved = candidateImageSpec(check.candidate)
+          const resolved: {
+            round?: GeneratedRound;
+            skip?: SkippedCandidate;
+            imageFailure?: MissingImage;
+          } = candidateImageSpec(check.candidate)
             ? await resolveGeneratedImageCandidate({
                 candidate: check.candidate,
                 imageResolver: this.imageResolver,
@@ -2319,8 +2418,15 @@ export class AiQuizChat {
             if (rounds.length >= AI_QUIZ_MAX_ROUNDS) {
               throwMaxRounds('add', opIndex, rounds.length + 1);
             }
+            const addedIndex = rounds.length;
             rounds.push({ ...resolved.round });
             applied.added += 1;
+            if (resolved.imageFailure) {
+              recordMissingImage(resolved.imageFailure, addedIndex, {
+                operation: 'add',
+                operationIndex: opIndex,
+              });
+            }
           }
         }
         continue;
@@ -2427,7 +2533,11 @@ export class AiQuizChat {
         const current = rounds[op.index];
         const tentativeUsed = cloneRegistryExcluding(used, current);
         const attemptLog = logAttempt(opIndex, 'replace', op.index);
-        const resolved = candidateImageSpec(check.candidate)
+        const resolved: {
+          round?: GeneratedRound;
+          skip?: SkippedCandidate;
+          imageFailure?: MissingImage;
+        } = candidateImageSpec(check.candidate)
           ? await resolveGeneratedImageCandidate({
               candidate: check.candidate,
               imageResolver: this.imageResolver,
@@ -2461,6 +2571,12 @@ export class AiQuizChat {
           rounds[op.index] = { ...resolved.round };
           Object.assign(used, tentativeUsed);
           applied.replaced += 1;
+          if (resolved.imageFailure) {
+            recordMissingImage(resolved.imageFailure, op.index, {
+              operation: 'replace',
+              operationIndex: opIndex,
+            });
+          }
         }
         continue;
       }
@@ -2498,6 +2614,8 @@ export class AiQuizChat {
           patch.imageQuery !== undefined;
         const wantsImage = Boolean(urlTrim || queryTrim);
         let nextImage: string | undefined = current.image;
+        let nextImageMissing = current.imageMissing === true && !current.image;
+        let imagePatchFailure: MissingImage | null = null;
         if (hasImagePatch) {
           if (wantsImage) {
             if (currentHasAudio) {
@@ -2547,25 +2665,41 @@ export class AiQuizChat {
                   }),
             });
             if (!resolvedImage.ok) {
-              const skip: SkippedCandidate = {
-                ...roundSkipIdentity(current),
-                reason: 'image_unavailable',
+              if (current.image) {
+                // La manche a déjà une image valide : on la conserve intacte et
+                // on signale que le changement d'image n'a pas été appliqué.
+                const skip: SkippedCandidate = {
+                  ...roundSkipIdentity(current),
+                  reason: 'image_unavailable',
+                  detail: resolvedImage.detail,
+                  failureCode: resolvedImage.reason,
+                  roundIndex: op.index,
+                };
+                skipped.push(skip);
+                logSkipped(skip, {
+                  operation: 'update',
+                  operationIndex: opIndex,
+                  roundIndex: op.index,
+                });
+                continue;
+              }
+              // Manche sans image : on applique quand même le reste du patch et
+              // on la conserve avec l'état « image manquante » à compléter.
+              nextImage = '';
+              nextImageMissing = true;
+              imagePatchFailure = {
+                ...currentIdentity,
                 detail: resolvedImage.detail,
                 failureCode: resolvedImage.reason,
-                roundIndex: op.index,
               };
-              skipped.push(skip);
-              logSkipped(skip, {
-                operation: 'update',
-                operationIndex: opIndex,
-                roundIndex: op.index,
-              });
-              continue;
+            } else {
+              nextImage = resolvedImage.url;
+              nextImageMissing = false;
             }
-            nextImage = resolvedImage.url;
           } else {
             // Retrait explicite (image/imageUrl/imageQuery vide) : manche texte/quiz pur.
             nextImage = '';
+            nextImageMissing = false;
           }
         }
         const nextQuestion = (patch.question ?? current.question).trim();
@@ -2679,9 +2813,21 @@ export class AiQuizChat {
           options: nextOptions,
           correctIndex: nextCorrectIndex,
           answerLabel: nextLabel,
-          ...(hasImagePatch ? { image: nextImage ?? '' } : {}),
         };
+        if (hasImagePatch) {
+          if (nextImage) updatedRound.image = nextImage;
+          else if (current.image) updatedRound.image = '';
+          else delete updatedRound.image;
+        }
+        if (nextImageMissing) updatedRound.imageMissing = true;
+        else delete updatedRound.imageMissing;
         rounds[op.index] = updatedRound;
+        if (imagePatchFailure) {
+          recordMissingImage(imagePatchFailure, op.index, {
+            operation: 'update',
+            operationIndex: opIndex,
+          });
+        }
         if (JSON.stringify(updatedRound) !== JSON.stringify(current)) applied.updated += 1;
       }
     }
@@ -2731,7 +2877,7 @@ export class AiQuizChat {
     }
 
     const changed = JSON.stringify({ title, rounds }) !== initialSnapshot;
-    const finalReply = finalizeReply(reply, skipped, changed, applied);
+    const finalReply = finalizeReply(reply, skipped, changed, applied, missingImages);
 
     const sources: { preview: number; youtube: number; image?: number } = {
       preview: rounds.filter((r) => r.previewProvider && r.previewProviderId).length,
@@ -2755,6 +2901,7 @@ export class AiQuizChat {
         applied: { ...applied },
         roundCount: rounds.length,
         sources,
+        missingImageCount: missingImages.length,
         duplicateRemovals: finalDedupe.removed,
         finishReason: generation.finishReason,
         contentLength: generation.contentLength,
@@ -2771,6 +2918,7 @@ export class AiQuizChat {
       sources,
       applied,
       skipped,
+      missingImages,
     };
   }
 }

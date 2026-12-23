@@ -3023,7 +3023,7 @@ describe('AiQuizChat — manches image sans audio', () => {
     expect(previewFetchMock).not.toHaveBeenCalled();
   });
 
-  it('écarte une image introuvable ou refusée sans modifier la manche et avec changed cohérent', async () => {
+  it('conserve intacte une image existante si son remplacement échoue, mais ajoute une manche image sans image si la résolution échoue', async () => {
     const llmFetch = vi.fn(async () =>
       llmReply({
         reply: "J'ai changé l'image.",
@@ -3052,7 +3052,8 @@ describe('AiQuizChat — manches image sans audio', () => {
     expect(result.reply).toMatch(/image non appliquée/);
     expect(result.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
 
-    // Ajout d'une manche image dont l'URL est bloquée : aucune manche ajoutée, brouillon intact.
+    // Ajout d'une manche image dont l'URL est bloquée : la manche est ajoutée
+    // sans image avec l'état imageMissing (à compléter dans l'éditeur).
     const llmAdd = vi.fn(async () =>
       llmReply({
         reply: "J'ai ajouté une manche.",
@@ -3077,15 +3078,185 @@ describe('AiQuizChat — manches image sans audio', () => {
       message: 'Ajoute une manche image',
       draft: emptyDraft([visualRound]),
     });
-    expect(addResult.changed).toBe(false);
-    expect(addResult.count).toBe(1);
-    expect(addResult.rounds).toEqual([visualRound]);
-    expect(addResult.skipped[0]).toMatchObject({
-      reason: 'image_unavailable',
-      detail: expect.stringMatching(/refusée/),
+    expect(addResult.changed).toBe(true);
+    expect(addResult.count).toBe(2);
+    expect(addResult.applied).toMatchObject({ added: 1, operations: 1 });
+    expect(addResult.skipped).toEqual([]);
+    expect(addResult.rounds[0]).toEqual(visualRound);
+    expect(addResult.rounds[1]).toMatchObject({
+      youtube: '',
+      imageMissing: true,
+      question: 'Quel monument est représenté ?',
+      options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Louvre',
     });
-    expect(addResult.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(addResult.rounds[1].image).toBeUndefined();
+    expect(addResult.missingImages).toEqual([
+      expect.objectContaining({
+        title: 'Louvre',
+        artist: 'Paris',
+        detail: expect.stringMatching(/refusée/),
+        failureCode: 'blocked_url',
+        roundIndex: 1,
+      }),
+    ]);
+    expect(addResult.reply).toContain('Modifications appliquées : 1 manche ajoutée');
+    expect(addResult.reply).toContain('image manquante pour la manche 2');
+    expect(addResult.reply).toContain("tu peux l'ajouter ou la modifier dans l'éditeur");
+    expect(addResult.reply).not.toContain("J'ai ajouté une manche");
     expect(blockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('applique le reste d’une mise à jour sur une manche sans image même si la recherche ne trouve rien (no_result)', async () => {
+    const imageMissingRound = {
+      youtube: '',
+      image: '',
+      imageMissing: true,
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Ancienne question ?',
+      options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Tour Eiffel',
+    };
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai ajouté l'image et reformulé la question.",
+        operations: [
+          {
+            op: 'update',
+            index: 0,
+            patch: {
+              question: 'Quel monument parisien est représenté ?',
+              imageQuery: 'monument introuvable xyz',
+            },
+          },
+        ],
+      }),
+    );
+    const imageFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('commons.wikimedia.org')) return jsonResponse({ query: { pages: {} } });
+      if (url.includes('api.openverse.org')) return jsonResponse({ results: [] });
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const { chat } = makeChat(llmFetch, imageFetch, {
+      imageResolverOptions: {
+        searchIntervalMs: 0,
+        sleepFn: async () => {},
+        nowFn: () => 1_000_000,
+      },
+    });
+    const result = await chat.chat({
+      message: 'Reformule et ajoute une image',
+      draft: emptyDraft([imageMissingRound]),
+    });
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 1 });
+    expect(result.rounds[0]).toMatchObject({
+      question: 'Quel monument parisien est représenté ?',
+      imageMissing: true,
+    });
+    expect(result.rounds[0].image).toBeUndefined();
+    expect(result.skipped).toEqual([]);
+    expect(result.missingImages).toEqual([
+      expect.objectContaining({
+        title: 'Tour Eiffel',
+        failureCode: 'no_result',
+        roundIndex: 0,
+      }),
+    ]);
+    expect(result.reply).toContain('Modifications appliquées : 1 manche mise à jour');
+    expect(result.reply).toContain('image manquante pour la manche 1');
+    expect(result.reply).toContain("tu peux l'ajouter ou la modifier dans l'éditeur");
+    expect(result.reply).not.toContain("J'ai ajouté l'image");
+  });
+
+  it('ne prétend pas avoir modifié une manche déjà imageMissing si la seule recherche d’image échoue', async () => {
+    const imageMissingRound = {
+      youtube: '',
+      imageMissing: true,
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel monument est représenté ?',
+      options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Tour Eiffel',
+    };
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai ajouté l'image.",
+        operations: [
+          { op: 'update', index: 0, patch: { imageQuery: 'monument introuvable xyz' } },
+        ],
+      }),
+    );
+    const imageFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('commons.wikimedia.org')) return jsonResponse({ query: { pages: {} } });
+      if (url.includes('api.openverse.org')) return jsonResponse({ results: [] });
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const { chat } = makeChat(llmFetch, imageFetch, {
+      imageResolverOptions: {
+        searchIntervalMs: 0,
+        sleepFn: async () => {},
+        nowFn: () => 1_000_000,
+      },
+    });
+    const result = await chat.chat({
+      message: 'Ajoute une image',
+      draft: emptyDraft([imageMissingRound]),
+    });
+    expect(result.changed).toBe(false);
+    expect(result.applied.updated).toBe(0);
+    expect(result.rounds).toEqual([imageMissingRound]);
+    expect(result.missingImages).toEqual([
+      expect.objectContaining({ failureCode: 'no_result', roundIndex: 0 }),
+    ]);
+    expect(result.reply).toContain('Image manquante pour la manche 1');
+    expect(result.reply).toContain("Aucune modification effective n'a été appliquée au brouillon.");
+    expect(result.reply).not.toContain("J'ai ajouté l'image");
+  });
+
+  it('retire l’état imageMissing quand une image valide est ajoutée à une manche qui en manquait', async () => {
+    const imageMissingRound = {
+      youtube: '',
+      image: '',
+      imageMissing: true,
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel monument est représenté ?',
+      options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Tour Eiffel',
+    };
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai ajouté l'image.",
+        operations: [
+          { op: 'update', index: 0, patch: { imageUrl: 'https://images.test/eiffel.png' } },
+        ],
+      }),
+    );
+    const imageFetch = vi.fn(async (input: string | URL | Request) => {
+      if (String(input) === 'https://images.test/eiffel.png') return imageResponse();
+      throw new Error(`URL inattendue : ${String(input)}`);
+    });
+    const { chat } = makeChat(llmFetch, imageFetch);
+    const result = await chat.chat({
+      message: 'Ajoute une image à la manche 1',
+      draft: emptyDraft([imageMissingRound]),
+    });
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 1 });
+    expect(result.rounds[0]).toMatchObject({
+      image: 'https://images.test/eiffel.png',
+    });
+    expect(result.rounds[0].imageMissing).toBeUndefined();
+    expect(result.missingImages).toEqual([]);
+    expect(result.sources).toEqual({ preview: 0, youtube: 0, image: 1 });
   });
 
   const burstImageSubjects = [
@@ -3234,35 +3405,45 @@ describe('AiQuizChat — manches image sans audio', () => {
       { requestId: 'burst-429', logger: (entry) => logs.push(entry) },
     );
 
-    expect(result.changed).toBe(false);
-    expect(result.applied.replaced).toBe(0);
+    expect(result.changed).toBe(true);
+    expect(result.applied.replaced).toBe(5);
     expect(result.rounds).toHaveLength(38);
-    expect(result.skipped).toHaveLength(5);
+    expect(result.skipped).toEqual([]);
+    expect(result.sources).toEqual({ preview: 33, youtube: 0 });
+    expect(result.missingImages).toHaveLength(5);
     burstImageIndices.forEach((roundIndex, n) => {
-      expect(result.skipped[n]).toMatchObject({
+      expect(result.missingImages[n]).toMatchObject({
         title: burstImageSubjects[n].title,
-        reason: 'image_unavailable',
+        artist: burstImageSubjects[n].artist,
         failureCode: 'rate_limited',
         roundIndex,
       });
+      expect(result.rounds[roundIndex]).toMatchObject({
+        youtube: '',
+        imageMissing: true,
+        answerLabel: burstImageSubjects[n].title,
+      });
+      expect(result.rounds[roundIndex].image).toBeUndefined();
     });
-    expect(result.reply).toContain('5 images non appliquées');
-    expect(result.reply).toContain('recherche limitée par le fournisseur, réessaie dans un instant');
-    for (const roundIndex of burstImageIndices) {
-      expect(result.reply).toContain(`manche ${roundIndex + 1}`);
-    }
-    expect(result.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(result.reply).toContain('Modifications appliquées : 5 manches remplacées');
+    expect(result.reply).toContain(
+      `images manquantes pour les manches ${burstImageIndices.map((i) => i + 1).join(', ')}`,
+    );
+    expect(result.reply).toContain("tu peux les ajouter ou les modifier dans l'éditeur");
     expect(result.reply).not.toContain("J'ai remplacé");
     // La quarantaine des fournisseurs évite de relancer 6 requêtes par opération.
     expect(imageFetch).toHaveBeenCalledTimes(6);
-    const skippedLogs = logs.filter((entry) => entry.code === 'skipped_image_unavailable');
-    expect(skippedLogs).toHaveLength(5);
-    expect(skippedLogs[0]).toMatchObject({
+    const missingLogs = logs.filter((entry) => entry.code === 'image_missing_applied');
+    expect(missingLogs).toHaveLength(5);
+    expect(missingLogs[0]).toMatchObject({
       failureType: 'image_validation',
+      level: 'warn',
       details: {
         failureCode: 'rate_limited',
         roundIndex: burstImageIndices[0],
         reason: 'image_unavailable',
+        missingImage: true,
+        operation: 'replace',
       },
     });
     const rejectedLogs = logs.filter(
@@ -4010,8 +4191,14 @@ describe('AiQuizChat — logs structurés, corrélation et revalidations', () =>
       method: 'url',
       code: 'blocked_url',
     });
-    expect(imageLogs.find((entry) => entry.code === 'skipped_image_unavailable')).toMatchObject({
+    expect(imageLogs.find((entry) => entry.code === 'image_missing_applied')).toMatchObject({
       failureType: 'image_validation',
+      details: {
+        failureCode: 'blocked_url',
+        roundIndex: 1,
+        missingImage: true,
+        reason: 'image_unavailable',
+      },
     });
     expect(imageFetch).not.toHaveBeenCalled();
   });
