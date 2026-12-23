@@ -105,7 +105,7 @@ function emptyDraft(rounds: unknown[] = [], title = 'Mon quiz') {
   return { title, theme: 'classiques', rounds: rounds as any[] };
 }
 
-describe('parseLlmChatResponse — contrat strict', () => {
+describe('parseLlmChatResponse — contrat normalisé et strict', () => {
   it('accepte une réponse valide avec opérations et retire les balises markdown', () => {
     const content =
       '```json\n' +
@@ -193,24 +193,228 @@ describe('parseLlmChatResponse — contrat strict', () => {
     ).toThrow(LLMGenerationError);
   });
 
-  it('refuse un JSON invalide, une enveloppe incomplète ou un reply vide', () => {
+  it('refuse un JSON invalide ou tronqué, une enveloppe incomplète ou un reply vide', () => {
     expect(() => parseLlmChatResponse('pas du json')).toThrow(LLMGenerationError);
+    expect(() => parseLlmChatResponse('{"reply":"ok","operations":[{"op":"update"')).toThrow(
+      /illisible.*aucune modification n'a été appliquée/i,
+    );
     expect(() => parseLlmChatResponse(JSON.stringify({ reply: 'ok' }))).toThrow(LLMGenerationError);
     expect(() => parseLlmChatResponse(JSON.stringify({ reply: '', operations: [] }))).toThrow(
       LLMGenerationError,
     );
-    expect(() => parseLlmChatResponse(JSON.stringify({ reply: 'ok', operations: [], extra: 1 }))).toThrow(
-      LLMGenerationError,
-    );
   });
 
-  it('refuse les opérations inconnues, champs en trop et index hors bornes', () => {
+  it('ignore les champs supplémentaires bénins de l’enveloppe, des opérations et des patchs', () => {
+    const parsed = parseLlmChatResponse(
+      JSON.stringify({
+        reply: 'Question adaptée.',
+        summary: 'Résumé ajouté par le modèle',
+        notes: ['hors schéma'],
+        operations: [
+          { op: 'remove', index: 0, extra: true, reason: 'hors période' },
+          {
+            op: 'update',
+            index: 1,
+            reason: 'jeu hors période',
+            patch: {
+              question: 'De quel jeu vidéo sorti entre 2000 et 2025 provient ce thème ?',
+              title: 'Titre inchangé',
+              artist: 'Artiste inchangé',
+              year: 2011,
+              explanation: 'métadonnée ignorée',
+            },
+          },
+        ],
+      }),
+    );
+    expect(parsed.reply).toBe('Question adaptée.');
+    expect(parsed.operations).toEqual([
+      { op: 'remove', index: 0 },
+      {
+        op: 'update',
+        index: 1,
+        patch: { question: 'De quel jeu vidéo sorti entre 2000 et 2025 provient ce thème ?' },
+      },
+    ]);
+  });
+
+  it('accepte les variantes réalistes de schéma LLM (alias, update à plat, number/id, indices groupés, réponse longue)', () => {
+    const longReply = 'x'.repeat(1500);
+    const parsed = parseLlmChatResponse(
+      JSON.stringify({
+        message: longReply,
+        edits: [
+          {
+            type: 'edit',
+            number: 2,
+            question: 'De quel jeu vidéo provient ce thème ?',
+            choices: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+            answerIndex: 0,
+            answer: "Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)",
+          },
+          {
+            op: 'update',
+            id: 3,
+            change: {
+              question: 'De quel animé provient ce thème ?',
+              options: ['Naruto', 'Bleach', 'One Piece', 'Berserk'],
+              correct: 0,
+              correctAnswer: 'Naruto — Sadness and Sorrow',
+            },
+          },
+          {
+            op: 'update',
+            indices: [4, 5],
+            patch: { question: 'Question harmonisée ?' },
+          },
+          {
+            op: 'update',
+            updates: [
+              { index: 6, patch: { question: 'Question 7 ?' } },
+              { index: 7, patch: { question: 'Question 8 ?' } },
+            ],
+          },
+          {
+            type: 'update',
+            index: 8,
+            old: { question: 'Ancienne question ?' },
+            new: { question: 'Nouvelle question ?' },
+          },
+          {
+            action: 'remove',
+            number: 10,
+            reason: 'hors période',
+          },
+          {
+            op: 'replace',
+            index: 11,
+            old: candidate(),
+            new: candidate({
+              title: 'Take On Me',
+              artist: 'a-ha',
+              options: ['Take On Me', 'The Sun Always Shines on T.V.', 'Hunting High and Low', 'Cry Wolf'],
+              answerLabel: 'a-ha — Take On Me',
+            }),
+          },
+          {
+            op: 'title',
+            newTitle: 'Blindtest science-fiction 2000-2025',
+          },
+          {
+            op: 'move',
+            from: 12,
+            to: 13,
+          },
+        ],
+      }),
+      { roundCount: 40 },
+    );
+    expect(parsed.reply).toHaveLength(1200);
+    expect(parsed.operations).toHaveLength(11);
+    expect(parsed.operations[0]).toEqual({
+      op: 'update',
+      index: 1,
+      patch: {
+        question: 'De quel jeu vidéo provient ce thème ?',
+        options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+        correctIndex: 0,
+        answerLabel: "Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)",
+      },
+    });
+    expect(parsed.operations[1]).toMatchObject({
+      op: 'update',
+      index: 2,
+      patch: {
+        question: 'De quel animé provient ce thème ?',
+        options: ['Naruto', 'Bleach', 'One Piece', 'Berserk'],
+        correctIndex: 0,
+        answerLabel: 'Naruto — Sadness and Sorrow',
+      },
+    });
+    expect(parsed.operations[2]).toEqual({
+      op: 'update',
+      index: 4,
+      patch: { question: 'Question harmonisée ?' },
+    });
+    expect(parsed.operations[3]).toEqual({
+      op: 'update',
+      index: 5,
+      patch: { question: 'Question harmonisée ?' },
+    });
+    expect(parsed.operations[4]).toEqual({
+      op: 'update',
+      index: 6,
+      patch: { question: 'Question 7 ?' },
+    });
+    expect(parsed.operations[5]).toEqual({
+      op: 'update',
+      index: 7,
+      patch: { question: 'Question 8 ?' },
+    });
+    expect(parsed.operations[6]).toEqual({
+      op: 'update',
+      index: 8,
+      patch: { question: 'Nouvelle question ?' },
+    });
+    expect(parsed.operations[7]).toEqual({ op: 'remove', index: 9 });
+    expect(parsed.operations[8]).toMatchObject({
+      op: 'replace',
+      index: 11,
+      round: { title: 'Take On Me' },
+    });
+    expect(parsed.operations[9]).toEqual({
+      op: 'title',
+      title: 'Blindtest science-fiction 2000-2025',
+    });
+    expect(parsed.operations[10]).toEqual({ op: 'move', from: 12, to: 13 });
+  });
+
+  it('tolère les options en objets {text, correct} et les index 0-based fournis via id', () => {
+    const parsed = parseLlmChatResponse(
+      JSON.stringify({
+        reply: 'Options adaptées.',
+        operations: [
+          {
+            op: 'update',
+            index: 0,
+            patch: {
+              options: [
+                { text: 'Cyberpunk 2077', correct: true },
+                { text: 'The Witcher 3' },
+                { text: 'Elden Ring' },
+                { text: 'Mass Effect' },
+              ],
+            },
+          },
+          { type: 'set', id: 0, patch: { question: 'Question 1 ?' } },
+          { op: 'move', from: 0, to: 2 },
+        ],
+      }),
+    );
+    expect(parsed.operations[0]).toEqual({
+      op: 'update',
+      index: 0,
+      patch: {
+        options: ['Cyberpunk 2077', 'The Witcher 3', 'Elden Ring', 'Mass Effect'],
+        correctIndex: 0,
+      },
+    });
+    // Un id à 0 indique une numérotation 0-based pour toutes les opérations.
+    expect(parsed.operations[1]).toEqual({
+      op: 'update',
+      index: 0,
+      patch: { question: 'Question 1 ?' },
+    });
+    expect(parsed.operations[2]).toEqual({ op: 'move', from: 0, to: 2 });
+  });
+
+  it('refuse les opérations inconnues, index hors bornes et champs audio interdits', () => {
     expect(() =>
       parseLlmChatResponse(JSON.stringify({ reply: 'ok', operations: [{ op: 'hack' }] })),
     ).toThrow(LLMGenerationError);
     expect(() =>
       parseLlmChatResponse(
-        JSON.stringify({ reply: 'ok', operations: [{ op: 'remove', index: 0, extra: true }] }),
+        JSON.stringify({ reply: 'ok', operations: [{ op: 'filter', years: [2000, 2025] }] }),
       ),
     ).toThrow(LLMGenerationError);
     expect(() =>
@@ -220,9 +424,34 @@ describe('parseLlmChatResponse — contrat strict', () => {
     ).toThrow(LLMGenerationError);
     expect(() =>
       parseLlmChatResponse(
+        JSON.stringify({ reply: 'ok', operations: [{ op: 'update', index: 0, patch: { title: 'x' } }] }),
+      ),
+    ).toThrow(LLMGenerationError);
+    expect(() =>
+      parseLlmChatResponse(
         JSON.stringify({ reply: 'ok', operations: Array(AI_CHAT_MAX_OPERATIONS + 1).fill({ op: 'title', title: 'x' }) }),
       ),
     ).toThrow(LLMGenerationError);
+    expect(() =>
+      parseLlmChatResponse(
+        JSON.stringify({
+          reply: 'ok',
+          operations: [
+            { op: 'update', indices: Array.from({ length: AI_CHAT_MAX_OPERATIONS }, (_, i) => i), patch: { question: 'x' } },
+            { op: 'update', index: 0, patch: { question: 'y' } },
+          ],
+        }),
+      ),
+    ).toThrow(/trop d'opérations/);
+  });
+
+  it('donne un message d’erreur compréhensible quand le schéma reste invalide', () => {
+    expect(() =>
+      parseLlmChatResponse(JSON.stringify({ reply: 'ok', operations: [{ op: 'hack' }] })),
+    ).toThrow(/incompréhensible ou non prise en charge.*aucune modification n'a été appliquée/i);
+    expect(() =>
+      parseLlmChatResponse(JSON.stringify({ reply: 'ok', operations: [{ op: 'update', index: 0, patch: {} }] })),
+    ).toThrow(/incompréhensible ou non prise en charge/i);
   });
 
   it('refuse un QCM ajouté avec options dupliquées, mauvaise réponse incohérente ou URL audio', () => {
@@ -1637,6 +1866,173 @@ describe('AiQuizChat — édition conversationnelle', () => {
       previewProviderId: '2002',
     });
     expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('applique la demande « jeux vidéo et animés entre 2000 et 2025 » avec des variantes réalistes de réponse LLM sur un quiz de 40 manches', async () => {
+    const gameRound = draftRound({
+      previewProviderId: '5101',
+      previewTitle: "Chippin' In",
+      previewArtist: 'SAMURAI',
+      answerLabel: "Cyberpunk 2077 — Chippin' In (SAMURAI)",
+      question: 'De quel jeu vidéo provient ce thème ?',
+      options: ['Cyberpunk 2077', 'The Witcher 3', 'Elden Ring', 'Mass Effect'],
+      correctIndex: 0,
+    });
+    const animeRound = draftRound({
+      previewProviderId: '5102',
+      previewTitle: 'Sadness and Sorrow',
+      previewArtist: 'Toshio Masuda',
+      answerLabel: 'Naruto — Sadness and Sorrow (Toshio Masuda)',
+      question: 'De quel animé provient ce thème ?',
+      options: ['Naruto', 'Bleach', 'One Piece', 'Berserk'],
+      correctIndex: 0,
+    });
+    const otherGameRound = draftRound({
+      previewProviderId: '5103',
+      previewTitle: 'Halo Theme',
+      previewArtist: "Martin O'Donnell & Michael Salvatori",
+      answerLabel: 'Halo — Halo Theme (Martin O\'Donnell & Michael Salvatori)',
+      question: 'Quel est ce morceau ?',
+      options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+      correctIndex: 0,
+    });
+    const filler = (i: number) =>
+      draftRound({
+        previewProviderId: `5200-${i}`,
+        previewTitle: `Titre ${i}`,
+        previewArtist: `Artiste ${i}`,
+        answerLabel: `Artiste ${i} — Titre ${i}`,
+        question: 'Quel est ce morceau ?',
+        options: [`Titre ${i}`, `Leurre A ${i}`, `Leurre B ${i}`, `Leurre C ${i}`],
+        correctIndex: 0,
+      });
+    const rounds = Array.from({ length: 40 }, (_, i) =>
+      i === 0 ? gameRound : i === 1 ? animeRound : i === 2 ? otherGameRound : filler(i),
+    );
+    const gameQuestion = 'De quel jeu vidéo sorti entre 2000 et 2025 provient ce thème ?';
+    const animeQuestion = 'De quel animé sorti entre 2000 et 2025 provient ce thème ?';
+    let capturedRequest = '';
+    const llmFetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      capturedRequest = String(init?.body ?? '');
+      // Réponse réaliste : alias d'enveloppe (message/edits), update à plat
+      // avec number 1-based, answerIndex/answer, champs supplémentaires title/
+      // artist/year, index groupés et op `type` au lieu de `op`.
+      return llmReply({
+        message:
+          "J'ai adapté les questions des jeux vidéo et animés pour cibler la période 2000-2025 (avec tolérance Star Wars et Terminator).",
+        edits: [
+          {
+            type: 'edit',
+            number: 1,
+            question: gameQuestion,
+            options: ['Cyberpunk 2077', 'The Witcher 3', 'Elden Ring', 'Mass Effect'],
+            answerIndex: 0,
+            answer: "Cyberpunk 2077 — Chippin' In (SAMURAI)",
+            title: "Chippin' In",
+            artist: 'SAMURAI',
+            year: 2020,
+            reason: 'jeu sorti en 2020',
+          },
+          {
+            op: 'update',
+            index: 1,
+            patch: {
+              question: animeQuestion,
+              options: ['Naruto', 'Bleach', 'One Piece', 'Berserk'],
+              correctIndex: 0,
+              answerLabel: 'Naruto — Sadness and Sorrow (Toshio Masuda)',
+              year: 2002,
+            },
+          },
+          {
+            op: 'update',
+            indices: [2],
+            patch: { question: 'De quel jeu vidéo sorti entre 2000 et 2025 provient ce thème ?' },
+          },
+        ],
+      });
+    });
+    const previewFetchMock = previewFetch({});
+    const previewService = new PreviewService({
+      fetchFn: previewFetchMock as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const message =
+      'Modifie les questions pour que les jeux vidéos, et animés soit entre les années 2000-2025, avec une tolérance avec Star Wars et Terminator';
+    const result = await chat.chat({
+      message,
+      draft: emptyDraft(rounds, 'Blindtest science-fiction'),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 3, operations: 3 });
+    expect(result.skipped).toEqual([]);
+    expect(result.count).toBe(40);
+    expect(result.reply).toContain('adapté les questions');
+    expect(result.reply).not.toMatch(/Aucune modification/);
+    expect(result.rounds[0]).toMatchObject({
+      question: gameQuestion,
+      options: ['Cyberpunk 2077', 'The Witcher 3', 'Elden Ring', 'Mass Effect'],
+      correctIndex: 0,
+      answerLabel: "Cyberpunk 2077 — Chippin' In (SAMURAI)",
+      previewProviderId: '5101',
+    });
+    expect(result.rounds[1]).toMatchObject({
+      question: animeQuestion,
+      options: ['Naruto', 'Bleach', 'One Piece', 'Berserk'],
+      correctIndex: 0,
+      answerLabel: 'Naruto — Sadness and Sorrow (Toshio Masuda)',
+      previewProviderId: '5102',
+    });
+    expect(result.rounds[2]).toMatchObject({
+      question: gameQuestion,
+      options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+      answerLabel: 'Halo — Halo Theme (Martin O\'Donnell & Michael Salvatori)',
+    });
+    expect(result.rounds[3]).toEqual(filler(3));
+    expect(previewFetchMock).not.toHaveBeenCalled();
+    // Le prompt transmet bien la demande telle quelle et rappelle le format
+    // attendu sans exposer de détail technique à l'hôte.
+    expect(capturedRequest).toContain('jeux vidéos, et animés');
+  });
+
+  it('rejette proprement une réponse LLM au schéma irréparable sans appliquer ni annoncer de modification', async () => {
+    const round = draftRound();
+    const llmFetch = vi.fn(async () =>
+      rawLlmReply(
+        JSON.stringify({
+          reply: "J'ai harmonisé toutes les propositions.",
+          operations: [{ op: 'filter', years: [2000, 2025] }],
+        }),
+      ),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch({}) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+    await expect(
+      chat.chat({
+        message: 'Modifie les questions pour les jeux vidéo entre 2000 et 2025',
+        draft: emptyDraft([round], 'Blindtest science-fiction'),
+      }),
+    ).rejects.toThrow(/incompréhensible ou non prise en charge.*aucune modification n'a été appliquée/i);
   });
 
   it('accepte des propositions homogènes en noms d’artistes demandées explicitement, cohérentes avec answerLabel', async () => {

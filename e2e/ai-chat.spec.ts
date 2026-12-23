@@ -371,6 +371,75 @@ test('une erreur serveur, réseau ou un no-op ne corrompt jamais le brouillon et
   await expect(page.locator('.builder-round')).toHaveCount(1);
 });
 
+test('un schéma LLM incompréhensible affiche une alerte claire sans nouvelle bulle ni altération du brouillon', async ({ page }) => {
+  const calls: any[] = [];
+  const ownerMessage =
+    'Modifie les questions pour que les jeux vidéos, et animés soit entre les années 2000-2025, avec une tolérance avec Star Wars et Terminator';
+  const schemaMessage =
+    "Le service d'IA a renvoyé une modification incompréhensible ou non prise en charge : aucune modification n'a été appliquée. Reformule ta demande ou réessaie.";
+  await page.route('**/api/quizzes/ai-chat', async (route) => {
+    calls.push(route.request().postDataJSON());
+    if (calls.length === 1) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          reply: "J'ai reformulé la question.",
+          title: 'Quiz science-fiction',
+          theme: '',
+          rounds: [{ ...baseRound, question: 'Quelle est la bonne réponse ?' }],
+          count: 1,
+          changed: true,
+          sources: { preview: 0, youtube: 0 },
+          applied: { added: 0, removed: 0, replaced: 0, updated: 1, moved: 0, titleChanged: false, operations: 1 },
+          skipped: [],
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 502,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'ai_chat_failed', message: schemaMessage }),
+    });
+  });
+
+  await loginHost(page, true);
+  await openBuilderWithRound(page, 'Quiz science-fiction');
+
+  await page.fill('#ai-chat-input', 'Reformule la question');
+  await page.click('#ai-chat-send');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toHaveCount(1);
+  await expect(page.locator('.ai-chat__bubble--assistant')).toContainText("J'ai reformulé la question.");
+  await expect(page.locator('.builder-round').first().locator('.r-q')).toHaveValue('Quelle est la bonne réponse ?');
+  expect(calls[0].draft.title).toBe('Quiz science-fiction');
+
+  // Second tour en échec de schéma : alerte compréhensible, demande restaurée,
+  // aucune nouvelle bulle assistant ni faux succès, brouillon et tour précédent intacts.
+  await page.fill('#ai-chat-input', ownerMessage);
+  await page.click('#ai-chat-send');
+  await expect(page.locator('#ai-chat-error')).toBeVisible();
+  await expect(page.locator('#ai-chat-error')).toContainText('incompréhensible ou non prise en charge');
+  await expect(page.locator('#ai-chat-error')).toContainText("aucune modification n'a été appliquée");
+  await expect(page.locator('#ai-chat-error')).toContainText('Reformule ta demande ou réessaie');
+  await expect(page.locator('#ai-chat-input')).toHaveValue(ownerMessage);
+  await expect(page.locator('#ai-chat-status')).toHaveText('');
+  await expect(page.locator('.ai-chat__bubble--assistant')).toHaveCount(1);
+  await expect(page.locator('.ai-chat__bubble--assistant').last()).not.toContainText(/harmonis|adapté les questions/i);
+  await expect(page.locator('.ai-chat__bubble--user')).toHaveCount(1);
+  await expect(page.locator('#ai-chat-send')).toBeEnabled();
+  await expect(page.locator('#ai-chat-log')).toHaveAttribute('aria-busy', 'false');
+  expect(calls[1].message).toBe(ownerMessage);
+  expect(calls[1].history).toEqual([
+    { role: 'user', content: 'Reformule la question' },
+    { role: 'assistant', content: "J'ai reformulé la question." },
+  ]);
+  await expect(page.locator('.builder-round')).toHaveCount(1);
+  await expect(page.locator('.builder-round').first().locator('.r-q')).toHaveValue('Quelle est la bonne réponse ?');
+  await expect(page.locator('.builder-round').first().locator('.r-opt').nth(0)).toHaveValue('Alpha');
+  await expect(page.locator('#quiz-title')).toHaveValue('Quiz science-fiction');
+});
+
 test('applique le retrait de l’artiste dans les options du DOM et reste honnête sans changement effectif', async ({ page }) => {
   const chatCalls: any[] = [];
   const removedReply =

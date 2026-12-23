@@ -613,12 +613,145 @@ describe('Chat IA — serveur configuré', () => {
     expect(schemaRes.status).toBe(502);
     const schemaBody = (await schemaRes.json()) as Record<string, unknown>;
     expect(schemaBody.error).toBe('ai_chat_failed');
+    expect(String(schemaBody.message)).toMatch(
+      /incompréhensible ou non prise en charge.*aucune modification n'a été appliquée.*Reformule ta demande ou réessaie/i,
+    );
+    expect(String(schemaBody.message)).not.toMatch(/schéma attendu/i);
   });
 
   it('renvoie 401 sans cookie', async () => {
     const res = await chat({ message: 'Bonjour', draft: { title: '', rounds: [] } }, false);
     expect(res.status).toBe(401);
   });
+});
+
+describe('Chat IA — variantes réalistes de réponse LLM', () => {
+  let server: BuiltServer;
+  let port: number;
+  let cookie: string;
+  const llmFetch = vi.fn();
+  const previewFetch = vi.fn();
+  const youtubeSearch = vi.fn();
+
+  beforeAll(async () => {
+    previewFetch.mockImplementation(async () => {
+      throw new Error('La preview audio ne doit pas être appelée pour une reformulation.');
+    });
+    youtubeSearch.mockImplementation(async () => []);
+    llmFetch.mockImplementation(async () =>
+      llmReply({
+        message: "J'ai adapté les questions et propositions à la période 2000-2025.",
+        summary: 'variante tolérée',
+        edits: [
+          {
+            type: 'edit',
+            number: 1,
+            question: 'De quel jeu vidéo sorti entre 2000 et 2025 provient ce thème ?',
+            options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+            answerIndex: 0,
+            answer: "Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)",
+            title: 'Halo Theme',
+            year: 2001,
+          },
+          {
+            op: 'update',
+            indices: [1],
+            patch: { question: 'De quel jeu vidéo sorti entre 2000 et 2025 provient ce thème ?' },
+          },
+        ],
+      }),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    server = buildServer({
+      authConfig,
+      openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
+      openAiModel: 'gpt-chat-test',
+      openAiBaseUrl: 'https://llm.example/v1',
+      llmFetch: llmFetch as unknown as typeof fetch,
+      youtubeSearch,
+      previewService,
+    });
+    await server.quizRepo.upsertUser('admin', hashPassword('admin'));
+    await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
+    port = (server.httpServer.address() as AddressInfo).port;
+    cookie = await login(port);
+  });
+
+  beforeEach(() => {
+    llmFetch.mockClear();
+    previewFetch.mockClear();
+    youtubeSearch.mockClear();
+  });
+
+  afterAll(async () => {
+    server.io.close();
+    await new Promise<void>((resolve) => server.httpServer.close(() => resolve()));
+  });
+
+  const chat = (body: unknown) =>
+    fetch(`http://localhost:${port}/api/quizzes/ai-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify(body),
+    });
+
+  it('applique les variantes réalistes de réponse LLM (alias, update à plat, number 1-based, indices groupés, champs en trop) sans altérer les manches non visées', async () => {
+    const draft = {
+      title: 'Blindtest science-fiction',
+      theme: 'sci-fi',
+      rounds: [
+        draftRound({
+          previewProviderId: '901',
+          previewTitle: 'Halo Theme',
+          previewArtist: "Martin O'Donnell & Michael Salvatori",
+          answerLabel: "Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)",
+          question: 'De quel jeu vidéo provient ce thème ?',
+          options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+          correctIndex: 0,
+        }),
+        draftRound({
+          previewProviderId: '902',
+          previewTitle: 'Megalovania',
+          previewArtist: 'Toby Fox',
+          answerLabel: 'Toby Fox — Megalovania',
+          question: 'Quel est ce morceau ?',
+          options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+          correctIndex: 0,
+        }),
+      ],
+    };
+    const res = await chat({
+      message:
+        'Modifie les questions pour que les jeux vidéos, et animés soit entre les années 2000-2025, avec une tolérance avec Star Wars et Terminator',
+      draft,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.changed).toBe(true);
+    expect(body.applied).toMatchObject({ updated: 2, operations: 2 });
+    expect(body.skipped).toEqual([]);
+    expect(body.rounds[0]).toMatchObject({
+      question: 'De quel jeu vidéo sorti entre 2000 et 2025 provient ce thème ?',
+      options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+      correctIndex: 0,
+      answerLabel: "Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)",
+      previewProviderId: '901',
+    });
+    expect(body.rounds[1]).toMatchObject({
+      question: 'De quel jeu vidéo sorti entre 2000 et 2025 provient ce thème ?',
+      options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+      answerLabel: 'Toby Fox — Megalovania',
+      previewProviderId: '902',
+    });
+    expect(body.reply).toMatch(/adapté les questions/);
+    expect(body.reply).not.toMatch(/Aucune modification/);
+    expect(previewFetch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+  });
+
 });
 
 describe('Chat IA — serveur configuré (cohérence question/propositions)', () => {
