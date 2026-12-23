@@ -410,7 +410,7 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
     explicite (« réponse illisible… aucune modification n'a été appliquée…
     reformule ta demande ou réessaie ») et un schéma irréparable un message
     tout aussi clair avec le détail utile borné (champ/opération fautive,
-    type reçu, budget de 50 opérations et suggestion `dedupe` si besoin), sans
+    type reçu, borne de 200 opérations (large pour 100 manches) et suggestion `dedupe` si besoin), sans
     jamais afficher ni persister de faux succès.
 - **Contrat LLM normalisé puis strict** : le modèle répond uniquement un JSON
   `{ reply, operations }` avec des opérations structurées `add`, `remove`,
@@ -430,10 +430,11 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   le nombre de manches sans index 0), options en objets
   `{ text, correct }`, `choices`/`answers`, `answerIndex`/`answer`, et
   troncature de `reply` à 1200 caractères. Les opérations inconnues
-  (`filter`, `group`…), index hors bornes, patchs vides, plus de 50 opérations
+  (`filter`, `group`…), index hors bornes, patchs vides, plus de 200 opérations
   et champs de source audio interdits non vides sur `add`/`replace` restent
   rejetés ; aucun champ audio fourni par le LLM n'est appliqué. Validation zod
-  stricte (50 opérations max, 4 options distinctes et homogènes en titres seuls
+  stricte (200 opérations max, soit 2 × 100 manches pour laisser passer une
+  repasse complète ; 4 options distinctes et homogènes en titres seuls
   sans nom d'artiste pour les ajouts/remplacements audio, `correctIndex` valide,
   cohérence titre/`answerLabel`, 100 manches max, aucune URL audio fournie par
   le LLM n'est utilisée). Pour une manche image, le LLM fournit `imageUrl` (URL
@@ -474,7 +475,8 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   jamais « … — The Imperial March » ni le seul sous-titre). Quand l'hôte demande
   de repasser sur toutes les propositions/manches ou de les harmoniser,
   l'assistant examine toutes les manches, renvoie un `update` complet par manche
-  concernée (regroupé dans une seule opération par manche, 50 opérations max) et
+  concernée (regroupé dans une seule opération par manche ; 200 opérations max,
+  donc 40 ou 100 `update` passent sans découpage) et
   n'annonce dans `reply` que des modifications réellement portées par ses
   opérations — sans jamais prétendre avoir modifié le brouillon avec
   `operations: []`. Pour les demandes de période ou de filtre sur les questions
@@ -490,12 +492,15 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   repasse globale anti-doublons (« Repasse sur l'ensemble du quizz et évite
   les doublons de séries/films/jeux vidéos »), le prompt documente
   l'opération `dedupe`/`remove_duplicates` (retrait des manches en double en
-  conservant la première occurrence) et rappelle le budget de 50 opérations
+  conservant la première occurrence) et rappelle le budget généreux de 200
+  opérations (l'ancien plafond de 50, garde-fou contre les réponses géantes,
+  bloquait les demandes de masse sur les quiz longs)
   (préférer `dedupe` à des dizaines d'opérations unitaires). Le brouillon et
   l'historique sont traités comme des données non fiables (consigne
   anti-injection, historique balisé comme contexte uniquement). Un dépassement
-  du budget de 50 opérations renvoie un 502 contrôlé précisant qu'aucune
-  modification n'a été appliquée et mentionnant `dedupe` pour les doublons.
+  du plafond dur de 200 opérations renvoie un 502 contrôlé précisant qu'aucune
+  modification n'a été appliquée et mentionnant `dedupe` pour les doublons ;
+  seule une vraie borne dépassée (> 200 opérations normalisées) est refusée.
 - **Résolution et garde-fous serveur** : les opérations sont appliquées dans
   l'ordre ; chaque morceau audio ajouté/remplacé est résolu par extrait
   officiel iTunes/Deezer puis, en repli seulement, par recherche YouTube ;
@@ -610,7 +615,7 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   tronqué (`finish_reason`, longueur, extrait début/fin borné, erreur de
   parsing), validation zod (chemin, code, clé/opération fautive, type reçu,
   nombre d'opérations, extrait borné), opération inconnue, index hors bornes,
-  patch vide, champ interdit, manche candidate invalide, > 50 opérations,
+  patch vide, champ interdit, manche candidate invalide, > 200 opérations,
   revalidations preview/YouTube/image (`stage`, `attempt`/`maxAttempts`,
   `status`, code), skips (`incoherent_round`, `duplicate`…), no-op et limites
   métier (100 manches, playlist vide). Les valeurs sensibles (clé API, cookie,

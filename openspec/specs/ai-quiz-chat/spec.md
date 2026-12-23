@@ -72,7 +72,8 @@ Le serveur SHALL appeler l'API OpenAI-compatible via `fetch` natif (sans SDK),
 avec un timeout borné et des retries limités aux erreurs réseau/429/5xx. La
 réponse texte du LLM SHALL être un objet JSON
 `{ reply, operations }` : `reply` en français (≤ 1200 caractères après
-troncature si nécessaire) et `operations` (50 maximum) composées uniquement de
+troncature si nécessaire) et `operations` (200 maximum, borne dure alignée sur 2 × 100 manches)
+composées uniquement de
 `add` (1..100 manches), `remove` (`index`), `replace` (`index`, `round`),
 `update` (`index`, `patch` avec au moins un champ `question`, `options`,
 `correctIndex`, `answerLabel`, `image`, `imageUrl` ou `imageQuery`), `title`
@@ -101,7 +102,7 @@ champs QCM (`choices`/`proposals`/`answers`, `answerIndex`/`correct`/`answer`
 numérique, `answer`/`correctAnswer` pour `answerLabel`, options en objets
 `{ text, correct }`, `name`/`questionText`), et index de `move` toujours
 0-based. Les opérations inconnues (par exemple `filter`/`group`), les index
-hors bornes, les patchs vides ou invalides, les dépassements de 50 opérations
+hors bornes, les patchs vides ou invalides, les dépassements de 200 opérations
 et toute valeur non vide de champ de source audio interdite sur `add`/`replace`
 SHALL rester rejetés par le schéma strict ; les champs audio ou inconnus d'un
 `update` ne SHALL jamais être appliqués. Chaque manche ajoutée/remplacée SHALL
@@ -162,16 +163,18 @@ L'Empire contre-attaque », jamais « … — The Imperial March »). Lorsque l'
 demande de repasser sur toutes les propositions/manches ou de les harmoniser,
 le prompt SHALL imposer d'examiner toutes les manches et de renvoyer une
 opération `update` complète pour chaque manche concernée, de regrouper les
-changements d'une même manche dans un seul `update` (budget maximal de 50
-opérations par réponse) et de ne jamais annoncer dans `reply` une modification
+changements d'une même manche dans un seul `update` (budget maximal de 200
+opérations par réponse, soit 2 × 100 manches : une repasse complète sur 40 ou
+100 manches est couverte par un `update` par manche) et de ne jamais annoncer dans `reply` une modification
 qui n'est pas portée par une opération valide. Pour une demande de repasse
 globale anti-doublons (« Repasse sur l'ensemble du quizz et évite les doublons
 de séries/films/jeux vidéos »), le prompt SHALL documenter l'opération
 `dedupe`/`remove_duplicates` (qui retire les manches dont l'œuvre ou le
 morceau est répété en conservant la première occurrence) et rappeler le budget
-de 50 opérations par réponse (regrouper les modifications d'une même manche
+de 200 opérations par réponse (regrouper les modifications d'une même manche
 dans un seul `update`, préférer `dedupe` à des dizaines d'opérations
-individuelles). L'assistant SHALL pouvoir expliquer un doublon et le résoudre
+individuelles ; le plafond dur de 200 est aligné sur la taille maximale d'un
+quiz, 100 manches, avec une marge pour `dedupe`/titre/déplacements). L'assistant SHALL pouvoir expliquer un doublon et le résoudre
 par `dedupe` plutôt que de refuser ; si une demande est réellement irréalisable
 (par exemple image sur une manche audio), il SHALL l'expliquer en langage
 utilisateur simple et proposer une alternative concrète via des opérations
@@ -220,7 +223,7 @@ vérification complète par le résolveur d'images sûr.
 #### Scenario: Schéma irréparable, JSON tronqué ou tentative de sortie du contrat
 - **WHEN** la réponse contient un JSON invalide ou tronqué, une opération
   inconnue, un champ de source audio interdit non vide, un QCM incohérent, un
-  patch vide, plus de 50 opérations ou des instructions cachées dans
+  patch vide, plus de 200 opérations ou des instructions cachées dans
   l'historique/le brouillon
 - **THEN** la réponse est rejetée sans appliquer aucune modification et les
   instructions ne sont pas exécutées ; l'endpoint répond 502 `ai_chat_failed`
@@ -234,9 +237,9 @@ vérification complète par le résolveur d'images sûr.
   modification est incompréhensible ou non prise en charge avec le détail
   utile borné (chemin/type de champ ou opération fautive) et l'absence de
   modification appliquée avec invitation à reformuler/réessayer ; pour un
-  dépassement du budget d'opérations, le maximum de 50 opérations, une
-  indication d'utiliser `dedupe`/des lots plus compacts et l'absence de
-  modification appliquée ; pour une opération inconnue, le nom fautif borné et
+  dépassement du budget d'opérations (> 200 opérations normalisées seulement),
+  le maximum de 200 opérations, une indication d'utiliser `dedupe`/des lots
+  plus compacts et l'absence de modification appliquée ; pour une opération inconnue, le nom fautif borné et
   la liste des opérations supportées (dont `dedupe`)
 
 ### Requirement: Application séquentielle et résolution serveur du brouillon
@@ -559,7 +562,7 @@ preview, YouTube, image) et `ai_chat_result` (succès, no-op, résultat de
   opération fautive, index et nombre d'opérations, type reçu, extrait borné),
   opération inconnue (nom borné + opérations supportées), index hors bornes
   (opération, index, nombre de manches), patch vide (clés), champ interdit
-  (chemin/clé/opération), manche candidate invalide, dépassement de 50
+  (chemin/clé/opération), manche candidate invalide, dépassement de 200
   opérations (`operationCount`, `maxOperations`, types d'opérations) ;
 - revalidations preview/YouTube/image avec `stage`, `attempt`/`maxAttempts`,
   `status` et code/statut bornés ; skips (`preview_validation`,
@@ -616,10 +619,23 @@ appliqué au brouillon comme toute autre opération (`changed: true`,
 `rounds`, `count`, `applied.removed` incluant les doublons retirés),
 journalisé (`dedupe_applied` ou `dedupe_noop`, puis `final_dedupe` si la
 déduplication finale retire encore des manches) et documenté dans le prompt
-système avec le budget maximal de 50 opérations par réponse. Une demande de
+système avec le budget maximal de 200 opérations par réponse (borne dure
+2 × 100 manches ; une repasse de 40 ou 100 `update` passe sans découpage) et
+la déduplication finale garantit l'unicité. Une demande de
 doublons ne SHALL pas être refusée comme irréalisable ni échouer faute de
 budget lorsque l'assistant utilise `dedupe` ; le serveur SHALL toujours
 garantir l'unicité finale de la playlist.
+
+#### Scenario: Harmonisation de masse sur 40 et 100 manches
+- **WHEN** un brouillon de 40 ou 100 manches reçoit un LLM renvoyant une
+  opération `update` par manche (40 ou 100 opérations) pour harmoniser les
+  questions, ou 40 `update` plus `{ op: "dedupe" }` (41 opérations)
+- **THEN** toutes les opérations sont normalisées et appliquées sans rejet de
+  budget (seule la borne dure de 200 opérations normalisées déclenche
+  `too_many_operations`), les compteurs `applied.updated`/`applied.removed` et
+  `applied.operations` reflètent les effets réels, et aucune troncature ni
+  boucle non bornée n'est introduite (garde-fou de comptage avant
+  normalisation, playlist finale toujours ≤ 100 manches)
 
 #### Scenario: Repasse anti-doublons sur 40 manches
 - **WHEN** un brouillon de 40 manches contient des films répétés (même titre
@@ -631,10 +647,13 @@ garantir l'unicité finale de la playlist.
   indiquent le nombre de manches avant/après et retirées
 
 #### Scenario: Budget d'opérations et doublons
-- **WHEN** le LLM tente de renvoyer plus de 50 opérations pour traiter 40
-  manches ou refuse un doublon
-- **THEN** le dépassement reste refusé en 502 avec un message actionnable
-  mentionnant `dedupe` et le maximum de 50 opérations, tandis que l'opération
+- **WHEN** le LLM renvoie une opération `update` par manche pour harmoniser
+  40 ou 100 manches, ou combine 40 `update` et `dedupe`, ou tente de renvoyer
+  plus de 200 opérations normalisées
+- **THEN** les demandes de masse dans la borne (40/100 `update`, 41 opérations
+  combinées) sont appliquées et tracées sans rejet ; seul un dépassement de la
+  borne dure de 200 opérations est refusé en 502 avec un message actionnable
+  mentionnant `dedupe` et le maximum de 200 opérations, tandis que l'opération
   `dedupe` est acceptée dans le budget et que la déduplication finale supprime
   les doublons résiduels en les comptant dans `applied.removed`
 
