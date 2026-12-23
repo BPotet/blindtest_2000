@@ -185,6 +185,8 @@ test('dialogue avec l assistant, met à jour le brouillon, garde le second tour 
   await expect(firstBlock.locator('.r-q')).toHaveValue('Quel est ce morceau ?');
   await expect(firstBlock.locator('.r-answer')).toHaveValue('');
   const addedBlock = page.locator('.builder-round').nth(1);
+  await page.locator('#rail-rounds .round-item').nth(1).click();
+  await expect(addedBlock).toBeVisible();
   await expect(addedBlock.locator('.builder-round__meta')).toContainText('Extrait iTunes');
   await expect(addedBlock.locator('.r-preview-provider')).toHaveValue('itunes');
   await expect(addedBlock.locator('.r-preview-provider-id')).toHaveValue('111');
@@ -684,6 +686,9 @@ test('le chat reste lisible sans débordement horizontal à 1280×720 et 375×81
 
   for (const viewport of [{ width: 1280, height: 720 }, { width: 375, height: 812 }]) {
     await page.setViewportSize(viewport);
+    if (viewport.width < 1024) {
+      await page.click('.builder3__tabs .tab-btn[data-tab="chat"]');
+    }
     await expect(page.locator('#ai-chat-log')).toBeVisible();
     const metrics = await page.evaluate(() => {
       const chat = document.querySelector('#ai-chat') as HTMLElement;

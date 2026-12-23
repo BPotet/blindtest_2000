@@ -44,6 +44,19 @@
     aiChatHistory: [], // historique de la conversation d'édition IA en cours (max 20 envoyé)
     aiChatSending: false, // requête d'édition conversationnelle en cours
     aiChatTheme: '', // thème de génération transmis comme contexte au chat
+    aiChatScope: '', // portée persistée : `quiz:<id>` ou `draft:<id>`
+    aiChatVersion: 0, // version optimiste de la session serveur
+    aiChatLoading: false,
+    aiChatRestored: false,
+    aiChatOffline: false,
+    aiChatExpired: false,
+    aiChatConflict: false,
+    aiChatPendingTurn: null,
+    aiChatLoadToken: 0,
+    aiChatLoadedScope: '',
+    aiChatConfirmOpen: false,
+    editorSelectedIndex: 0,
+    editorTab: 'edit', // onglet mobile actif (rounds | edit | chat)
     roomCombo: true, // combo de la salle en cours (récapitulatif lobby)
     roomPlayerAudio: false, // son sur les téléphones de la salle en cours
     totalRounds: null, // nombre de manches du quiz en cours (méta fin de partie)
@@ -948,6 +961,14 @@
       else navBtn.setAttribute('aria-disabled', 'true');
       navBtn.title = available ? '' : unavailableMsg;
     }
+    const railImport = $('#rail-import');
+    if (railImport) {
+      railImport.disabled = !available;
+      railImport.classList.toggle('rail-action--unavailable', !available);
+      if (available) railImport.removeAttribute('aria-disabled');
+      else railImport.setAttribute('aria-disabled', 'true');
+      railImport.title = available ? '' : unavailableMsg;
+    }
     const navBadge = $('#nav-import-badge');
     if (navBadge) {
       navBadge.hidden = available;
@@ -1028,19 +1049,23 @@
 
   async function doLogout() {
     try { await fetch('/api/logout', { method: 'POST' }); } catch (_) {}
+    purgeAiChatMemory();
     localStorage.removeItem('bt_host');
     location.reload();
   }
 
   // --- Constructeur de quiz ----------------------------------------------
   let roundCount = 0;
-  function addRoundBlock(data) {
+  function addRoundBlock(data, options) {
     // `data` n'est utilisé que si c'est bien un objet de manche (jamais un event).
     const d = data && typeof data === 'object' && 'youtube' in data ? data : null;
+    const addOpts = options && typeof options === 'object' ? options : {};
     roundCount += 1;
     const n = roundCount;
     const opts = d?.options?.length ? d.options : ['', '', '', ''];
     const correct = d?.correctIndex ?? 0;
+    const ytOpen = !!d?.youtube;
+    const imgOpen = !!d?.imageUrl;
     const block = document.createElement('div');
     block.className = 'builder-round';
     block.dataset.round = String(n);
@@ -1049,6 +1074,7 @@
     block.innerHTML =
       `<div class="builder-round__head">` +
       `<div class="builder-round__heading">` +
+      `<span class="rail-kicker builder-round__kicker">Manche ${n} sur 1</span>` +
       `<h3 class="builder-round__title">Manche ${n}</h3>` +
       `<span class="pill builder-round__meta"></span>` +
       `<span class="pill builder-round__status" aria-live="polite"></span>` +
@@ -1059,17 +1085,12 @@
       `<button type="button" class="btn btn--ghost btn--sm r-del" aria-label="Supprimer la manche" title="Supprimer">🗑️</button>` +
       `</div></div>` +
       `<p class="builder-round__problem" hidden></p>` +
-      `<div class="round-section">` +
-      `<div class="round-section__title">Source audio</div>` +
-      `<label>Lien YouTube <span class="muted">(facultatif — laisse vide pour une question sans musique)</span></label>` +
-      `<div class="r-yt-row">` +
-      `<input class="r-yt" placeholder="Lien/ID YouTube, ou vide pour un quiz sans son" aria-label="Lien YouTube (facultatif)" value="${escapeHtml(d?.youtube ?? '')}" />` +
-      `<button type="button" class="btn btn--ghost btn--sm r-yt-check" title="Vérifier que la vidéo YouTube est lisible dans un lecteur intégré et contient une piste audio">🔍 Vérifier</button>` +
-      `<button type="button" class="btn btn--ghost btn--sm r-preview" title="Écouter l'extrait pour te rappeler le morceau">▶️ Aperçu</button>` +
-      `</div>` +
-      `<p class="r-yt-status" hidden role="status" aria-live="polite"></p>` +
+      `<div class="editor-body">` +
+      `<div class="editor-col editor-col--media">` +
+      `<section class="panel round-section round-section--media">` +
+      `<div class="panel-title"><div class="round-section__title">Extrait audio</div></div>` +
       `<label>Extrait officiel 30 s <span class="muted">(recherche titre/artiste — iTunes/Deezer, prioritaire sur YouTube)</span></label>` +
-      `<div class="preview-search-row">` +
+      `<div class="preview-search-row search-row">` +
       `<input class="r-search" placeholder="Ex. Queen Bohemian Rhapsody" aria-label="Rechercher un extrait officiel (titre ou artiste)" />` +
       `<button type="button" class="btn btn--ghost btn--sm r-search-btn">🔎 Chercher</button>` +
       `</div>` +
@@ -1080,17 +1101,33 @@
       `<input type="hidden" class="r-preview-provider-id" value="${escapeHtml(d?.previewProviderId ?? '')}" />` +
       `<input type="hidden" class="r-preview-url" value="${escapeHtml(d?.previewUrl ?? '')}" />` +
       `<input type="hidden" class="r-artwork-url" value="${escapeHtml(d?.artworkUrl ?? '')}" />` +
+      `<div class="folds">` +
+      `<details class="fold fold--yt"${ytOpen ? ' open' : ''}>` +
+      `<summary>Source YouTube (repli)</summary>` +
+      `<div class="fold-body">` +
+      `<label>Lien YouTube <span class="muted">(facultatif — laisse vide pour une question sans musique)</span></label>` +
+      `<div class="r-yt-row">` +
+      `<input class="r-yt" placeholder="Lien/ID YouTube, ou vide pour un quiz sans son" aria-label="Lien YouTube (facultatif)" value="${escapeHtml(d?.youtube ?? '')}" />` +
+      `<button type="button" class="btn btn--ghost btn--sm r-yt-check" title="Vérifier que la vidéo YouTube est lisible dans un lecteur intégré et contient une piste audio">🔍 Vérifier</button>` +
+      `<button type="button" class="btn btn--ghost btn--sm r-preview" title="Écouter l'extrait pour te rappeler le morceau">▶️ Aperçu</button>` +
       `</div>` +
-      `<div class="round-section">` +
-      `<div class="round-section__title">Indice visuel</div>` +
+      `<p class="r-yt-status" hidden role="status" aria-live="polite"></p>` +
+      `</div></details>` +
+      `<details class="fold fold--image"${imgOpen ? ' open' : ''}>` +
+      `<summary>Indice visuel (image)</summary>` +
+      `<div class="fold-body">` +
       `<label>Image <span class="muted">(URL, facultatif — indice visuel à la place de la vidéo)</span></label>` +
       `<div class="r-img-row">` +
       `<input class="r-img" placeholder="https://.../image.jpg" aria-label="Image (URL facultative, indice visuel)" value="${escapeHtml(d?.imageUrl ?? '')}" />` +
       `<span class="r-img-preview" hidden><img alt="Aperçu de l'indice visuel" /></span>` +
       `</div>` +
+      `</div></details>` +
       `</div>` +
-      `<div class="round-section">` +
-      `<div class="round-section__title">Question et propositions</div>` +
+      `</section>` +
+      `</div>` +
+      `<div class="editor-col editor-col--form">` +
+      `<section class="panel round-section round-section--question">` +
+      `<div class="panel-title"><div class="round-section__title">Question et propositions</div></div>` +
       `<div class="field-row field-row--round">` +
       `<div><label>Départ (s)</label><input class="r-start" type="number" min="0" aria-label="Départ en secondes" value="${d?.startSeconds ?? 0}" /></div>` +
       `<div><label>Durée (s)</label><input class="r-dur" type="number" min="5" max="60" aria-label="Durée en secondes" value="${d?.durationSeconds ?? 20}" /></div>` +
@@ -1101,12 +1138,15 @@
       opts.map((val, i) => optionInput(n, i, val, i === correct)).join('') +
       `</div>` +
       `<label>Réponse révélée — facultatif <span style="font-weight:400; color:var(--text-muted)">(vide = la bonne proposition)</span></label><input class="r-answer" aria-label="Réponse révélée (facultative)" placeholder="Laisse vide, ou détaille : Artiste — Titre (année)" value="${escapeHtml(d?.answerLabel ?? '')}" />` +
+      `</section>` +
+      `</div>` +
       `</div>`;
     $('#builder-rounds').appendChild(block);
     ensureYtMeta(block);
     renderSelectedPreview(block);
     renderImagePreview(block);
     renumberRounds();
+    if (addOpts.select !== false) selectRoundBlock(block);
     refreshBuilderSummary();
     if (d?.youtube) {
       const rr = collectRound(block);
@@ -1654,6 +1694,198 @@
       savebar.classList.toggle('editor-savebar--ready', !!titleVal && todo === 0 && warnings === 0);
       savebar.classList.toggle('editor-savebar--warn', !titleVal || todo > 0 || warnings > 0);
     }
+    const empty = $('#builder-empty');
+    if (empty) empty.hidden = total > 0;
+    const nav = $('#editor-nav');
+    if (nav) nav.hidden = total === 0;
+    const railCount = $('#rail-round-count');
+    if (railCount) railCount.textContent = String(total);
+    const mobileTitle = $('#mobile-quiz-title');
+    if (mobileTitle) {
+      mobileTitle.textContent = titleVal || ($('#builder-heading')?.textContent || 'Nouveau quiz');
+    }
+    const mobilePill = $('#mobile-draft-pill');
+    if (mobilePill) mobilePill.innerHTML = '<span class="dot" aria-hidden="true"></span>' + (state.editingQuizId ? 'Modifications' : 'Non enregistré');
+    const draftPillText = $('#draft-pill-text');
+    if (draftPillText) {
+      draftPillText.textContent = state.editingQuizId ? 'Modifications non enregistrées' : 'Brouillon non enregistré';
+    }
+    syncRailRounds();
+    updateEditorNav();
+  }
+
+  // --- Navigation par manches (rail, onglets mobile, précédente/suivante) --
+  const editorDesktopQuery = window.matchMedia('(min-width: 1024px)');
+  const editorDrawerQuery = window.matchMedia('(min-width: 1024px) and (max-width: 1279px)');
+  const editorMobileQuery = window.matchMedia('(max-width: 1023px)');
+
+  function isMobileEditor() {
+    return editorMobileQuery.matches;
+  }
+
+  let chatDrawerOpen = false;
+
+  function openChatDrawer() {
+    if (!editorDrawerQuery.matches || chatDrawerOpen) return;
+    const builder = $('#builder');
+    const chat = $('#ai-chat');
+    const backdrop = $('#chat-backdrop');
+    const trigger = $('#rail-open-chat');
+    if (!builder || !chat) return;
+    chatDrawerOpen = true;
+    builder.classList.add('chat-open');
+    if (backdrop) backdrop.classList.add('is-open');
+    if (trigger) trigger.setAttribute('aria-expanded', 'true');
+    const input = $('#ai-chat-input');
+    const closeBtn = $('#chat-close');
+    const target = (input && !input.disabled) ? input : closeBtn;
+    if (target && typeof target.focus === 'function') target.focus();
+  }
+
+  function closeChatDrawer(opts) {
+    const options = opts || {};
+    const builder = $('#builder');
+    const backdrop = $('#chat-backdrop');
+    const trigger = $('#rail-open-chat');
+    const wasOpen = chatDrawerOpen || !!(builder && builder.classList.contains('chat-open'));
+    chatDrawerOpen = false;
+    if (builder) builder.classList.remove('chat-open');
+    if (backdrop) backdrop.classList.remove('is-open');
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    if (wasOpen && options.restoreFocus !== false && trigger && !trigger.hidden) {
+      try { trigger.focus(); } catch (_) { /* focus impossible */ }
+    }
+  }
+
+  function updateEditorNav() {
+    const blocks = $$('.builder-round');
+    const selected = blocks.find((b) => b.classList.contains('is-selected')) || blocks[0];
+    const idx = selected ? blocks.indexOf(selected) : -1;
+    const pos = $('#builder-position');
+    if (pos) pos.textContent = blocks.length ? `${idx + 1} / ${blocks.length}` : '0 / 0';
+    const prev = $('#builder-prev');
+    if (prev) prev.disabled = idx <= 0;
+    const next = $('#builder-next');
+    if (next) next.disabled = idx < 0 || idx >= blocks.length - 1;
+  }
+
+  function updateRailItem(item, block, index) {
+    if (!item || !block) return;
+    const selected = block.classList.contains('is-selected');
+    item.classList.toggle('is-selected', selected);
+    if (selected) item.setAttribute('aria-current', 'true');
+    else item.removeAttribute('aria-current');
+    const q = $('.round-item__q', item);
+    if (q) q.textContent = ($('.r-q', block)?.value || '').trim() || 'Nouvelle manche';
+    const meta = $('.round-item__meta', item);
+    if (meta) meta.textContent = $('.builder-round__meta', block)?.textContent || '';
+    const status = $('.round-item__status', item);
+    if (status) {
+      const ready = block.classList.contains('builder-round--ready');
+      status.className = `round-item__status ${ready ? 'is-ready' : 'is-todo'}`;
+      status.textContent = ready ? '✓' : '⚠';
+      status.setAttribute('aria-label', ready ? 'Prête' : 'À compléter');
+    }
+    const num = $('.round-item__num', item);
+    if (num) num.textContent = String(index + 1);
+  }
+
+  function rebuildRailRounds() {
+    const rail = $('#rail-rounds');
+    if (!rail) return;
+    const blocks = $$('.builder-round');
+    rail.innerHTML = '';
+    blocks.forEach((block, i) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'round-item';
+      item.dataset.index = String(i);
+      const num = document.createElement('span');
+      num.className = 'round-item__num';
+      num.setAttribute('aria-hidden', 'true');
+      const body = document.createElement('span');
+      body.className = 'round-item__body';
+      const q = document.createElement('span');
+      q.className = 'round-item__q';
+      const meta = document.createElement('span');
+      meta.className = 'round-item__meta';
+      body.appendChild(q);
+      body.appendChild(meta);
+      const status = document.createElement('span');
+      status.className = 'round-item__status';
+      item.appendChild(num);
+      item.appendChild(body);
+      item.appendChild(status);
+      updateRailItem(item, block, i);
+      rail.appendChild(item);
+    });
+  }
+
+  function syncRailRounds() {
+    const rail = $('#rail-rounds');
+    if (!rail) return;
+    const blocks = $$('.builder-round');
+    const items = $$('.round-item', rail);
+    if (items.length !== blocks.length) {
+      rebuildRailRounds();
+      return;
+    }
+    blocks.forEach((block, i) => updateRailItem(items[i], block, i));
+  }
+
+  function selectRoundBlock(block, opts) {
+    const options = opts || {};
+    const blocks = $$('.builder-round');
+    const idx = blocks.indexOf(block);
+    if (idx < 0) return;
+    state.editorSelectedIndex = idx;
+    blocks.forEach((b, i) => {
+      const selected = i === idx;
+      b.classList.toggle('is-selected', selected);
+      b.setAttribute('aria-hidden', selected ? 'false' : 'true');
+    });
+    syncRailRounds();
+    updateEditorNav();
+    if (options.switchTab !== false && isMobileEditor()) setEditorTab('edit', { focus: false });
+    if (options.scroll !== false) {
+      const scroll = $('#editor-scroll');
+      if (scroll) scroll.scrollTop = 0;
+    }
+  }
+
+  function selectRoundByIndex(index, opts) {
+    const blocks = $$('.builder-round');
+    if (!blocks.length) return;
+    const clamped = Math.max(0, Math.min(blocks.length - 1, index));
+    selectRoundBlock(blocks[clamped], opts);
+  }
+
+  function setEditorTab(tab, opts) {
+    const options = opts || {};
+    const allowed = ['rounds', 'edit', 'chat'];
+    const next = allowed.includes(tab) ? tab : 'edit';
+    state.editorTab = next;
+    const builder = $('#builder');
+    if (builder) builder.dataset.tab = next;
+    $$('.tab-btn', builder || document).forEach((btn) => {
+      const selected = btn.dataset.tab === next;
+      btn.setAttribute('aria-selected', selected ? 'true' : 'false');
+      btn.tabIndex = selected ? 0 : -1;
+      if (selected && options.focus) btn.focus();
+    });
+    $$('.pane', builder || document).forEach((pane) => {
+      const paneName = pane.id === 'ai-chat' ? 'chat' : pane.dataset.pane;
+      pane.classList.toggle('is-active', paneName === next);
+    });
+  }
+
+  function moveRoundSelection(delta) {
+    const blocks = $$('.builder-round');
+    const current = blocks.findIndex((b) => b.classList.contains('is-selected'));
+    if (current < 0) return;
+    const target = current + delta;
+    if (target < 0 || target >= blocks.length) return;
+    selectRoundByIndex(target);
   }
 
   // Affiche la sélection d'extrait courant d'une manche (pochette, titre, écoute).
@@ -1730,6 +1962,8 @@
       const n = i + 1;
       b.setAttribute('role', 'group');
       b.setAttribute('aria-label', `Manche ${n}`);
+      const kicker = b.querySelector('.builder-round__kicker');
+      if (kicker) kicker.textContent = `Manche ${n} sur ${blocks.length}`;
       const title = b.querySelector('.builder-round__title');
       if (title) title.textContent = `Manche ${n}`;
       const up = b.querySelector('.r-up');
@@ -1739,6 +1973,8 @@
       if (down) { down.disabled = i === blocks.length - 1; down.setAttribute('aria-label', `Descendre la manche ${n}`); }
       if (del) del.setAttribute('aria-label', `Supprimer la manche ${n}`);
     });
+    rebuildRailRounds();
+    updateEditorNav();
   }
 
   function moveRound(block, dir) {
@@ -1748,13 +1984,21 @@
       block.parentNode.insertBefore(block.nextElementSibling, block);
     }
     renumberRounds();
+    selectRoundBlock(block, { scroll: false, switchTab: false });
     refreshBuilderSummary();
   }
 
   function removeRound(block) {
-    if ($$('.builder-round').length <= 1) { toast('Il faut au moins une manche.', 'error'); return; }
+    const blocks = $$('.builder-round');
+    if (blocks.length <= 1) { toast('Il faut au moins une manche.', 'error'); return; }
+    const idx = blocks.indexOf(block);
     block.remove();
     renumberRounds();
+    const rest = $$('.builder-round');
+    if (rest.length) {
+      const selected = rest.find((b) => b.classList.contains('is-selected'));
+      selectRoundBlock(selected || rest[Math.min(idx, rest.length - 1)], { scroll: false, switchTab: false });
+    }
     refreshBuilderSummary();
   }
 
@@ -1982,22 +2226,49 @@
 
   function updateHomePanelState() {
     const home = $('#screen-home');
-    if (!home) return;
-    home.classList.toggle(
-      'home--panel-open',
-      isPanelOpen('#builder') || isPanelOpen('#import-panel') || isPanelOpen('#ai-panel'),
-    );
+    const builderOpen = isPanelOpen('#builder');
+    const aiPanel = $('#ai-panel');
+    const aiDocked = !!(aiPanel && aiPanel.classList.contains('ai-panel--result-docked'));
+    const panelOpen = isPanelOpen('#import-panel') || isPanelOpen('#ai-panel');
+    const modalPanelOpen = isPanelOpen('#import-panel') || (isPanelOpen('#ai-panel') && !aiDocked);
+    if (home) {
+      home.classList.toggle('home--panel-open', builderOpen || panelOpen);
+      home.classList.toggle('home--editor-open', builderOpen);
+    }
+    document.body.classList.toggle('host-editor-open', builderOpen);
+    document.body.classList.toggle('host-editor-panel-open', builderOpen && modalPanelOpen);
     syncSidebarNav();
   }
 
-  function setBuilderOpen(open) {
+  function placeEditorSavebar() {
+    const savebar = $('#editor-savebar');
+    const rail = $('#pane-rounds');
+    const builder = $('#builder');
+    if (!savebar || !rail || !builder) return;
+    requestAnimationFrame(() => {
+      if (!document.contains(savebar)) return;
+      if (editorDesktopQuery.matches) {
+        if (savebar.parentElement !== rail) rail.appendChild(savebar);
+      } else if (savebar.parentElement !== builder) {
+        builder.appendChild(savebar);
+      }
+    });
+  }
+
+  function setBuilderOpen(open, opts) {
+    const options = opts || {};
+    const keepAiPanel = open && !!options.keepAiPanel;
     if (!open) stopEditorPreview();
     if (open) {
-      const imp = $('#import-panel');
-      if (imp && imp.style.display !== 'none' && imp.style.display !== '') setImportOpen(false);
+      if (isPanelOpen('#import-panel')) setImportOpen(false);
+      const ai = $('#ai-panel');
+      if (isPanelOpen('#ai-panel')) {
+        if (keepAiPanel) ai.classList.add('ai-panel--result-docked');
+        else setAiOpen(false);
+      }
     }
     const builder = $('#builder');
-    if (builder) builder.style.display = open ? 'block' : 'none';
+    if (builder) builder.style.display = open ? 'flex' : 'none';
     const btn = $('#toggle-builder');
     if (btn) {
       btn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -2005,15 +2276,26 @@
       const cta = btn.querySelector('.creation-option__cta');
       if (cta) cta.textContent = open ? '✖️ Fermer le constructeur' : 'Ouvrir le constructeur →';
     }
+    if (!open) {
+      closeChatDrawer({ restoreFocus: false });
+      const ai = $('#ai-panel');
+      if (isPanelOpen('#ai-panel')) setAiOpen(false);
+      if (isPanelOpen('#import-panel')) setImportOpen(false);
+    }
     updateHomePanelState();
+    placeEditorSavebar();
+    if (open) {
+      setEditorTab(state.editorTab || 'edit', { focus: false });
+      ensureAiChatLoadedForBuilder();
+    }
   }
 
   function setImportOpen(open) {
     if (open) {
-      const builder = $('#builder');
-      if (builder && builder.style.display !== 'none' && builder.style.display !== '') setBuilderOpen(false);
       const ai = $('#ai-panel');
-      if (ai && ai.style.display !== 'none' && ai.style.display !== '') setAiOpen(false);
+      if (isPanelOpen('#ai-panel')) setAiOpen(false);
+      const panel = $('#import-panel');
+      if (panel) panel.classList.remove('panel-overlay--docked');
     }
     const panel = $('#import-panel');
     if (panel) panel.style.display = open ? 'block' : 'none';
@@ -2038,13 +2320,14 @@
     $('#quiz-title').value = '';
     $('#builder-rounds').innerHTML = '';
     roundCount = 0;
-    addRoundBlock();
-    $('#save-quiz').textContent = '💾 Enregistrer le quiz';
     $('#builder-heading').textContent = 'Nouveau quiz';
     setDraftNote('');
     stopEditorPreview();
-    resetAiChat();
+    setAiChatScope(`draft:${getOrCreateDraftId()}`, { load: false });
+    addRoundBlock();
+    $('#save-quiz').textContent = '💾 Enregistrer le quiz';
     refreshBuilderSummary();
+    if (isPanelOpen('#builder')) loadAiChatSession();
   }
 
   async function editQuiz(id) {
@@ -2053,17 +2336,17 @@
       if (!res.ok) { toast('Impossible de charger le quiz.', 'error'); return; }
       const quiz = await res.json();
       state.editingQuizId = id;
-      setBuilderOpen(true);
       $('#builder-heading').textContent = `Modifier « ${quiz.title} »`;
       $('#quiz-title').value = quiz.title;
       setDraftNote('');
       $('#builder-rounds').innerHTML = '';
       roundCount = 0;
-      resetAiChat();
-      quiz.rounds.forEach((r) => addRoundBlock(BT_quizForm.fromApiRound(r)));
+      setAiChatScope(`quiz:${id}`, { load: false });
+      quiz.rounds.forEach((r) => addRoundBlock(BT_quizForm.fromApiRound(r), { select: false }));
+      selectRoundByIndex(0, { switchTab: false, scroll: false });
       $('#save-quiz').textContent = '💾 Mettre à jour';
       refreshBuilderSummary();
-      $('#builder').scrollIntoView({ behavior: 'smooth' });
+      setBuilderOpen(true);
     } catch (_) { toast('Erreur réseau.', 'error'); }
   }
 
@@ -2112,6 +2395,16 @@
       navBadge.hidden = available;
       navBadge.textContent = available ? '' : 'Indisponible';
     }
+    const railGenerate = $('#rail-generate');
+    if (railGenerate) {
+      railGenerate.disabled = !available;
+      railGenerate.classList.toggle('rail-action--unavailable', !available);
+      if (available) railGenerate.removeAttribute('aria-disabled');
+      else railGenerate.setAttribute('aria-disabled', 'true');
+      railGenerate.title = available
+        ? ''
+        : "Génération indisponible : la clé OPENAI_API_KEY n'est pas configurée sur le serveur.";
+    }
     const cta = $('#toggle-ai-cta');
     if (cta) {
       const isOpen = panel && panel.style.display !== 'none' && panel.style.display !== '';
@@ -2144,18 +2437,24 @@
       const chatStatus = $('#ai-chat-status');
       if (chatStatus) chatStatus.textContent = '';
     }
-    syncAiChatControls();
+    updateAiChatChrome();
   }
 
-  function setAiOpen(open) {
+  function setAiOpen(open, opts) {
+    const options = opts || {};
     if (open) {
-      const builder = $('#builder');
-      if (builder && builder.style.display !== 'none' && builder.style.display !== '') setBuilderOpen(false);
+      if (!options.keepBuilder) {
+        const builder = $('#builder');
+        if (builder && builder.style.display !== 'none' && builder.style.display !== '') setBuilderOpen(false);
+      }
       const imp = $('#import-panel');
       if (imp && imp.style.display !== 'none' && imp.style.display !== '') setImportOpen(false);
     }
     const panel = $('#ai-panel');
-    if (panel) panel.style.display = open ? 'block' : 'none';
+    if (panel) {
+      panel.style.display = open ? 'block' : 'none';
+      panel.classList.remove('ai-panel--result-docked');
+    }
     const btn = $('#toggle-ai');
     if (btn) {
       btn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -2296,6 +2595,7 @@
         heading: 'Nouveau quiz généré par IA — à relire',
         note: `🤖 ${summary}`,
         theme,
+        keepAiPanel: true,
       });
       if (resultEl) {
         resultEl.textContent = `✅ ${summary}`;
@@ -2321,6 +2621,48 @@
   // serveur. On ne mute le constructeur qu'après validation de la réponse et
   // uniquement si le serveur signale un changement : une erreur ou un no-op ne
   // corrompt jamais la playlist ni l'état d'édition en cours.
+  // --- Persistance de la conversation IA (session serveur par portée) ----
+  const AI_CHAT_DRAFT_ID_KEY = 'bt_ai_chat_draft_id';
+  let aiChatMemoryDraftId = '';
+
+  function isValidDraftId(id) {
+    return typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id);
+  }
+
+  function newDraftId() {
+    let id = '';
+    try {
+      const bytes = new Uint8Array(12);
+      window.crypto.getRandomValues(bytes);
+      id = Array.from(bytes, (b) => (b % 36).toString(36)).join('');
+    } catch (_) {
+      id = Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+    }
+    id = id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24);
+    return id || `d${Date.now().toString(36)}`;
+  }
+
+  function getOrCreateDraftId() {
+    try {
+      const existing = sessionStorage.getItem(AI_CHAT_DRAFT_ID_KEY);
+      if (isValidDraftId(existing)) return existing;
+      const id = newDraftId();
+      sessionStorage.setItem(AI_CHAT_DRAFT_ID_KEY, id);
+      aiChatMemoryDraftId = id;
+      return id;
+    } catch (_) {
+      if (!isValidDraftId(aiChatMemoryDraftId)) aiChatMemoryDraftId = newDraftId();
+      return aiChatMemoryDraftId;
+    }
+  }
+
+  function rotateDraftId() {
+    const id = newDraftId();
+    try { sessionStorage.setItem(AI_CHAT_DRAFT_ID_KEY, id); } catch (_) { /* stockage indisponible */ }
+    aiChatMemoryDraftId = id;
+    return id;
+  }
+
   function updateAiChatCounter() {
     const input = $('#ai-chat-input');
     const counter = $('#ai-chat-counter');
@@ -2330,25 +2672,30 @@
   function syncAiChatClear() {
     const clear = $('#ai-chat-clear');
     if (!clear) return;
-    clear.hidden = state.aiChatHistory.length === 0;
-    clear.disabled = !state.aiGeneration || state.aiChatSending;
+    const count = state.aiChatHistory.length;
+    clear.hidden = count === 0 || state.aiChatLoading;
+    clear.disabled = !state.aiGeneration || state.aiChatSending || state.aiChatLoading;
+    clear.setAttribute('aria-label', count
+      ? `Effacer la conversation (${count} message${count > 1 ? 's' : ''})`
+      : 'Effacer la conversation');
   }
 
   function syncAiChatControls() {
     const available = !!state.aiGeneration;
     const sending = !!state.aiChatSending;
+    const loading = !!state.aiChatLoading;
     const input = $('#ai-chat-input');
     const send = $('#ai-chat-send');
-    if (input) input.disabled = !available || sending;
+    if (input) input.disabled = !available || sending || loading;
     if (send) {
-      send.disabled = !available || sending;
+      send.disabled = !available || sending || loading;
       send.textContent = sending ? '⏳ Envoi…' : 'Envoyer';
       send.setAttribute('aria-busy', sending ? 'true' : 'false');
     }
     const form = $('#ai-chat-form');
     if (form) form.setAttribute('aria-busy', sending ? 'true' : 'false');
     const log = $('#ai-chat-log');
-    if (log) log.setAttribute('aria-busy', sending ? 'true' : 'false');
+    if (log) log.setAttribute('aria-busy', (sending || loading) ? 'true' : 'false');
     syncAiChatClear();
   }
 
@@ -2364,13 +2711,109 @@
     empty.hidden = !!$('.ai-chat__msg', log);
   }
 
-  function resetAiChat() {
+  function updateAiChatChrome() {
+    const count = state.aiChatHistory.length;
+    const available = !!state.aiGeneration;
+    const loading = !!state.aiChatLoading;
+    const badge = $('#ai-chat-badge');
+    if (badge) {
+      if (!available) {
+        badge.hidden = false;
+        badge.textContent = 'Indisponible';
+        badge.className = 'pill ai-chat__badge pill--warn';
+      } else if (state.aiChatRestored && count > 0) {
+        badge.hidden = false;
+        badge.textContent = 'Conversation reprise';
+        badge.className = 'pill ai-chat__badge pill--restored';
+      } else {
+        badge.hidden = true;
+        badge.textContent = '';
+      }
+    }
+    const loadingNote = $('#chat-loading-note');
+    if (loadingNote) loadingNote.hidden = !loading;
+    const restoredNote = $('#chat-restored-note');
+    if (restoredNote) {
+      const show = available && state.aiChatRestored && count > 0 && !loading;
+      restoredNote.hidden = !show;
+      if (show) {
+        restoredNote.innerHTML =
+          `<strong>Conversation reprise</strong> · ${count} message${count > 1 ? 's' : ''} restauré${count > 1 ? 's' : ''} depuis ton compte.`;
+      }
+    }
+    const offlineNote = $('#chat-offline-note');
+    if (offlineNote) offlineNote.hidden = !state.aiChatOffline;
+    const expiredNote = $('#chat-expired-note');
+    if (expiredNote) expiredNote.hidden = !state.aiChatExpired;
+    const conflictNote = $('#chat-conflict-note');
+    if (conflictNote) conflictNote.hidden = !state.aiChatConflict;
+    const sub = $('#chat-sub');
+    if (sub) {
+      sub.textContent = count > 0
+        ? `Contexte LLM : ${Math.min(count, 20)} / 20 derniers messages`
+        : 'Édition conversationnelle du brouillon';
+    }
+    syncAiChatControls();
+  }
+
+  function sanitizeRestoredMessages(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const m of raw) {
+      if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
+      if (typeof m.content !== 'string' || !m.content.trim()) continue;
+      const at = typeof m.at === 'string' && m.at ? m.at : '';
+      out.push({ role: m.role, content: m.content, at });
+    }
+    return out.slice(-100);
+  }
+
+  function renderAiChatThread() {
+    const log = $('#ai-chat-log');
+    if (!log) return;
+    $$('.ai-chat__msg', log).forEach((el) => el.remove());
+    state.aiChatHistory.forEach((m) => appendAiChatBubble(m.role, m.content, m.at));
+    syncAiChatEmpty();
+  }
+
+  function applyChatSessionPayload(body, opts) {
+    const options = opts || {};
+    const messages = sanitizeRestoredMessages(body && body.messages);
+    state.aiChatHistory = messages;
+    state.aiChatVersion = Number(body && body.version) || 0;
+    state.aiChatPendingTurn = body && typeof body.pendingTurn === 'string' && body.pendingTurn
+      ? body.pendingTurn
+      : null;
+    state.aiChatRestored = options.restored ? messages.length > 0 : false;
+    state.aiChatExpired = !!(body && body.expired);
+    renderAiChatThread();
+    const input = $('#ai-chat-input');
+    if (input && state.aiChatPendingTurn && !input.value.trim()) {
+      input.value = state.aiChatPendingTurn;
+      updateAiChatCounter();
+    }
+  }
+
+  function resetAiChatLocal() {
     state.aiChatHistory = [];
     state.aiChatSending = false;
-    state.aiChatTheme = '';
+    state.aiChatVersion = 0;
+    state.aiChatLoading = false;
+    state.aiChatRestored = false;
+    state.aiChatOffline = false;
+    state.aiChatExpired = false;
+    state.aiChatConflict = false;
+    state.aiChatPendingTurn = null;
+    state.aiChatConfirmOpen = false;
+    state.aiChatLoadedScope = '';
     const log = $('#ai-chat-log');
     if (log) $$('.ai-chat__msg', log).forEach((el) => el.remove());
     syncAiChatEmpty();
+    ['#chat-loading-note', '#chat-restored-note', '#chat-offline-note', '#chat-expired-note',
+      '#chat-conflict-note', '#chat-confirm'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.hidden = true;
+    });
     const err = $('#ai-chat-error');
     if (err) err.textContent = '';
     const status = $('#ai-chat-status');
@@ -2378,24 +2821,253 @@
     const input = $('#ai-chat-input');
     if (input) input.value = '';
     updateAiChatCounter();
-    syncAiChatControls();
+    updateAiChatChrome();
   }
 
-  function clearAiChatConversation() {
+  function resetAiChat() {
+    state.aiChatTheme = '';
+    resetAiChatLocal();
+  }
+
+  function setAiChatScope(scope, opts) {
+    const options = opts || {};
+    state.aiChatScope = scope || `draft:${getOrCreateDraftId()}`;
+    state.aiChatLoadToken += 1;
+    state.aiChatTheme = '';
+    resetAiChatLocal();
+    updateAiChatChrome();
+    if (options.load !== false) loadAiChatSession();
+  }
+
+  function purgeAiChatMemory() {
+    state.aiChatScope = '';
+    state.aiChatLoadToken += 1;
+    state.aiChatTheme = '';
+    resetAiChatLocal();
+    try { sessionStorage.removeItem(AI_CHAT_DRAFT_ID_KEY); } catch (_) { /* stockage indisponible */ }
+    aiChatMemoryDraftId = '';
+  }
+
+  async function loadAiChatSession() {
+    if (!state.authed) return;
+    if (!state.aiGeneration) {
+      state.aiChatLoading = false;
+      return;
+    }
+    if (!state.aiChatScope) state.aiChatScope = `draft:${getOrCreateDraftId()}`;
+    const scope = state.aiChatScope;
+    if (state.aiChatLoading) return;
+    const token = ++state.aiChatLoadToken;
+    state.aiChatLoading = true;
+    state.aiChatExpired = false;
+    state.aiChatConflict = false;
+    state.aiChatOffline = false;
+    const err = $('#ai-chat-error');
+    if (err) err.textContent = '';
+    updateAiChatChrome();
+    try {
+      const res = await fetch(`/api/ai-chat/session?scope=${encodeURIComponent(scope)}`, {
+        credentials: 'same-origin',
+      });
+      if (token !== state.aiChatLoadToken || state.aiChatScope !== scope) return;
+      if (!res.ok) {
+        state.aiChatLoading = false;
+        state.aiChatOffline = true;
+        updateAiChatChrome();
+        return;
+      }
+      const body = await res.json().catch(() => null);
+      if (token !== state.aiChatLoadToken || state.aiChatScope !== scope) return;
+      if (!body || typeof body !== 'object') {
+        state.aiChatLoading = false;
+        state.aiChatOffline = true;
+        updateAiChatChrome();
+        return;
+      }
+      state.aiChatLoading = false;
+      state.aiChatOffline = false;
+      if (body.expired === true) {
+        state.aiChatHistory = [];
+        state.aiChatVersion = 0;
+        state.aiChatPendingTurn = null;
+        state.aiChatRestored = false;
+        state.aiChatExpired = true;
+        renderAiChatThread();
+        syncAiChatEmpty();
+        state.aiChatLoadedScope = scope;
+        updateAiChatChrome();
+        return;
+      }
+      applyChatSessionPayload(body, { restored: true });
+      state.aiChatExpired = false;
+      state.aiChatLoadedScope = scope;
+      updateAiChatChrome();
+    } catch (_) {
+      if (token !== state.aiChatLoadToken || state.aiChatScope !== scope) return;
+      state.aiChatLoading = false;
+      state.aiChatOffline = true;
+      updateAiChatChrome();
+    }
+  }
+
+  function ensureAiChatLoadedForBuilder() {
+    if (!state.aiGeneration) return;
+    if (!state.aiChatScope) state.aiChatScope = `draft:${getOrCreateDraftId()}`;
+    if (state.aiChatLoading || state.aiChatLoadedScope === state.aiChatScope) return;
+    loadAiChatSession();
+  }
+
+  function chatMessagesForStorage() {
+    return state.aiChatHistory.slice(-100).map((m) => ({
+      role: m.role,
+      content: String(m.content).slice(0, m.role === 'user' ? 1000 : 1200),
+      at: m.at || new Date().toISOString(),
+    }));
+  }
+
+  function applyConflictSession(latest, failedMessage) {
+    state.aiChatConflict = true;
+    if (latest && typeof latest === 'object') {
+      const messages = sanitizeRestoredMessages(latest.messages);
+      state.aiChatHistory = messages;
+      state.aiChatVersion = Number(latest.version) || 0;
+      state.aiChatPendingTurn = typeof latest.pendingTurn === 'string' && latest.pendingTurn
+        ? latest.pendingTurn
+        : null;
+      state.aiChatRestored = messages.length > 0;
+      renderAiChatThread();
+      syncAiChatEmpty();
+    }
+    const input = $('#ai-chat-input');
+    if (input && failedMessage) {
+      input.value = failedMessage;
+      updateAiChatCounter();
+    }
+    updateAiChatChrome();
+  }
+
+  async function persistAiChatSession(opts) {
+    if (!state.authed || !state.aiChatScope) return false;
+    const options = opts || {};
+    const scope = state.aiChatScope;
+    const expectedVersion = options.expectedVersion != null ? options.expectedVersion : state.aiChatVersion;
+    let pendingTurn;
+    if (Object.prototype.hasOwnProperty.call(options, 'pendingTurn')) {
+      pendingTurn = typeof options.pendingTurn === 'string' && options.pendingTurn.trim()
+        ? options.pendingTurn.trim()
+        : null;
+    } else {
+      pendingTurn = state.aiChatPendingTurn || null;
+    }
+    try {
+      const res = await fetch('/api/ai-chat/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          scope,
+          messages: chatMessagesForStorage(),
+          pendingTurn,
+          expectedVersion,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (state.aiChatScope !== scope) return false;
+      if (res.ok && body && typeof body.version === 'number') {
+        state.aiChatVersion = body.version;
+        state.aiChatOffline = false;
+        state.aiChatExpired = false;
+        state.aiChatConflict = false;
+        state.aiChatPendingTurn = pendingTurn;
+        updateAiChatChrome();
+        return true;
+      }
+      if (res.status === 409 && body && body.error === 'version_conflict') {
+        if (options.silentConflict) return false;
+        applyConflictSession(body.session, options.failedMessage);
+        return false;
+      }
+      if (options.silentFail) return false;
+      state.aiChatOffline = true;
+      updateAiChatChrome();
+      return false;
+    } catch (_) {
+      if (state.aiChatScope === scope && !options.silentFail) {
+        state.aiChatOffline = true;
+        updateAiChatChrome();
+      }
+      return false;
+    }
+  }
+
+  function openChatClearConfirm() {
+    if (!state.aiChatHistory.length) return;
+    state.aiChatConfirmOpen = true;
+    const confirm = $('#chat-confirm');
+    const count = $('#chat-confirm-count');
+    if (count) count.textContent = String(state.aiChatHistory.length);
+    if (confirm) confirm.hidden = false;
+    const cancel = $('#chat-confirm-cancel');
+    if (cancel) cancel.focus();
+  }
+
+  function closeChatClearConfirm(options) {
+    if (!state.aiChatConfirmOpen) return;
+    state.aiChatConfirmOpen = false;
+    const confirm = $('#chat-confirm');
+    if (confirm) confirm.hidden = true;
+    if (!(options && options.restoreFocus === false)) {
+      const clear = $('#ai-chat-clear');
+      if (clear && !clear.hidden) clear.focus();
+    }
+  }
+
+  async function clearAiChatConversation() {
+    state.aiChatConfirmOpen = false;
+    const confirm = $('#chat-confirm');
+    if (confirm) confirm.hidden = true;
+    const scope = state.aiChatScope;
+    let failed = false;
+    if (scope && state.authed) {
+      try {
+        const res = await fetch(`/api/ai-chat/session?scope=${encodeURIComponent(scope)}`, {
+          method: 'DELETE',
+          credentials: 'same-origin',
+        });
+        if (!res.ok) failed = true;
+      } catch (_) {
+        failed = true;
+      }
+    }
+    if (state.aiChatScope !== scope) return;
     state.aiChatHistory = [];
+    state.aiChatPendingTurn = null;
+    state.aiChatRestored = false;
+    state.aiChatExpired = false;
+    state.aiChatConflict = false;
+    if (!failed) {
+      state.aiChatVersion = 0;
+      state.aiChatOffline = false;
+    } else {
+      state.aiChatOffline = true;
+    }
     const log = $('#ai-chat-log');
     if (log) $$('.ai-chat__msg', log).forEach((el) => el.remove());
     syncAiChatEmpty();
     const err = $('#ai-chat-error');
     if (err) err.textContent = '';
     const status = $('#ai-chat-status');
-    if (status) status.textContent = '';
-    syncAiChatClear();
+    if (status) status.textContent = failed
+      ? "Conversation effacée localement, mais le serveur n'a pas pu la supprimer."
+      : 'Conversation effacée. Le brouillon et les manches sont conservés.';
     const input = $('#ai-chat-input');
+    if (input) input.value = '';
+    updateAiChatCounter();
+    updateAiChatChrome();
     if (input && !input.disabled) input.focus();
   }
 
-  function appendAiChatBubble(role, text) {
+  function appendAiChatBubble(role, text, at) {
     const log = $('#ai-chat-log');
     if (!log) return null;
     const msg = document.createElement('div');
@@ -2407,11 +3079,12 @@
     const who = document.createElement('span');
     who.className = 'ai-chat__who';
     who.textContent = role === 'user' ? 'Vous' : 'Assistant IA';
-    const now = new Date();
+    const parsed = at ? new Date(at) : new Date();
+    const when = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
     const time = document.createElement('time');
     time.className = 'ai-chat__time';
-    time.dateTime = now.toISOString();
-    time.textContent = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    time.dateTime = when.toISOString();
+    time.textContent = when.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
     head.appendChild(who);
     head.appendChild(time);
     const body = document.createElement('p');
@@ -2486,7 +3159,8 @@
       options: r.options,
       correctIndex: r.correctIndex,
       answerLabel: r.answerLabel,
-    }));
+    }, { select: false }));
+    selectRoundByIndex(0, { switchTab: false, scroll: false });
     refreshBuilderSummary();
   }
 
@@ -2514,7 +3188,8 @@
     }
     const history = state.aiChatHistory.slice(-20).map((m) => ({ role: m.role, content: m.content }));
     const draft = collectChatDraft();
-    const userBubble = appendAiChatBubble('user', message);
+    const userAt = new Date().toISOString();
+    const userBubble = appendAiChatBubble('user', message, userAt);
     if (input) input.value = '';
     updateAiChatCounter();
     setAiChatBusy(true);
@@ -2528,6 +3203,13 @@
       }
       syncAiChatEmpty();
     };
+
+    await persistAiChatSession({
+      pendingTurn: message,
+      expectedVersion: state.aiChatVersion,
+      silentConflict: true,
+      silentFail: true,
+    });
 
     try {
       const res = await fetch('/api/quizzes/ai-chat', {
@@ -2550,16 +3232,25 @@
       }
       const applied = body.changed === true;
       const assistantReply = applied ? body.reply : ensureHonestNoChangeReply(body.reply);
+      const replyAt = new Date().toISOString();
       state.aiChatHistory.push(
-        { role: 'user', content: message },
-        { role: 'assistant', content: assistantReply },
+        { role: 'user', content: message, at: userAt },
+        { role: 'assistant', content: assistantReply, at: replyAt },
       );
-      appendAiChatBubble('assistant', assistantReply);
+      appendAiChatBubble('assistant', assistantReply, replyAt);
       if (applied) {
         applyChatDraftToBuilder(body);
         if (statusEl) statusEl.textContent = '✅ Brouillon mis à jour — pense à enregistrer le quiz.';
       } else {
         if (statusEl) statusEl.textContent = 'Aucune modification appliquée au brouillon.';
+      }
+      const saved = await persistAiChatSession({
+        pendingTurn: null,
+        expectedVersion: state.aiChatVersion,
+        failedMessage: message,
+      });
+      if (!saved && state.aiChatConflict) {
+        if (statusEl) statusEl.textContent = '';
       }
     } catch (_) {
       rollbackInput();
@@ -2671,14 +3362,17 @@
   function fillBuilderFromDraft(title, rounds, opts) {
     const options = opts || {};
     state.editingQuizId = null;
-    setBuilderOpen(true);
+    const keepAiPanel = !!options.keepAiPanel;
+    if (!keepAiPanel && isPanelOpen('#ai-panel')) setAiOpen(false);
+    rotateDraftId();
+    setAiChatScope(`draft:${getOrCreateDraftId()}`, { load: false });
+    state.aiChatTheme = typeof options.theme === 'string' ? options.theme : '';
+    setBuilderOpen(true, { keepAiPanel });
     $('#builder-heading').textContent = options.heading || 'Nouveau quiz (importé) — à relire';
     $('#quiz-title').value = title || '';
     setDraftNote(options.note || '');
     $('#builder-rounds').innerHTML = '';
     roundCount = 0;
-    resetAiChat();
-    state.aiChatTheme = typeof options.theme === 'string' ? options.theme : '';
     (rounds || []).forEach((r) => addRoundBlock({
       youtube: r.youtube ?? r.youtubeId ?? '',
       imageUrl: r.imageUrl ?? r.image ?? '',
@@ -2695,11 +3389,11 @@
       options: r.options,
       correctIndex: r.correctIndex,
       answerLabel: r.answerLabel,
-    }));
+    }, { select: false }));
+    selectRoundByIndex(0, { switchTab: false, scroll: false });
     $('#save-quiz').textContent = '💾 Enregistrer le quiz';
     markAllYouTubeVerified();
     refreshBuilderSummary();
-    $('#builder').scrollIntoView({ behavior: 'smooth' });
   }
 
   async function deleteQuiz(id, title) {
@@ -2782,10 +3476,15 @@
         if (warning) clientWarnings.push({ roundIndex: i, message: warning });
       });
       btn.textContent = '💾 Enregistrement…';
+      const payload = { title, rounds };
+      if (!editingId && state.aiChatScope.startsWith('draft:')) {
+        const draftId = state.aiChatScope.slice('draft:'.length);
+        if (isValidDraftId(draftId)) payload.aiChatDraftId = draftId;
+      }
       const res = await fetch(editingId ? `/api/quizzes/${editingId}` : '/api/quizzes', {
         method: editingId ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, rounds }),
+        body: JSON.stringify(payload),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -2823,6 +3522,7 @@
         ? ` ⚠️ Son YouTube non vérifié — ${warnings.slice(0, 2).map((w) => `Manche ${w.roundIndex + 1} : ${w.message}`).join(' · ')}${warnings.length > 2 ? '…' : ''}`
         : '';
       toast(`${editingId ? 'Quiz mis à jour !' : 'Quiz enregistré !'}${warningText}`, 'success');
+      if (!editingId) rotateDraftId();
       setBuilderOpen(false);
       resetBuilder();
       await loadQuizzes();
@@ -3799,7 +4499,87 @@
   const aiChatForm = $('#ai-chat-form');
   if (aiChatForm) aiChatForm.addEventListener('submit', doAiChat);
   const aiChatClearBtn = $('#ai-chat-clear');
-  if (aiChatClearBtn) aiChatClearBtn.addEventListener('click', clearAiChatConversation);
+  if (aiChatClearBtn) aiChatClearBtn.addEventListener('click', openChatClearConfirm);
+  const chatConfirmCancel = $('#chat-confirm-cancel');
+  if (chatConfirmCancel) chatConfirmCancel.addEventListener('click', () => closeChatClearConfirm());
+  const chatConfirmOk = $('#chat-confirm-ok');
+  if (chatConfirmOk) chatConfirmOk.addEventListener('click', clearAiChatConversation);
+  const chatCloseBtn = $('#chat-close');
+  if (chatCloseBtn) chatCloseBtn.addEventListener('click', () => closeChatDrawer());
+  const chatBackdrop = $('#chat-backdrop');
+  if (chatBackdrop) chatBackdrop.addEventListener('click', () => closeChatDrawer());
+  const railGenerateBtn = $('#rail-generate');
+  if (railGenerateBtn) {
+    railGenerateBtn.addEventListener('click', () => {
+      if (!state.aiGeneration) return;
+      setAiOpen(true, { keepBuilder: true });
+      const theme = $('#ai-theme');
+      if (theme && !theme.disabled) theme.focus();
+    });
+  }
+  const railImportBtn = $('#rail-import');
+  if (railImportBtn) {
+    railImportBtn.addEventListener('click', () => {
+      if (!state.youtubeImport) return;
+      setImportOpen(true);
+      const url = $('#import-url');
+      if (url) url.focus();
+    });
+  }
+  const railOpenChatBtn = $('#rail-open-chat');
+  if (railOpenChatBtn) {
+    railOpenChatBtn.addEventListener('click', () => {
+      if (isMobileEditor()) {
+        setEditorTab('chat', { focus: true });
+      } else if (editorDrawerQuery.matches) {
+        openChatDrawer();
+      } else {
+        const input = $('#ai-chat-input');
+        if (input && !input.disabled) input.focus();
+      }
+    });
+  }
+  const mobileBackBtn = $('#mobile-back');
+  if (mobileBackBtn) mobileBackBtn.addEventListener('click', () => setBuilderOpen(false));
+  const backToQuizBtn = $('#back-to-quiz');
+  if (backToQuizBtn) backToQuizBtn.addEventListener('click', () => setBuilderOpen(false));
+  const editorTabs = $('.builder3__tabs');
+  if (editorTabs) {
+    editorTabs.addEventListener('click', (e) => {
+      const btn = e.target.closest('.tab-btn');
+      if (!btn) return;
+      setEditorTab(btn.dataset.tab, { focus: false });
+    });
+    editorTabs.addEventListener('keydown', (e) => {
+      const buttons = $$('.tab-btn', editorTabs);
+      if (!buttons.length) return;
+      const focusedIndex = buttons.indexOf(document.activeElement);
+      const current = focusedIndex >= 0
+        ? focusedIndex
+        : buttons.findIndex((b) => b.dataset.tab === state.editorTab);
+      let next = current;
+      if (e.key === 'ArrowRight') next = (current + 1) % buttons.length;
+      else if (e.key === 'ArrowLeft') next = (current - 1 + buttons.length) % buttons.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = buttons.length - 1;
+      else return;
+      e.preventDefault();
+      setEditorTab(buttons[next].dataset.tab, { focus: true });
+    });
+  }
+  const railRounds = $('#rail-rounds');
+  if (railRounds) {
+    railRounds.addEventListener('click', (e) => {
+      const item = e.target.closest('.round-item');
+      if (!item) return;
+      const index = Number(item.dataset.index);
+      if (Number.isInteger(index)) selectRoundByIndex(index);
+    });
+  }
+  const builderPrevBtn = $('#builder-prev');
+  if (builderPrevBtn) builderPrevBtn.addEventListener('click', () => moveRoundSelection(-1));
+  const builderNextBtn = $('#builder-next');
+  if (builderNextBtn) builderNextBtn.addEventListener('click', () => moveRoundSelection(1));
   const aiChatInput = $('#ai-chat-input');
   if (aiChatInput) {
     aiChatInput.addEventListener('input', () => {
@@ -3906,6 +4686,60 @@
     openPresent();
     closeDrawer();
   };
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (e.defaultPrevented || activeModal || drawerOpen) return;
+      if (state.aiChatConfirmOpen) {
+        e.preventDefault();
+        closeChatClearConfirm();
+        return;
+      }
+      if (chatDrawerOpen) {
+        e.preventDefault();
+        closeChatDrawer();
+        return;
+      }
+      if (isPanelOpen('#ai-panel')) {
+        e.preventDefault();
+        setAiOpen(false);
+        return;
+      }
+      if (isPanelOpen('#import-panel')) {
+        e.preventDefault();
+        setImportOpen(false);
+      }
+      return;
+    }
+    if (e.key !== 'Tab' || !chatDrawerOpen) return;
+    const chat = $('#ai-chat');
+    if (!chat) return;
+    const items = Array.from(chat.querySelectorAll(FOCUSABLE_SELECTOR)).filter((el) => (
+      !el.hidden && !el.disabled && el.getAttribute('aria-hidden') !== 'true' &&
+      el.getClientRects().length > 0 && el.offsetParent !== null
+    ));
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+
+  const onEditorLayoutChange = () => {
+    if (!editorDrawerQuery.matches && chatDrawerOpen) closeChatDrawer({ restoreFocus: false });
+    closeChatClearConfirm({ restoreFocus: false });
+    placeEditorSavebar();
+  };
+  [editorDesktopQuery, editorDrawerQuery, editorMobileQuery].forEach((mq) => {
+    if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onEditorLayoutChange);
+    else if (typeof mq.addListener === 'function') mq.addListener(onEditorLayoutChange);
+  });
+  placeEditorSavebar();
 
   // --- Reprise après rechargement ----------------------------------------
   function tryReconnect() {

@@ -281,62 +281,147 @@
               vérifiables sont écartées et signalées.</p>
           </div>
 
-          <div id="builder" class="creation-panel" style="display:none;">
-            <div class="editor-head">
-              <div class="editor-head__title">
-                <h2 id="builder-heading">Nouveau quiz</h2>
-                <p class="hint">Les modifications restent locales jusqu'à l'enregistrement.</p>
-              </div>
-              <div class="editor-summary" id="builder-summary" aria-live="polite">
-                <span class="pill" id="builder-count">0 manche</span>
-                <span class="pill pill--green" id="builder-ready">0 prête</span>
-                <span class="pill pill--warn" id="builder-todo" hidden>0 à compléter</span>
-              </div>
+          <div id="builder" class="creation-panel builder3" style="display:none;" data-tab="edit">
+            <div class="builder3__mobilehead">
+              <button type="button" class="icon-btn" id="mobile-back" aria-label="Retour à mes quiz" title="Retour à mes quiz">‹</button>
+              <strong id="mobile-quiz-title">Nouveau quiz</strong>
+              <span class="pill pill--warn" id="mobile-draft-pill"><span class="dot" aria-hidden="true"></span>Non enregistré</span>
             </div>
-            <p class="hint builder-draft-note" id="builder-draft-note" hidden></p>
-            <label for="quiz-title">Titre du quiz</label>
-            <input id="quiz-title" placeholder="Ex. Spécial variété française" />
-            <section id="ai-chat" class="ai-chat" aria-labelledby="ai-chat-title">
-              <div class="ai-chat__head">
-                <div class="ai-chat__heading">
-                  <h3 id="ai-chat-title">💬 Assistant IA</h3>
-                  <span class="pill ai-chat__badge" id="ai-chat-badge" hidden>Indisponible</span>
-                </div>
-                <button id="ai-chat-clear" type="button" class="btn btn--ghost btn--sm" hidden>Effacer la conversation</button>
-              </div>
-              <p class="hint ai-chat__hint" id="ai-chat-hint">Demande une modification en français : ajouter, retirer,
-                remplacer ou réordonner des morceaux, changer le titre ou ajuster une question. Chaque morceau ajouté
-                est vérifié côté serveur. Rien n'est enregistré avant ton clic sur « Enregistrer le quiz ».</p>
-              <p id="ai-chat-unavailable" class="ai-chat__notice" role="status" hidden>
-                L'assistant IA n'est pas configuré sur ce serveur (variable OPENAI_API_KEY manquante).
-                Tu peux toujours modifier le quiz manuellement ci-dessous.</p>
-              <div id="ai-chat-log" class="ai-chat__log" role="log" aria-live="polite" aria-relevant="additions text"
-                aria-label="Conversation avec l'assistant IA" aria-busy="false">
-                <p id="ai-chat-empty" class="hint ai-chat__empty">Ex. « Ajoute Bohemian Rhapsody de Queen »,
-                  « Rends la question 1 plus facile », « Supprime la dernière manche ».</p>
-              </div>
-              <p id="ai-chat-status" class="hint ai-chat__status" role="status" aria-live="polite"></p>
-              <div id="ai-chat-error" class="field-error" role="alert"></div>
-              <form id="ai-chat-form" class="ai-chat__form" novalidate>
-                <label for="ai-chat-input">Demande à l'assistant</label>
-                <div class="ai-chat__composer">
-                  <textarea id="ai-chat-input" rows="2" maxlength="1000"
-                    placeholder="Ex. Ajoute un morceau des années 80 et renomme le quiz…"
-                    aria-describedby="ai-chat-hint ai-chat-error ai-chat-counter"></textarea>
-                  <button id="ai-chat-send" type="submit" class="btn btn--success">Envoyer</button>
-                </div>
-                <p class="hint ai-chat__counter" id="ai-chat-counter">0 / 1000</p>
-              </form>
-            </section>
-            <div id="builder-rounds"></div>
-            <div class="btn-row builder-toolbar" style="margin-top:12px;">
-              <button id="add-round" class="btn btn--ghost">➕ Ajouter une manche</button>
+
+            <div class="builder3__tabs" role="tablist" aria-label="Volets de l'éditeur">
+              <button type="button" class="tab-btn" role="tab" id="tab-rounds" data-tab="rounds" aria-controls="pane-rounds" aria-selected="false" tabindex="-1">Manches</button>
+              <button type="button" class="tab-btn" role="tab" id="tab-edit" data-tab="edit" aria-controls="pane-edit" aria-selected="true" tabindex="0">Édition</button>
+              <button type="button" class="tab-btn" role="tab" id="tab-chat" data-tab="chat" aria-controls="ai-chat" aria-selected="false" tabindex="-1">Assistant</button>
             </div>
-            <p class="hint">Astuce : colle une URL YouTube (ou juste l'ID), ou recherche un extrait officiel
-              de 30 s (iTunes/Deezer) par titre/artiste — l'extrait officiel est prioritaire. Chaque vidéo YouTube
-              est vérifiée (lisible en intégration + piste audio détectée) : une vidéo refusée bloque
-              l'enregistrement, une vérification incertaine est signalée mais autorisée. Les joueurs répondent
-              au QCM sur leur téléphone.</p>
+
+            <div class="workspace">
+              <aside class="pane pane--rail is-active" id="pane-rounds" data-pane="rounds" role="tabpanel" aria-labelledby="tab-rounds">
+                <div class="rail-scroll">
+                  <div class="rail-top">
+                    <button type="button" class="back-btn" id="back-to-quiz">‹ Mes quiz</button>
+                    <span class="pill pill--warn" id="draft-pill"><span class="dot" aria-hidden="true"></span><span id="draft-pill-text">Brouillon non enregistré</span></span>
+                  </div>
+
+                  <div class="rail-title-block">
+                    <h2 id="builder-heading">Nouveau quiz</h2>
+                    <span class="rail-sub">Les modifications restent locales jusqu'à l'enregistrement.</span>
+                  </div>
+
+                  <p class="hint builder-draft-note" id="builder-draft-note" hidden></p>
+
+                  <div class="rail-field">
+                    <label for="quiz-title">Titre du quiz</label>
+                    <input id="quiz-title" placeholder="Ex. Spécial variété française" />
+                  </div>
+
+                  <div class="rail-pills editor-summary" id="builder-summary" aria-live="polite">
+                    <span class="pill" id="builder-count">0 manche</span>
+                    <span class="pill pill--green" id="builder-ready">0 prête</span>
+                    <span class="pill pill--warn" id="builder-todo" hidden>0 à compléter</span>
+                  </div>
+
+                  <div class="rail-actions">
+                    <button type="button" class="rail-action rail-action--accent" id="rail-generate">✨ Générer avec l'IA</button>
+                    <button type="button" class="rail-action" id="rail-import">📥 Importer une playlist</button>
+                    <button type="button" class="rail-action rail-assistant-btn" id="rail-open-chat" aria-controls="ai-chat" aria-expanded="false">💬 Ouvrir l'assistant IA</button>
+                  </div>
+
+                  <div class="rail-section-head">
+                    <span class="rail-kicker">Manches</span>
+                    <span class="pill pill--soft" id="rail-round-count">0</span>
+                  </div>
+                  <div class="round-list" id="rail-rounds" role="list" aria-label="Manches du quiz"></div>
+                  <button type="button" class="add-round-btn" id="add-round">➕ Ajouter une manche</button>
+                  <p class="hint builder-tip">Astuce : colle une URL YouTube (ou juste l'ID), ou recherche un extrait officiel
+                    de 30 s (iTunes/Deezer) par titre/artiste — l'extrait officiel est prioritaire. Chaque vidéo YouTube
+                    est vérifiée (lisible en intégration + piste audio détectée) : une vidéo refusée bloque
+                    l'enregistrement, une vérification incertaine est signalée mais autorisée. Les joueurs répondent
+                    au QCM sur leur téléphone.</p>
+                </div>
+              </aside>
+
+              <section class="pane pane--edit" id="pane-edit" data-pane="edit" role="tabpanel" aria-labelledby="tab-edit">
+                <div class="editor-scroll" id="editor-scroll">
+                  <div class="editor-inner" id="editor-inner">
+                    <div id="builder-empty" class="editor-empty" hidden>
+                      <p><strong>Aucune manche</strong></p>
+                      <p class="hint">Ajoute une manche depuis le volet « Manches » pour commencer.</p>
+                    </div>
+                    <div id="builder-rounds"></div>
+                    <div class="editor-nav" id="editor-nav">
+                      <button type="button" class="btn btn--ghost btn--sm" id="builder-prev">‹ Précédente</button>
+                      <span class="editor-nav__pos" id="builder-position" aria-live="polite">1 / 1</span>
+                      <button type="button" class="btn btn--ghost btn--sm" id="builder-next">Suivante ›</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <aside class="pane pane--chat ai-chat" id="ai-chat" data-pane="chat" role="tabpanel" aria-labelledby="tab-chat">
+                <div class="ai-chat__head chat-head">
+                  <div class="chat-title-wrap">
+                    <span class="chat-icon" aria-hidden="true">✨</span>
+                    <div class="ai-chat__heading chat-title-col">
+                      <h3 id="ai-chat-title">💬 Assistant IA</h3>
+                      <span class="chat-sub" id="chat-sub">Édition conversationnelle du brouillon</span>
+                      <span class="pill ai-chat__badge pill--restored" id="ai-chat-badge" hidden>Conversation reprise</span>
+                    </div>
+                  </div>
+                  <div class="chat-head__actions">
+                    <button id="ai-chat-clear" type="button" class="btn btn--ghost btn--sm chat-clear" hidden>Effacer</button>
+                    <button type="button" class="icon-btn chat-close" id="chat-close" aria-label="Fermer l'assistant IA" title="Fermer l'assistant IA">✕</button>
+                  </div>
+                </div>
+
+                <p class="chat-restored-note" id="chat-loading-note" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span> Chargement de la conversation…</p>
+                <p class="chat-restored-note" id="chat-restored-note" role="status" aria-live="polite" hidden><strong>Conversation reprise</strong> · 0 message restauré depuis ton compte.</p>
+                <p class="chat-restored-note chat-notice--warn" id="chat-offline-note" role="status" aria-live="polite" hidden><strong>Serveur indisponible</strong> · L'assistant reste utilisable, mais les messages ne seront pas conservés.</p>
+                <p class="chat-restored-note chat-notice--info" id="chat-expired-note" role="status" aria-live="polite" hidden><strong>Conversation expirée</strong> · Conservée 7 jours ; démarre une nouvelle conversation.</p>
+                <p class="chat-restored-note chat-notice--warn" id="chat-conflict-note" role="status" aria-live="polite" hidden><strong>Conversation modifiée ailleurs</strong> · Le fil a été rechargé depuis ton compte.</p>
+
+                <div class="chat-confirm" id="chat-confirm" role="alertdialog" aria-label="Confirmer l'effacement de la conversation" hidden>
+                  <p>Effacer les <strong id="chat-confirm-count">0</strong> messages de cette conversation ?<br />
+                    Le brouillon et les manches sont conservés.</p>
+                  <div class="chat-confirm__actions">
+                    <button type="button" class="btn btn--ghost btn--sm" id="chat-confirm-cancel">Annuler</button>
+                    <button type="button" class="btn btn--danger btn--sm" id="chat-confirm-ok">Effacer</button>
+                  </div>
+                </div>
+
+                <p id="ai-chat-unavailable" class="ai-chat__notice" role="status" hidden>
+                  L'assistant IA n'est pas configuré sur ce serveur (variable OPENAI_API_KEY manquante).
+                  Tu peux toujours modifier le quiz manuellement.</p>
+                <p class="hint ai-chat__hint" id="ai-chat-hint">Demande une modification en français : ajouter, retirer,
+                  remplacer ou réordonner des morceaux, changer le titre ou ajuster une question. Chaque morceau ajouté
+                  est vérifié côté serveur. Rien n'est enregistré avant ton clic sur « Enregistrer le quiz ».</p>
+
+                <div id="ai-chat-log" class="ai-chat__log chat-log" role="log" aria-live="polite" aria-relevant="additions text"
+                  aria-label="Conversation avec l'assistant IA" aria-busy="false">
+                  <p id="ai-chat-empty" class="hint ai-chat__empty">Ex. « Ajoute Bohemian Rhapsody de Queen »,
+                    « Rends la question 1 plus facile », « Supprime la dernière manche ».</p>
+                </div>
+
+                <p id="ai-chat-status" class="hint ai-chat__status chat-status" role="status" aria-live="polite"></p>
+                <div id="ai-chat-error" class="field-error chat-error" role="alert"></div>
+
+                <form id="ai-chat-form" class="ai-chat__form chat-foot" novalidate>
+                  <label for="ai-chat-input">Demande à l'assistant</label>
+                  <div class="ai-chat__composer composer">
+                    <textarea id="ai-chat-input" rows="2" maxlength="1000"
+                      placeholder="Ex. Ajoute un morceau des années 80 et renomme le quiz…"
+                      aria-describedby="ai-chat-hint ai-chat-error ai-chat-counter"></textarea>
+                    <button id="ai-chat-send" type="submit" class="btn btn--success">Envoyer</button>
+                  </div>
+                  <div class="composer-meta">
+                    <span class="hint">Conversation enregistrée sur ton compte · quiz non enregistré.</span>
+                    <p class="hint ai-chat__counter" id="ai-chat-counter">0 / 1000</p>
+                  </div>
+                </form>
+              </aside>
+
+              <div class="chat-backdrop" id="chat-backdrop" aria-hidden="true"></div>
+            </div>
+
             <div class="editor-savebar" id="editor-savebar">
               <div class="editor-savebar__meta">
                 <strong id="savebar-title">Prêt à enregistrer</strong>

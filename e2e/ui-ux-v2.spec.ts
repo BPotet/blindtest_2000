@@ -86,6 +86,7 @@ test('éditeur : cartes de manches, statuts, barre collante et aperçu image', a
   // Chaque proposition porte sa pastille de couleur (forme + couleur).
   await expect(block.locator('.option-swatch')).toHaveCount(4);
 
+  await block.locator('.fold--image summary').click();
   await block.locator('.r-img').fill('https://example.test/indice-v2.png');
   await expect(block.locator('.r-img-preview')).toBeVisible();
   await expect.poll(async () => block.locator('.r-img-preview img').evaluate((img: HTMLImageElement) => (
@@ -342,7 +343,7 @@ test("accueil hôte : groupes de quiz, menus d'actions et bloc Nouveau quiz", as
   expect(optionBoxes[0].x).toBeLessThan(optionBoxes[1].x);
   expect(optionBoxes[1].x).toBeLessThan(optionBoxes[2].x);
 
-  await page.click('#toggle-builder');
+  await page.click('#back-to-quiz');
   await expect(page.locator('#toggle-builder')).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#builder')).toBeHidden();
   await expect(page.locator('.home-quiz-card')).toBeVisible();

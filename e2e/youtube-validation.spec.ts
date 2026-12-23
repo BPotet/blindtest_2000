@@ -116,6 +116,7 @@ test('constructeur : vérifie la vidéo, bloque le refus et avertit si non véri
   const verify = block.locator('.r-yt-check');
   await block.locator('.r-opt').nth(0).fill('Alpha');
   await block.locator('.r-opt').nth(1).fill('Beta');
+  await block.locator('.fold--yt summary').click();
 
   // 1) Vidéo lisible avec son : pastille OK et aperçu autorisé.
   await yt.fill('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10s');
