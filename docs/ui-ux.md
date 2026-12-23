@@ -209,8 +209,15 @@ les surfaces).
   brouillon. » ; un succès partiel affiche le bilan exact des manches mises à
   jour et écartées. En cas de schéma LLM incompréhensible ou de JSON tronqué
   (502), l'alerte affiche le message contrôlé invitant à reformuler ou
-  réessayer, sans nouvelle bulle assistant ni faux succès ; les bulles
-  précédentes restent visibles. L'application d'une réponse préserve `editingQuizId`, le titre du
+  réessayer, avec la raison précise bornée, complétée si besoin par
+  `Code : <code>.` et `Réf. logs : <requestId>.` (identifiant corrélé aux logs
+  serveur `[ai-chat]` et à l'en-tête `X-Request-Id`), sans nouvelle bulle
+  assistant ni faux succès ; les bulles précédentes restent visibles. Le texte
+  de l'alerte est injecté uniquement via `textContent` (longueur max 1800
+  caractères), jamais en HTML : un `<img onerror=…>` renvoyé par le serveur
+  s'affiche littéralement sans créer d'élément ni exécuter de script. La
+  requête envoie aussi le `scope` courant (`quiz:<id>`/`draft:<id>` valide)
+  pour corréler les logs. L'application d'une réponse préserve `editingQuizId`, le titre du
   constructeur, la note de brouillon et le libellé de sauvegarde. Les
   changements d'image renvoyés par l'assistant (`changed: true`) sont appliqués
   immédiatement au constructeur : champ `.r-img`, aperçu `.r-img-preview`
@@ -320,6 +327,10 @@ les surfaces).
       Effacer avec confirmation inline + `DELETE` + brouillon conservé,
       isolation par compte et démos refusées côté API, migration
       `draft → quiz` à l'enregistrement.
+- [ ] **Alertes IA diagnostiques** : raison précise + `Code : …` +
+      `Réf. logs : …` visibles dans `#ai-chat-error` (`role="alert"`), bornées
+      et rendues via `textContent` (aucune injection HTML), `scope` envoyé et
+      logs `[ai-chat]` corrélés sans secret.
 - [ ] **Nettoyage d'état** : aucune image, options, verrou ou message de la
       manche précédente ne subsiste sur les écrans attente/décompte/chargement.
 - [ ] **Indice visuel / manches image** : le champ Image et l'aperçu

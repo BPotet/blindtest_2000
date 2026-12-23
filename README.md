@@ -379,13 +379,15 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   `OPENAI_BASE_URL` et `YOUTUBE_API_KEY` que la génération).
   - Corps : `{ "message": "Ajoute Bohemian Rhapsody et renomme le quiz",
     "history": [{ "role": "user" | "assistant", "content": "..." }],
-    "draft": { "title": "...", "theme"?: "...", "rounds": [...] } }`.
-    `message` : 1–1000 caractères ; `history` : 20 messages max, 1000
-    caractères chacun ; `draft.rounds` : 0–100 manches avec les champs du
-    constructeur (`youtube`, `image`, `preview*`, `previewTitle`,
-    `previewArtist`, `startSeconds`, `durationSeconds`, `question`, `options`,
-    `correctIndex`, `answerLabel` ; `image` doit être une URL http(s) ≤ 500
-    caractères ou vide).
+    "draft": { "title": "...", "theme"?: "...", "rounds": [...] },
+    "scope"?: "quiz:<id>" | "draft:<id>" }`.
+    `message` : 1–1000 caractères ; `scope` facultatif (portée valide
+    `quiz:`/`draft:` + 1–100 caractères `[A-Za-z0-9_-]`, utilisé pour
+    corréler les logs) ; `history` : 20 messages max, 1000 caractères chacun ;
+    `draft.rounds` : 0–100 manches avec les champs du constructeur (`youtube`,
+    `image`, `preview*`, `previewTitle`, `previewArtist`, `startSeconds`,
+    `durationSeconds`, `question`, `options`, `correctIndex`, `answerLabel` ;
+    `image` doit être une URL http(s) ≤ 500 caractères ou vide).
   - Réponse `200` : `{ reply, title, theme, rounds, count, changed, sources:
     { preview, youtube, image? }, applied: { added, removed, replaced, updated,
     moved, titleChanged, operations }, skipped }` (`image` seulement si au moins
@@ -395,16 +397,27 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
     débit, `503` `ai_generation_disabled` sans `OPENAI_API_KEY`, `422`
     `no_rounds_generated` si la playlist résultante est vide, `502`
     `ai_chat_failed` si le LLM est indisponible ou renvoie un contrat invalide.
-    Un JSON invalide ou tronqué renvoie un message explicite (« réponse
-    illisible… aucune modification n'a été appliquée… reformule ta demande ou
-    réessaie ») et un schéma irréparable un message tout aussi clair
-    (« modification incompréhensible ou non prise en charge… aucune
-    modification n'a été appliquée… »), sans jamais afficher ni persister de
-    faux succès.
+    Chaque erreur renvoie un corps structuré
+    `{ error, code, requestId, message }` (+ `failureType` pour les échecs du
+    service IA) et l'en-tête `X-Request-Id` égal à `requestId` (format
+    `ai-<16 hex>`). Le `message` reste contrôlé et se termine par
+    `Réf. logs : <requestId>.` ; `code` est stable et aligné sur le type
+    d'échec (`llm_truncated`, `json_invalid`, `unknown_operation`,
+    `schema_validation`, `empty_patch`, `forbidden_field`,
+    `invalid_candidate_round`, `too_many_operations`, `index_out_of_bounds`,
+    `http_401`, `unauthenticated`, `rate_limited`, `ai_disabled`,
+    `invalid_input`, etc.). Un JSON invalide ou tronqué renvoie un message
+    explicite (« réponse illisible… aucune modification n'a été appliquée…
+    reformule ta demande ou réessaie ») et un schéma irréparable un message
+    tout aussi clair avec le détail utile borné (champ/opération fautive,
+    type reçu, budget de 50 opérations et suggestion `dedupe` si besoin), sans
+    jamais afficher ni persister de faux succès.
 - **Contrat LLM normalisé puis strict** : le modèle répond uniquement un JSON
   `{ reply, operations }` avec des opérations structurées `add`, `remove`,
   `replace`, `update` (question/options/correctIndex/answerLabel et champs
-  image `image`/`imageUrl`/`imageQuery`), `title` et `move`. Avant la
+  image `image`/`imageUrl`/`imageQuery`), `title`, `move` et `dedupe` (alias
+  `remove_duplicates`, `deduplicate`, `delete_duplicates`,
+  `supprimer_doublons`, `dedupe_rounds`…). Avant la
   validation zod stricte, une normalisation tolérante accepte les variantes
   réalistes de forme d'un LLM : alias d'enveloppe (`message`, `edits`, `ops`,
   etc.), champs supplémentaires bénins ignorés (métadonnées `reason`,
@@ -473,10 +486,16 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   format strict des opérations (`op`, `index` 0-based, `patch`,
   `correctIndex`, `options`, `answerLabel`) et de rester compact pour les
   modifications de masse (un `update` par manche avec seulement les champs
-  modifiés) afin d'éviter une réponse JSON tronquée. Le brouillon et l'historique sont traités comme des données
-  non fiables (consigne anti-injection, historique balisé comme contexte
-  uniquement). Un dépassement du budget de 50 opérations renvoie un 502
-  contrôlé précisant qu'aucune modification n'a été appliquée.
+  modifiés) afin d'éviter une réponse JSON tronquée. Pour une demande de
+  repasse globale anti-doublons (« Repasse sur l'ensemble du quizz et évite
+  les doublons de séries/films/jeux vidéos »), le prompt documente
+  l'opération `dedupe`/`remove_duplicates` (retrait des manches en double en
+  conservant la première occurrence) et rappelle le budget de 50 opérations
+  (préférer `dedupe` à des dizaines d'opérations unitaires). Le brouillon et
+  l'historique sont traités comme des données non fiables (consigne
+  anti-injection, historique balisé comme contexte uniquement). Un dépassement
+  du budget de 50 opérations renvoie un 502 contrôlé précisant qu'aucune
+  modification n'a été appliquée et mentionnant `dedupe` pour les doublons.
 - **Résolution et garde-fous serveur** : les opérations sont appliquées dans
   l'ordre ; chaque morceau audio ajouté/remplacé est résolu par extrait
   officiel iTunes/Deezer puis, en repli seulement, par recherche YouTube ;
@@ -490,7 +509,12 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   quelles sans appel réseau supplémentaire. Les propositions introuvables,
   refusées ou en doublon sont écartées (`image_unavailable` pour une image
   refusée/indisponible) et expliquées ; aucune manche sans audio vérifié en
-  mode audio ou sans image vérifiée en mode image n'est ajoutée ; la playlist
+  mode audio ou sans image vérifiée en mode image n'est ajoutée. Une opération
+  `dedupe` (ou un alias) retire d'un coup les doublons de morceaux **et**
+  d'œuvres (film, série, jeu vidéo, album, personnage, œuvre) en comparant le
+  titre d'œuvre normalisé, même si les manches portent des morceaux ou
+  identifiants preview différents ; les doublons retirés par `dedupe` comme
+  par la déduplication finale sont comptés dans `applied.removed`. La playlist
   finale est dédupliquée en préservant l'ordre (1 à 100 manches). Ajouter ou
   modifier une image via `update` sur une manche audio est refusé avec une note
   honnête (`image_unavailable`) sans appliquer le reste du patch ; utiliser
@@ -576,6 +600,31 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   et les manches restent locaux. Rien n'est écrit pour le quiz avant le clic
   sur « Enregistrer le quiz » / « Mettre à jour » (flux `POST /api/quizzes` ou
   `PUT /api/quizzes/:id` existant).
+- **Logs & diagnostics exploitables sur Render** : chaque requête (succès,
+  refus ou échec) émet une ligne JSON préfixée `[ai-chat] ` sur stdout
+  (`info`) ou stderr (`warn`/`error`), avec `ts`, `event`
+  (`ai_chat_failure`, `ai_chat_revalidation`, `ai_chat_result`), `level`,
+  `requestId`, `accountId` (sans secret), `scope`, `failureType`, `code`,
+  `message` et `details` bornés. On y trouve la vraie cause : statut HTTP LLM
+  et tentative, timeout/durée, erreur réseau, réponse vide, JSON invalide ou
+  tronqué (`finish_reason`, longueur, extrait début/fin borné, erreur de
+  parsing), validation zod (chemin, code, clé/opération fautive, type reçu,
+  nombre d'opérations, extrait borné), opération inconnue, index hors bornes,
+  patch vide, champ interdit, manche candidate invalide, > 50 opérations,
+  revalidations preview/YouTube/image (`stage`, `attempt`/`maxAttempts`,
+  `status`, code), skips (`incoherent_round`, `duplicate`…), no-op et limites
+  métier (100 manches, playlist vide). Les valeurs sensibles (clé API, cookie,
+  `Authorization`, token, JWT, mot de passe, identifiants dans une URL) sont
+  remplacées par `[redacted]` ; les chaînes, tableaux et objets sont bornés
+  (longueur, profondeur, nombre d'éléments) et le message utilisateur complet
+  n'est jamais recopié. **Pour diagnostiquer un échec** : dans l'alerte du
+  constructeur, relève `Code : …` et `Réf. logs : ai-…`, puis dans Render
+  (`Logs`) filtre sur ce `requestId` (ou sur `[ai-chat]` / le `code`) et sur
+  l'heure ; l'en-tête HTTP `X-Request-Id` porte le même identifiant pour
+  corréler logs serveur, reverse-proxy et réponse. Le logger est injectable
+  (`buildServer({ aiChatLogger })`, `new AiQuizChat({ logger })`) pour les
+  tests ; en production le logger console par défaut suffit (`console.log` /
+  `console.error`, compatibles Render).
 
 | Variable | Rôle | Défaut |
 |---|---|---|
@@ -734,10 +783,16 @@ npm run typecheck # vérification TypeScript
   preview+YouTube, génération image sans audio et persistance `imageUrl`,
   erreurs 502 sans fuite de clé, 422 avec morceaux/images écartés) ;
   `src/ai-chat.integration.test.ts` couvre `/api/quizzes/ai-chat` (édition,
-  erreurs, validation, harmonisation d'une manche film avec titre complété,
-  réponses honnêtes sans faux succès et succès partiel, ajout/mise à
+  erreurs structurées `code`/`requestId`/`X-Request-Id`/`Réf. logs`, logs
+  corrélés par compte et `scope`, expurgation des secrets, dédoublonnage
+  `remove_duplicates`, validation, harmonisation d'une manche film avec titre
+  complété, réponses honnêtes sans faux succès et succès partiel, ajout/mise à
   jour/retrait d'image, refus sur manche audio, image bloquée, aucune
-  sauvegarde automatique) ; les tests
+  sauvegarde automatique) ; `src/game/ai-chat-diagnostics.test.ts` couvre
+  l'expurgation récursive, les bornes, les références de logs et le logger
+  console ; `src/game/ai-quiz-chat.test.ts` couvre les diagnostics de parsing
+  LLM/zod/opérations, les alias `dedupe`, le dédoublonnage de 40 manches
+  d'œuvres et les logs de revalidation/skips ; les tests
   `src/game/ai-chat-session.test.ts` (mémoire, migration, TTL, quota) et
   `src/ai-chat-session.integration.test.ts` couvrent la persistance des
   sessions (auth, validation, propriété, démos, conflits de version, TTL,
@@ -756,7 +811,9 @@ npm run typecheck # vérification TypeScript
   erreurs 422/502/réseau) et le chat IA (dont question jeu vidéo avec options
   noms de jeux et skip `incoherent_round`, harmonisation d'une manche film avec
   proposition complétée et no-op mensonger jamais affiché comme un succès,
-  application d'une manche image sans sauvegarde automatique),
+  application d'une manche image sans sauvegarde automatique, `scope` envoyé et
+  alerte affichant raison + `Code : …` + `Réf. logs : …` en texte brut sans
+  injection HTML),
   l'éditeur 3 volets (`e2e/editor-3panes.spec.ts` :
   largeurs 1280/1920/2560, tiroir 1100, onglets mobile 375×812, restauration
   après reload, `pendingTurn` non auto-envoyé, effacement confirmé), avec API

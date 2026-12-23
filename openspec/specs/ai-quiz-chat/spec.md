@@ -14,20 +14,33 @@ n'est enregistré en base sans validation manuelle._
 
 ### Requirement: Conversation authentifiée, bornée et désactivable sans clé
 Un hôte connecté SHALL pouvoir envoyer une demande d'édition via
-`POST /api/quizzes/ai-chat` avec `{ message, history?, draft }`. L'endpoint
-SHALL exiger une session hôte (401 sinon), être limité en débit (15 requêtes /
-minute / IP, 429 `too_many_requests` au-delà) et répondre 503
-`ai_generation_disabled` avec un message clair si `OPENAI_API_KEY` est absente,
-sans jamais exposer la clé. La configuration SHALL réutiliser
+`POST /api/quizzes/ai-chat` avec `{ message, history?, draft, scope? }`.
+`scope` facultatif SHALL être une portée valide `quiz:<id>` ou `draft:<id>`
+(1 à 100 caractères `[A-Za-z0-9_-]`) utilisée pour corréler les logs ; il est
+ignoré sémantiquement par le moteur mais journalisé (ou `unknown` s'il est
+absent). L'endpoint SHALL exiger une session hôte (401 sinon), être limité en
+débit (15 requêtes / minute / IP, 429 `too_many_requests` au-delà) et répondre
+503 `ai_generation_disabled` avec un message clair si `OPENAI_API_KEY` est
+absente, sans jamais exposer la clé. La configuration SHALL réutiliser
 `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL` et `YOUTUBE_API_KEY`.
 
 La requête SHALL être validée strictement (400 `invalid_input` sinon) :
-`message` de 1 à 1000 caractères, `history` facultatif de 20 messages maximum
+`message` de 1 à 1000 caractères, `scope` facultatif au format ci-dessus,
+`history` facultatif de 20 messages maximum
 (`{ role: "user" | "assistant", content: 1..1000 }`), et `draft`
 `{ title (≤ 120), theme? (≤ 300), rounds? (0..100 manches) }` contenant les
 champs du constructeur (`youtube`, `image`, `audioSource`, champs `preview*`,
 `previewTitle`, `previewArtist`, `startSeconds`, `durationSeconds`, `question`,
 `options`, `correctIndex`, `answerLabel`). Aucun champ inconnu n'est accepté.
+
+Chaque réponse d'erreur (400, 401, 422, 429, 502, 503) SHALL avoir un corps JSON
+structuré `{ error, code, requestId, message }` (plus `failureType` pour les
+échecs du service IA), avec un `requestId` unique au format
+`ai-<16 hexadécimaux>` également renvoyé dans l'en-tête `X-Request-Id`. Le
+`message` SHALL rester un message utilisateur contrôlé et compréhensible
+(raison précise bornée) terminé par `Réf. logs : <requestId>.` : il ne SHALL
+jamais contenir de secret, de clé API, de cookie, de token ni de détail interne
+non borné.
 
 #### Scenario: Demande valide
 - **WHEN** un hôte connecté envoie un message, un historique éventuel et un
@@ -42,13 +55,17 @@ champs du constructeur (`youtube`, `image`, `audioSource`, champs `preview*`,
 
 #### Scenario: Appel non authentifié ou hors limites
 - **WHEN** l'appel est fait sans session, ou avec un message vide / trop long,
-  un historique de plus de 20 messages, un rôle système dans l'historique ou un
-  brouillon de plus de 100 manches ou avec un champ inconnu
-- **THEN** l'endpoint répond 401 ou 400 avant tout appel LLM
+  un historique de plus de 20 messages, un rôle système dans l'historique, un
+  `scope` mal formé ou un brouillon de plus de 100 manches ou avec un champ
+  inconnu
+- **THEN** l'endpoint répond 401 ou 400 avant tout appel LLM, avec `code`,
+  `requestId`, en-tête `X-Request-Id` et `Réf. logs : <requestId>.` dans le
+  message ; un `scope` mal formé renvoie une raison ciblant le champ `scope`
 
 #### Scenario: Limite de débit
 - **WHEN** un même client dépasse 15 demandes par minute
-- **THEN** l'endpoint répond 429 `too_many_requests`
+- **THEN** l'endpoint répond 429 `too_many_requests` avec `code: "rate_limited"`
+  et une référence de logs corrélée
 
 ### Requirement: Contrat LLM normalisé puis strict et opérations structurées
 Le serveur SHALL appeler l'API OpenAI-compatible via `fetch` natif (sans SDK),
@@ -59,7 +76,9 @@ troncature si nécessaire) et `operations` (50 maximum) composées uniquement de
 `add` (1..100 manches), `remove` (`index`), `replace` (`index`, `round`),
 `update` (`index`, `patch` avec au moins un champ `question`, `options`,
 `correctIndex`, `answerLabel`, `image`, `imageUrl` ou `imageQuery`), `title`
-(`title`) ou `move` (`from`, `to`). Les index SHALL être numérotés à partir de
+(`title`), `move` (`from`, `to`) ou `dedupe` (sans paramètre ; alias acceptés
+`remove_duplicates`, `deduplicate`, `delete_duplicates`, `supprimer_doublons`,
+`dedupe_rounds`, etc.). Les index SHALL être numérotés à partir de
 0 et bornés à 0..99. Avant la validation zod stricte, une normalisation
 tolérante SHALL accepter les variantes de forme réalistes d'un LLM sans
 affaiblir les contrôles de sécurité ni les règles métier : alias d'enveloppe
@@ -145,12 +164,20 @@ le prompt SHALL imposer d'examiner toutes les manches et de renvoyer une
 opération `update` complète pour chaque manche concernée, de regrouper les
 changements d'une même manche dans un seul `update` (budget maximal de 50
 opérations par réponse) et de ne jamais annoncer dans `reply` une modification
-qui n'est pas portée par une opération valide. Si une demande est réellement
-irréalisable (par exemple image sur une manche audio ou doublon), l'assistant
-SHALL l'expliquer en langage utilisateur simple et proposer une alternative
-concrète via des opérations valides quand c'est possible ; s'il ne peut pas
-modifier malgré tout, il SHALL renvoyer `operations: []` et l'expliquer
-honnêtement sans prétendre avoir modifié le brouillon.
+qui n'est pas portée par une opération valide. Pour une demande de repasse
+globale anti-doublons (« Repasse sur l'ensemble du quizz et évite les doublons
+de séries/films/jeux vidéos »), le prompt SHALL documenter l'opération
+`dedupe`/`remove_duplicates` (qui retire les manches dont l'œuvre ou le
+morceau est répété en conservant la première occurrence) et rappeler le budget
+de 50 opérations par réponse (regrouper les modifications d'une même manche
+dans un seul `update`, préférer `dedupe` à des dizaines d'opérations
+individuelles). L'assistant SHALL pouvoir expliquer un doublon et le résoudre
+par `dedupe` plutôt que de refuser ; si une demande est réellement irréalisable
+(par exemple image sur une manche audio), il SHALL l'expliquer en langage
+utilisateur simple et proposer une alternative concrète via des opérations
+valides quand c'est possible ; s'il ne peut pas modifier malgré tout, il SHALL
+renvoyer `operations: []` et l'expliquer honnêtement sans prétendre avoir
+modifié le brouillon.
 
 Pour les demandes de période ou de filtre portant sur les questions,
 réponses, jeux vidéo, animés ou œuvres (par exemple « jeux vidéo et animés
@@ -197,14 +224,20 @@ vérification complète par le résolveur d'images sûr.
   l'historique/le brouillon
 - **THEN** la réponse est rejetée sans appliquer aucune modification et les
   instructions ne sont pas exécutées ; l'endpoint répond 502 `ai_chat_failed`
-  avec un message contrôlé et compréhensible : pour un JSON invalide/tronqué,
-  un message indiquant que la réponse est illisible et qu'aucune modification
-  n'a été appliquée avec invitation à reformuler/réessayer ; pour un schéma
-  invalide, un message indiquant que la modification est incompréhensible ou
-  non prise en charge et qu'aucune modification n'a été appliquée avec
-  invitation à reformuler/réessayer ; pour un dépassement du budget
-  d'opérations, le maximum de 50 opérations et l'absence de modification
-  appliquée
+  avec un `code` stable aligné sur le type d'échec (`llm_truncated`,
+  `json_invalid`, `unknown_operation`, `schema_validation`, `empty_patch`,
+  `forbidden_field`, `invalid_candidate_round`, `too_many_operations`…), une
+  `requestId` et un message contrôlé et compréhensible : pour un JSON
+  invalide/tronqué, un message indiquant que la réponse est illisible et
+  qu'aucune modification n'a été appliquée avec invitation à
+  reformuler/réessayer ; pour un schéma invalide, un message indiquant que la
+  modification est incompréhensible ou non prise en charge avec le détail
+  utile borné (chemin/type de champ ou opération fautive) et l'absence de
+  modification appliquée avec invitation à reformuler/réessayer ; pour un
+  dépassement du budget d'opérations, le maximum de 50 opérations, une
+  indication d'utiliser `dedupe`/des lots plus compacts et l'absence de
+  modification appliquée ; pour une opération inconnue, le nom fautif borné et
+  la liste des opérations supportées (dont `dedupe`)
 
 ### Requirement: Application séquentielle et résolution serveur du brouillon
 Les opérations SHALL être appliquées dans l'ordre du tableau. Les manches
@@ -238,7 +271,17 @@ Retirer l'image (`image`/`imageUrl`/`imageQuery` vide) est appliqué
 (`image: ""`) et réduit d'autant le compteur d'images.
 
 La playlist résultante SHALL être dédupliquée en préservant l'ordre (première
-occurrence conservée) et contenir entre 1 et 100 manches. Un `update` portant
+occurrence conservée) et contenir entre 1 et 100 manches. La déduplication
+SHALL reconnaître les doublons de morceaux mais aussi les doublons d'œuvres
+(film, série, jeu vidéo, album, personnage, œuvre) en comparant le titre
+d'œuvre normalisé, y compris lorsque les manches portent des morceaux ou des
+identifiants preview différents ; les manches retirées par la déduplication
+finale ou par l'opération `dedupe` SHALL être comptées dans
+`applied.removed`. L'opération `dedupe` SHALL retirer tous les doublons
+(œuvres et morceaux) d'un coup, conserver les métadonnées des manches gardées,
+mettre à jour `count`/`changed` et tracer le nombre de manches avant/après et
+le nombre retiré ; si aucune manche n'est retirée, `changed` reste `false` et
+le résultat est un no-op honnête. Un `update` portant
 uniquement sur des champs hors QCM (`question`, image, etc.) SHALL s'appliquer
 même si les options existantes laissées intactes ne sont pas cohérentes avec le
 titre du morceau ou ont un format particulier ; la validation QCM ne SHALL
@@ -498,6 +541,103 @@ conservé.
   restriction technique ; une demande réellement irréalisable est expliquée en
   langage utilisateur simple avec une alternative quand elle existe
 
+### Requirement: Diagnostics structurés, logs exploitables et expurgés
+Chaque requête `/api/quizzes/ai-chat`, qu'elle réussisse ou qu'elle échoue,
+SHALL produire au moins une ligne de log structurée JSON sur stdout/stderr
+(exploitable dans les logs Render) préfixée `[ai-chat] `, contenant `ts`,
+`event`, `level`, `requestId`, le compte sans secret (`accountId`), la portée
+(`scope`), le type d'échec (`failureType`), un `code` stable et un `message`
+court. Les événements SHALL être `ai_chat_failure` (refus/échec),
+`ai_chat_revalidation` (tentatives de recherche/sélection/validation
+preview, YouTube, image) et `ai_chat_result` (succès, no-op, résultat de
+`dedupe`/déduplication finale). Les logs SHALL couvrir au minimum :
+- erreurs HTTP du LLM (statut, tentative, extrait borné du corps), timeout
+  (durée), erreur réseau, réponse vide, réponse non conforme, JSON
+  invalide/tronqué (`finish_reason`, longueur du contenu, extrait de début et
+  de fin borné, position/erreur de parsing) ;
+- échec de validation/normalisation du schéma (chemin zod, code zod, clé ou
+  opération fautive, index et nombre d'opérations, type reçu, extrait borné),
+  opération inconnue (nom borné + opérations supportées), index hors bornes
+  (opération, index, nombre de manches), patch vide (clés), champ interdit
+  (chemin/clé/opération), manche candidate invalide, dépassement de 50
+  opérations (`operationCount`, `maxOperations`, types d'opérations) ;
+- revalidations preview/YouTube/image avec `stage`, `attempt`/`maxAttempts`,
+  `status` et code/statut bornés ; skips (`preview_validation`,
+  `youtube_validation`, `image_validation`, `incoherent_round`, `duplicate`)
+  et no-op ;
+- limites métier (plus de 100 manches, playlist vide) et erreurs inattendues
+  sans exposer de pile brute ni de contenu utilisateur complet.
+
+Les logs SHALL être corrélés par `requestId` (identique à l'en-tête
+`X-Request-Id` et à la `Réf. logs` affichée à l'hôte). Ils ne SHALL jamais
+contenir la clé API, un en-tête `Authorization`/`Cookie`, un cookie de session,
+un token/JWT, un mot de passe ni le contenu utilisateur complet non borné ; les
+chaînes, tableaux et objets SHALL être rédigés/expurgés récursivement et bornés
+(longueur, profondeur, nombre d'éléments). Un échec d'écriture des logs ne SHALL
+jamais faire échouer la requête. Le logger SHALL être injectable pour les tests
+(`AiQuizChat`/`buildServer`) et par défaut écrire une ligne `[ai-chat] {json}`
+sur stdout (info) ou stderr (warn/error).
+
+#### Scenario: Corrélation requête → logs → UI
+- **WHEN** une demande échoue (par exemple schéma `operations` invalide avec un
+  `scope: "quiz:quiz-42"`) depuis un compte authentifié
+- **THEN** la réponse 502 contient `code`, `requestId`, `failureType` et un
+  message avec `Réf. logs : <requestId>.` ; une ligne `ai_chat_failure` de même
+  `requestId`, `accountId`, `scope`, `failureType`, `code` et détails bornés
+  (chemin zod, type reçu, longueur/extrait) est émise, sans le message
+  utilisateur complet
+
+#### Scenario: Expurgation des secrets et contenu borné
+- **WHEN** le LLM renvoie une erreur HTTP contenant la clé API, un cookie ou un
+  Bearer, ou qu'une réponse dépasse plusieurs milliers de caractères
+- **THEN** les lignes de log contiennent `[redacted]` à la place des secrets,
+  des extraits bornés (avec mention de troncature) et jamais la clé, le cookie,
+  le token ni un message utilisateur intégral
+
+#### Scenario: Revalidation et échecs métier tracés
+- **WHEN** une manche est écartée en preview/YouTube/image, en
+  `incoherent_round` ou qu'une opération ne produit aucun changement
+- **THEN** les logs contiennent les tentatives (`attempt`/`maxAttempts`,
+  `status`, code) et les skips/no-op avec `requestId`, `scope` et
+  `failureType`, tandis que la réponse 200 reste honnête (`changed: false` ou
+  bilan partiel)
+
+### Requirement: Dédoublonnage explicite des séries, films et jeux vidéo
+L'hôte SHALL pouvoir demander une repasse globale anti-doublons (par exemple
+« Repasse sur l'ensemble du quizz et évite les doublons de séries/films/jeux
+vidéos ») sur un brouillon pouvant contenir jusqu'à 40 manches ou plus (dans
+la limite de 100). Le serveur SHALL accepter l'opération `dedupe` et ses alias
+(`remove_duplicates`, `deduplicate`, `delete_duplicates`, `supprimer_doublons`,
+`dedupe_rounds`, `dedupe_round`) et dédupliquer à la fois les morceaux répétés
+et les œuvres répétées (titre de film/série/jeu/album/personnage/œuvre
+normalisé), en conservant la première occurrence dans l'ordre et sans appel
+réseau de revalidation pour les manches conservées. Le résultat SHALL être
+appliqué au brouillon comme toute autre opération (`changed: true`,
+`rounds`, `count`, `applied.removed` incluant les doublons retirés),
+journalisé (`dedupe_applied` ou `dedupe_noop`, puis `final_dedupe` si la
+déduplication finale retire encore des manches) et documenté dans le prompt
+système avec le budget maximal de 50 opérations par réponse. Une demande de
+doublons ne SHALL pas être refusée comme irréalisable ni échouer faute de
+budget lorsque l'assistant utilise `dedupe` ; le serveur SHALL toujours
+garantir l'unicité finale de la playlist.
+
+#### Scenario: Repasse anti-doublons sur 40 manches
+- **WHEN** un brouillon de 40 manches contient des films répétés (même titre
+  d'œuvre avec des morceaux ou identifiants preview différents) et que le LLM
+  renvoie `{ op: "dedupe" }` ou `{ op: "remove_duplicates" }`
+- **THEN** les doublons sont retirés en conservant la première occurrence de
+  chaque œuvre, `count` et `applied.removed` reflètent les 20 manches retirées,
+  la réponse est 200 sans revalidation preview/YouTube et les logs corrélés
+  indiquent le nombre de manches avant/après et retirées
+
+#### Scenario: Budget d'opérations et doublons
+- **WHEN** le LLM tente de renvoyer plus de 50 opérations pour traiter 40
+  manches ou refuse un doublon
+- **THEN** le dépassement reste refusé en 502 avec un message actionnable
+  mentionnant `dedupe` et le maximum de 50 opérations, tandis que l'opération
+  `dedupe` est acceptée dans le budget et que la déduplication finale supprime
+  les doublons résiduels en les comptant dans `applied.removed`
+
 ### Requirement: Persistance serveur de la conversation IA par portée
 La conversation SHALL être persistée en base PostgreSQL (table
 `ai_chat_sessions` créée de façon idempotente dans `init()` du dépôt
@@ -588,7 +728,12 @@ constructeur : champ `.r-img`, aperçu `.r-img-preview` (image avec texte
 alternatif) et champs QCM de la manche, sans enregistrement automatique. Un no-op (`changed:
 false`) ou une erreur (HTTP, réseau ou réponse malformée) ne SHALL jamais
 corrompre la playlist : en cas d'échec, la bulle optimiste est retirée, la
-demande est restaurée dans le champ et l'alerte est affichée. Le statut UI
+demande est restaurée dans le champ et l'alerte est affichée. La requête SHALL
+envoyer le `scope` courant (`quiz:<id>` ou `draft:<id>`) quand il est valide.
+L'alerte d'erreur SHALL afficher la raison précise renvoyée par le serveur,
+complétée si besoin par `Code : <code>.` et `Réf. logs : <requestId>.` (bornée
+à 1800 caractères), en texte brut via `textContent` uniquement — jamais en
+HTML interprété — pour prévenir toute injection depuis une réponse serveur. Le statut UI
 SHALL correspondre exactement à `changed` : « Brouillon mis à jour » si
 `changed: true`, « Aucune modification appliquée au brouillon. » sinon ; quand
 `changed: false`, la réponse assistant affichée SHALL contenir la note honnête
@@ -633,10 +778,13 @@ sur desktop avec la sidebar hôte.
 #### Scenario: Échec serveur, schéma incompréhensible ou réseau
 - **WHEN** l'endpoint renvoie une erreur (y compris 502 pour un JSON tronqué ou
   un schéma LLM incompréhensible) ou que le réseau échoue
-- **THEN** le message d'erreur contrôlé et compréhensible est affiché, la
-  demande est restaurée, la bulle optimiste est retirée sans créer de nouvelle
-  bulle assistant ni afficher de faux succès, les bulles des tours précédents
-  restent inchangées et le titre comme les manches existantes restent intacts
+- **THEN** le message d'erreur contrôlé et compréhensible est affiché avec le
+  détail utile borné, le `Code : …` et la `Réf. logs : …` corrélée aux logs,
+  la demande est restaurée, la bulle optimiste est retirée sans créer de
+  nouvelle bulle assistant ni afficher de faux succès, les bulles des tours
+  précédents restent inchangées et le titre comme les manches existantes
+  restent intacts ; un contenu HTML présent dans le message est affiché
+  littéralement sans créer d'élément ni exécuter de script
 
 #### Scenario: No-op
 - **WHEN** l'assistant répond `changed: false`, y compris si son texte brut
