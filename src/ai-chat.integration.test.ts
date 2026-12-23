@@ -1040,13 +1040,18 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
       previewUrl: 'https://audio-ssl.itunes.apple.com/existing.m4a',
     });
     expect(body.rounds[0].options.every((option: string) => !/theme/i.test(option))).toBe(true);
-    expect(body.reply).toMatch(/reformulé les questions en jeu vidéo/);
+    expect(body.warnings).toEqual([
+      expect.objectContaining({ code: 'answer_label_title_mismatch', operation: 'update' }),
+    ]);
+    expect(body.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
+    expect(body.reply).toMatch(/Points à vérifier/);
+    expect(body.reply).not.toMatch(/reformulé les questions en jeu vidéo/);
     expect(body.reply).not.toMatch(/Aucune modification/);
     expect(previewFetch).not.toHaveBeenCalled();
     expect(youtubeSearch).not.toHaveBeenCalled();
   });
 
-  it('skip honnêtement une question « jeu vidéo » dont les options restent des titres de morceaux', async () => {
+  it('applique avec avertissement une question « jeu vidéo » dont les options restent des titres de morceaux', async () => {
     llmMode = 'game_question_incoherent';
     const originalRound = captureRound();
     const res = await chat({
@@ -1055,14 +1060,20 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as any;
-    expect(body.changed).toBe(false);
-    expect(body.applied).toMatchObject({ updated: 0, operations: 1 });
-    expect(body.rounds[0]).toEqual(originalRound);
-    expect(body.skipped).toHaveLength(1);
-    expect(body.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
-    expect(body.skipped[0].detail).toMatch(/jeu vidéo/i);
-    expect(body.reply).toMatch(/manche non modifiée/);
-    expect(body.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(body.changed).toBe(true);
+    expect(body.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(body.skipped).toEqual([]);
+    expect(body.rounds[0]).toMatchObject({
+      ...originalRound,
+      question: 'De quel jeu vidéo provient ce thème ?',
+    });
+    expect(body.warnings).toEqual([
+      expect.objectContaining({ code: 'question_options_incoherence', operation: 'update' }),
+    ]);
+    expect(body.warnings[0].message).toMatch(/jeu vidéo/i);
+    expect(body.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
+    expect(body.reply).toMatch(/Points à vérifier/);
+    expect(body.reply).not.toMatch(/Aucune modification/);
     expect(previewFetch).not.toHaveBeenCalled();
   });
 
@@ -1154,11 +1165,26 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
     expect(partialRes.status).toBe(200);
     const partial = (await partialRes.json()) as any;
     expect(partial.changed).toBe(true);
-    expect(partial.applied).toMatchObject({ updated: 1, operations: 2 });
-    expect(partial.skipped).toHaveLength(1);
-    expect(partial.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
-    expect(partial.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
-    expect(partial.reply).toMatch(/1 manche non modifiée/);
+    expect(partial.applied).toMatchObject({ updated: 2, operations: 2 });
+    expect(partial.skipped).toEqual([]);
+    expect(partial.rounds[0].options).toEqual([
+      "Star Wars, épisode V : L'Empire contre-attaque",
+      'Star Wars, épisode IV : Un nouvel espoir',
+      'Star Wars, épisode VI : Le Retour du Jedi',
+      'Rogue One: A Star Wars Story',
+    ]);
+    expect(partial.rounds[1].options).toEqual([
+      "L'Empire contre-attaque — The Imperial March",
+      'Star Wars, épisode IV : Un nouvel espoir',
+      'Star Wars, épisode VI : Le Retour du Jedi',
+      'Rogue One: A Star Wars Story',
+    ]);
+    expect(partial.warnings.map((warning: { code: string }) => warning.code)).toEqual(
+      expect.arrayContaining(['question_options_incoherence', 'option_format']),
+    );
+    expect(partial.reply).toMatch(/Modifications appliquées : 2 manches mises à jour\./);
+    expect(partial.reply).toMatch(/Points à vérifier/);
+    expect(partial.rounds).toHaveLength(2);
     expect(partial.reply).not.toContain("J'ai harmonisé toutes les propositions");
   });
 

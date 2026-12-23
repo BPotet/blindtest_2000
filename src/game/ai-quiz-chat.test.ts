@@ -580,30 +580,36 @@ describe('parseLlmChatResponse — contrat normalisé et strict', () => {
     ).toThrow(/incompréhensible ou non prise en charge/i);
   });
 
-  it('refuse un QCM ajouté avec options dupliquées, mauvaise réponse incohérente ou URL audio', () => {
-    expect(() =>
-      parseLlmChatResponse(
-        JSON.stringify({
-          reply: 'ok',
-          operations: [
-            {
-              op: 'add',
-              rounds: [candidate({ options: ['Bohemian Rhapsody', 'Bohemian Rhapsody', 'B', 'C'] })],
-            },
-          ],
-        }),
-      ),
-    ).toThrow(LLMGenerationError);
-    expect(() =>
-      parseLlmChatResponse(
-        JSON.stringify({
-          reply: 'ok',
-          operations: [
-            { op: 'add', rounds: [candidate({ options: ['A', 'B', 'C', 'D'] })] },
-          ],
-        }),
-      ),
-    ).toThrow(LLMGenerationError);
+  it('accepte au parsing un QCM ajouté avec options dupliquées ou sémantiquement incohérent, mais refuse une URL audio', () => {
+    const duplicate = parseLlmChatResponse(
+      JSON.stringify({
+        reply: 'ok',
+        operations: [
+          {
+            op: 'add',
+            rounds: [candidate({ options: ['Bohemian Rhapsody', 'Bohemian Rhapsody', 'B', 'C'] })],
+          },
+        ],
+      }),
+    );
+    expect(duplicate.operations[0]).toMatchObject({
+      op: 'add',
+      rounds: [{ options: ['Bohemian Rhapsody', 'Bohemian Rhapsody', 'B', 'C'] }],
+    });
+
+    const incoherent = parseLlmChatResponse(
+      JSON.stringify({
+        reply: 'ok',
+        operations: [
+          { op: 'add', rounds: [candidate({ options: ['A', 'B', 'C', 'D'] })] },
+        ],
+      }),
+    );
+    expect(incoherent.operations[0]).toMatchObject({
+      op: 'add',
+      rounds: [{ options: ['A', 'B', 'C', 'D'] }],
+    });
+
     expect(() =>
       parseLlmChatResponse(
         JSON.stringify({
@@ -614,26 +620,29 @@ describe('parseLlmChatResponse — contrat normalisé et strict', () => {
     ).toThrow(LLMGenerationError);
   });
 
-  it('refuse un update vide ou avec options incohérentes', () => {
+  it('refuse un update vide ou avec un index de bonne réponse hors proposition, mais accepte les options dupliquées', () => {
     expect(() =>
       parseLlmChatResponse(
         JSON.stringify({ reply: 'ok', operations: [{ op: 'update', index: 0, patch: {} }] }),
       ),
     ).toThrow(LLMGenerationError);
-    expect(() =>
-      parseLlmChatResponse(
-        JSON.stringify({
-          reply: 'ok',
-          operations: [
-            {
-              op: 'update',
-              index: 0,
-              patch: { options: ['A', 'A', 'B', 'C'] },
-            },
-          ],
-        }),
-      ),
-    ).toThrow(LLMGenerationError);
+    const duplicate = parseLlmChatResponse(
+      JSON.stringify({
+        reply: 'ok',
+        operations: [
+          {
+            op: 'update',
+            index: 0,
+            patch: { options: ['A', 'A', 'B', 'C'] },
+          },
+        ],
+      }),
+    );
+    expect(duplicate.operations[0]).toEqual({
+      op: 'update',
+      index: 0,
+      patch: { options: ['A', 'A', 'B', 'C'] },
+    });
     expect(() =>
       parseLlmChatResponse(
         JSON.stringify({
@@ -722,7 +731,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     ]);
   });
 
-  it('normalise en titres seuls un ajout LLM où seule la bonne proposition porte l’artiste', async () => {
+  it('conserve telles quelles les options d’un ajout LLM et signale seulement un format mélangé', async () => {
     const llmFetch = vi.fn(async () =>
       llmReply({
         reply: 'Ajouté.',
@@ -764,7 +773,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
     expect(result.rounds[0]).toMatchObject({
       options: [
-        'Bohemian Rhapsody',
+        'Queen — Bohemian Rhapsody',
         'We Will Rock You',
         "Don't Stop Me Now",
         'Under Pressure',
@@ -772,7 +781,11 @@ describe('AiQuizChat — édition conversationnelle', () => {
       correctIndex: 0,
       answerLabel: 'Queen — Bohemian Rhapsody',
     });
-    expect(result.rounds[0].options.some((option) => option.includes('Queen'))).toBe(false);
+    expect(result.skipped).toEqual([]);
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ code: 'option_format', operation: 'add' }),
+    ]);
+    expect(result.reply).toMatch(/Points à vérifier/);
   });
 
   it('réserve YouTube au repli quand aucun extrait officiel n’existe', async () => {
@@ -1338,12 +1351,12 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
   });
 
-  it('contrôle la cohérence titre / réponse révélée et n’injecte jamais answerLabel dans les options', async () => {
+  it('applique les modifications de réponse révélée et n’injecte jamais answerLabel dans les options, avec avertissements non bloquants', async () => {
     const round = draftRound({
       previewTitle: 'La vie en rose',
       previewArtist: 'Édith Piaf',
       answerLabel: 'Édith Piaf — La vie en rose',
-      options: ['Édith Piaf — La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
+      options: ['La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
       correctIndex: 0,
     });
     const previewService = new PreviewService({
@@ -1391,18 +1404,23 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(canonical.rounds[0].answerLabel).toBe('Édith Piaf — La vie en rose (1946)');
 
     // Même avec un préfixe artiste envoyé par le LLM sur la bonne proposition,
-    // les options sont normalisées en titres seuls et restent au même index.
+    // les options restent telles qu'envoyées (aucune normalisation abusive),
+    // avec un simple avertissement de format mélangé.
     const normalized = await run({
       options: ['Édith Piaf — La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
     });
+    expect(normalized.changed).toBe(true);
     expect(normalized.rounds[0].options).toEqual([
-      'La vie en rose',
+      'Édith Piaf — La vie en rose',
       'Leurre A',
       'Leurre B',
       'Leurre C',
     ]);
     expect(normalized.rounds[0].correctIndex).toBe(0);
     expect(normalized.rounds[0].answerLabel).toBe('Édith Piaf — La vie en rose');
+    expect(normalized.warnings).toEqual([
+      expect.objectContaining({ code: 'option_format' }),
+    ]);
 
     // Options + answerLabel avec préfixe artiste sur la bonne option : le
     // libellé révélé mis à jour n'est pas réinjecté dans les options.
@@ -1410,20 +1428,41 @@ describe('AiQuizChat — édition conversationnelle', () => {
       options: ['Édith Piaf — La vie en rose', 'Leurre A', 'Leurre B', 'Leurre C'],
       answerLabel: 'Édith Piaf — La vie en rose (1946)',
     });
-    expect(relabeled.rounds[0].options[0]).toBe('La vie en rose');
+    expect(relabeled.changed).toBe(true);
+    expect(relabeled.rounds[0].options[0]).toBe('Édith Piaf — La vie en rose');
     expect(relabeled.rounds[0].answerLabel).toBe('Édith Piaf — La vie en rose (1946)');
 
-    // AnswerLabel incohérent avec le morceau.
-    await expect(run({ answerLabel: 'Autre Artiste — Autre Chanson' })).rejects.toThrow(
-      /incohérente/,
+    // AnswerLabel incohérent avec le morceau : appliqué avec avertissement.
+    const incoherentLabel = await run({ answerLabel: 'Autre Artiste — Autre Chanson' });
+    expect(incoherentLabel.changed).toBe(true);
+    expect(incoherentLabel.rounds[0].answerLabel).toBe('Autre Artiste — Autre Chanson');
+    expect(incoherentLabel.warnings.map((warning) => warning.code)).toContain(
+      'answer_label_title_mismatch',
     );
-    // Bonne proposition incohérente avec le titre (même limitée à l'artiste seul).
-    await expect(
-      run({ options: ['Autre chanson', 'Leurre A', 'Leurre B', 'Leurre C'] }),
-    ).rejects.toThrow(/incohérente/);
-    await expect(
-      run({ options: ['Édith Piaf', 'Leurre A', 'Leurre B', 'Leurre C'] }),
-    ).rejects.toThrow(/incohérente/);
+    expect(incoherentLabel.warnings.map((warning) => warning.code)).toContain(
+      'answer_title_mismatch',
+    );
+    expect(incoherentLabel.reply).toMatch(/Points à vérifier/);
+
+    // Bonne proposition incohérente avec le titre (même limitée à l'artiste
+    // seul) : appliquée avec avertissement, jamais rejetée.
+    const otherSong = await run({
+      options: ['Autre chanson', 'Leurre A', 'Leurre B', 'Leurre C'],
+    });
+    expect(otherSong.changed).toBe(true);
+    expect(otherSong.rounds[0].options[0]).toBe('Autre chanson');
+    expect(otherSong.warnings.map((warning) => warning.code)).toContain(
+      'answer_title_mismatch',
+    );
+
+    const artistOnly = await run({
+      options: ['Édith Piaf', 'Leurre A', 'Leurre B', 'Leurre C'],
+    });
+    expect(artistOnly.changed).toBe(true);
+    expect(artistOnly.rounds[0].options[0]).toBe('Édith Piaf');
+    expect(artistOnly.warnings.map((warning) => warning.code)).toContain(
+      'answer_title_mismatch',
+    );
   });
 
   it('remplace une manche par un thème de film (Tenet / The Plan) et conserve le QCM film', async () => {
@@ -1491,7 +1530,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(previewFetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('remplace une manche avec des options homogènes en titres seuls et answerLabel « Artiste — Titre »', async () => {
+  it('remplace une manche en conservant les options envoyées par le LLM et answerLabel « Artiste — Titre »', async () => {
     const llmFetch = vi.fn(async () =>
       llmReply({
         reply: 'Remplacé.',
@@ -1544,7 +1583,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
     expect(result.rounds[0]).toMatchObject({
       options: [
-        'Take On Me',
+        'a-ha - Take On Me',
         'The Sun Always Shines on T.V.',
         'Hunting High and Low',
         'Cry Wolf',
@@ -1552,7 +1591,11 @@ describe('AiQuizChat — édition conversationnelle', () => {
       correctIndex: 0,
       answerLabel: 'a-ha — Take On Me',
     });
-    expect(result.rounds[0].options.some((option) => option.includes('a-ha'))).toBe(false);
+    expect(result.skipped).toEqual([]);
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ code: 'option_format', operation: 'replace' }),
+    ]);
+    expect(result.reply).toMatch(/Points à vérifier/);
   });
 
   it('ajoute une note honnête quand aucune modification effective n’est appliquée', async () => {
@@ -1647,27 +1690,20 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(noOps.reply).toBe("Aucune modification effective n'a été appliquée au brouillon.");
     expect(noOps.rounds).toEqual([round]);
 
-    // Opération envoyée mais refusée par la revalidation (question film +
-    // propositions au format « Titre — Morceau ») : note honnête, pas de faux succès.
+    // Opération envoyée mais écartée par la revalidation structurelle (image
+    // sur une manche audio) : note honnête, pas de faux succès.
     const rejected = await run(lyingText, [
       {
         op: 'update',
         index: 0,
-        patch: {
-          options: [
-            "L'Empire contre-attaque — The Imperial March",
-            'Star Wars, épisode IV : Un nouvel espoir',
-            'Star Wars, épisode VI : Le Retour du Jedi',
-            'Rogue One: A Star Wars Story',
-          ],
-        },
+        patch: { imageUrl: 'https://images.test/eiffel.png' },
       },
     ]);
     expect(rejected.changed).toBe(false);
     expect(rejected.rounds).toEqual([round]);
-    expect(rejected.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(rejected.skipped[0]).toMatchObject({ reason: 'image_unavailable' });
     expect(rejected.reply).not.toContain('harmonisé');
-    expect(rejected.reply).toMatch(/manche non modifiée/);
+    expect(rejected.reply).toMatch(/image non appliquée/);
     expect(rejected.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
 
     // Réponse honnête du LLM (refus/alternative) : conservée avec la note.
@@ -1947,9 +1983,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
           {
             op: 'update',
             index: 1,
-            patch: {
-              options: ['Time', 'Leurre A', 'Leurre B', 'Leurre C'],
-            },
+            patch: { imageUrl: 'https://images.test/eiffel.png' },
           },
         ],
       }),
@@ -1975,11 +2009,11 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(result.changed).toBe(true);
     expect(result.applied).toMatchObject({ updated: 1, operations: 2 });
     expect(result.skipped).toHaveLength(1);
-    expect(result.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(result.skipped[0]).toMatchObject({ reason: 'image_unavailable' });
     expect(result.rounds[0].options[0]).toBe("Star Wars, épisode V : L'Empire contre-attaque");
     expect(result.rounds[1]).toEqual(badRound);
     expect(result.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
-    expect(result.reply).toMatch(/1 manche non modifiée/);
+    expect(result.reply).toMatch(/1 image non appliquée/);
     expect(result.reply).not.toContain("J'ai harmonisé toutes les propositions");
   });
 
@@ -2363,7 +2397,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(result.rounds[0].answerLabel).toBe('Édith Piaf — La vie en rose');
   });
 
-  it('refuse un format alternatif incohérent avec answerLabel ou des propositions de formats mélangés', async () => {
+  it('applique un format alternatif incohérent avec answerLabel ou mélangé, avec avertissements non bloquants', async () => {
     const round = draftRound({
       previewTitle: 'Megalovania',
       previewArtist: 'Toby Fox',
@@ -2402,32 +2436,53 @@ describe('AiQuizChat — édition conversationnelle', () => {
       });
     };
 
-    // Noms de jeux sans mise à jour de la réponse révélée : la bonne proposition
-    // n'est cohérente ni avec le titre ni avec answerLabel.
-    await expect(
-      run(
-        'Remplace les propositions par les noms de jeux vidéo',
-        ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
-      ),
-    ).rejects.toThrow(/incohérente avec la réponse révélée/);
+    // Noms de jeux sans mise à jour de la réponse révélée : appliqué avec
+    // avertissement sur la cohérence de la bonne réponse.
+    const games = await run(
+      'Remplace les propositions par les noms de jeux vidéo',
+      ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+    );
+    expect(games.changed).toBe(true);
+    expect(games.rounds[0].options).toEqual([
+      'Undertale',
+      'Minecraft',
+      'Halo',
+      'The Legend of Zelda',
+    ]);
+    expect(games.warnings).toEqual([
+      expect.objectContaining({ code: 'answer_title_mismatch' }),
+    ]);
+    expect(games.reply).toMatch(/Points à vérifier/);
 
-    // Format mélangé « X — Y » / sans séparateur : refusé.
-    await expect(
-      run(
-        'Remplace les propositions par les noms de jeux vidéo',
-        ['Undertale', 'Minecraft — Jeu', 'Halo', 'The Legend of Zelda'],
-        'Toby Fox — Undertale',
-      ),
-    ).rejects.toThrow(/format homogène/);
+    // Format mélangé « X — Y » / sans séparateur : appliqué tel quel avec
+    // avertissement de format.
+    const mixed = await run(
+      'Remplace les propositions par les noms de jeux vidéo',
+      ['Undertale', 'Minecraft — Jeu', 'Halo', 'The Legend of Zelda'],
+      'Toby Fox — Undertale',
+    );
+    expect(mixed.changed).toBe(true);
+    expect(mixed.rounds[0].options).toEqual([
+      'Undertale',
+      'Minecraft — Jeu',
+      'Halo',
+      'The Legend of Zelda',
+    ]);
+    expect(mixed.rounds[0].answerLabel).toBe('Toby Fox — Undertale');
+    expect(mixed.warnings.map((warning) => warning.code)).toContain('option_format');
 
-    // Mise à jour de answerLabel incohérente avec la proposition correcte.
-    await expect(
-      run(
-        'Remplace les propositions par les noms de jeux vidéo',
-        ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
-        'Toby Fox — Minecraft',
-      ),
-    ).rejects.toThrow(/incohérente avec la réponse révélée/);
+    // Mise à jour de answerLabel incohérente avec la proposition correcte :
+    // appliquée avec avertissements.
+    const labelMismatch = await run(
+      'Remplace les propositions par les noms de jeux vidéo',
+      ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+      'Toby Fox — Minecraft',
+    );
+    expect(labelMismatch.changed).toBe(true);
+    expect(labelMismatch.rounds[0].answerLabel).toBe('Toby Fox — Minecraft');
+    expect(labelMismatch.warnings.map((warning) => warning.code)).toEqual(
+      expect.arrayContaining(['answer_label_title_mismatch', 'answer_title_mismatch']),
+    );
   });
 
   it('reproduit le scénario de la capture : question jeu vidéo + 4 noms de jeux + answerLabel cohérents appliqués au brouillon', async () => {
@@ -2530,7 +2585,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(previewFetchMock).not.toHaveBeenCalled();
   });
 
-  it('refuse/skip une question « jeu vidéo » quand les options restent des titres de morceaux', async () => {
+  it('applique une question « jeu vidéo » même quand les options restent des titres de morceaux, avec avertissement', async () => {
     const captureRound = draftRound({
       previewProviderId: '3003',
       previewUrl: 'https://audio.test/halo.m4a',
@@ -2567,16 +2622,27 @@ describe('AiQuizChat — édition conversationnelle', () => {
     };
 
     // Cas exact de la capture : seule la question change, les options restent
-    // des titres de morceaux (« Halo Theme »…).
+    // des titres de morceaux (« Halo Theme »…) — la modification est appliquée
+    // et signalée comme point à vérifier.
     const questionOnly = await run({ question: 'De quel jeu vidéo provient ce thème ?' });
-    expect(questionOnly.changed).toBe(false);
-    expect(questionOnly.applied).toMatchObject({ updated: 0, operations: 1 });
-    expect(questionOnly.rounds[0]).toEqual(captureRound);
-    expect(questionOnly.skipped).toHaveLength(1);
-    expect(questionOnly.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
-    expect(questionOnly.skipped[0].detail).toMatch(/jeu vidéo/i);
-    expect(questionOnly.reply).toMatch(/manche non modifiée/);
-    expect(questionOnly.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
+    expect(questionOnly.changed).toBe(true);
+    expect(questionOnly.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(questionOnly.skipped).toEqual([]);
+    expect(questionOnly.rounds[0]).toMatchObject({
+      ...captureRound,
+      question: 'De quel jeu vidéo provient ce thème ?',
+    });
+    expect(questionOnly.warnings).toEqual([
+      expect.objectContaining({
+        code: 'question_options_incoherence',
+        operation: 'update',
+        roundIndex: 0,
+      }),
+    ]);
+    expect(questionOnly.warnings[0].message).toMatch(/jeu vidéo/i);
+    expect(questionOnly.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
+    expect(questionOnly.reply).toMatch(/Points à vérifier/);
+    expect(questionOnly.reply).not.toMatch(/Aucune modification/);
 
     // Options renvoyées mais toujours des titres suffixés « Theme ».
     const titleOptions = await run({
@@ -2584,10 +2650,16 @@ describe('AiQuizChat — édition conversationnelle', () => {
       options: ['Halo Theme', 'Mass Effect Theme', 'Elder Scrolls Theme', 'Uncharted Theme'],
       answerLabel: 'Halo — Halo Theme',
     });
-    expect(titleOptions.changed).toBe(false);
-    expect(titleOptions.rounds[0]).toEqual(captureRound);
-    expect(titleOptions.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
-    expect(titleOptions.skipped[0].detail).toMatch(/titres de morceaux/i);
+    expect(titleOptions.changed).toBe(true);
+    expect(titleOptions.skipped).toEqual([]);
+    expect(titleOptions.rounds[0]).toMatchObject({
+      question: 'De quel jeu vidéo provient ce thème ?',
+      answerLabel: 'Halo — Halo Theme',
+    });
+    expect(titleOptions.warnings).toEqual([
+      expect.objectContaining({ code: 'question_options_incoherence' }),
+    ]);
+    expect(titleOptions.warnings[0].message).toMatch(/titres de morceaux/i);
 
     // Bonne proposition restée le titre du morceau malgré le nouveau type.
     const trackAsAnswer = await run({
@@ -2595,13 +2667,20 @@ describe('AiQuizChat — édition conversationnelle', () => {
       options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
       answerLabel: "Martin O'Donnell & Michael Salvatori — Halo",
     });
-    expect(trackAsAnswer.changed).toBe(false);
-    expect(trackAsAnswer.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
-    expect(trackAsAnswer.rounds).toEqual([captureRound]);
+    expect(trackAsAnswer.changed).toBe(true);
+    expect(trackAsAnswer.skipped).toEqual([]);
+    expect(trackAsAnswer.rounds[0]).toMatchObject({
+      question: 'De quel jeu vidéo provient ce thème ?',
+      options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+      answerLabel: "Martin O'Donnell & Michael Salvatori — Halo",
+    });
+    expect(trackAsAnswer.warnings).toEqual([
+      expect.objectContaining({ code: 'question_options_incoherence' }),
+    ]);
     expect(previewFetchMock).not.toHaveBeenCalled();
   });
 
-  it('détecte les incohérences pour d’autres catégories (film, artiste, année) et accepte les mises à jour cohérentes', async () => {
+  it('signale les incohérences pour d’autres catégories (film, artiste, année) sans bloquer et accepte les mises à jour cohérentes', async () => {
     const round = draftRound({
       previewProviderId: '3004',
       previewTitle: 'Time',
@@ -2632,12 +2711,19 @@ describe('AiQuizChat — édition conversationnelle', () => {
       return chat.chat({ message, draft: emptyDraft([round]) });
     };
 
-    // Film : question seule sans changer les titres de morceaux → skip.
-    const filmSkip = await run('Reformule en : de quel film provient cette musique ?', {
+    // Film : question seule sans changer les titres de morceaux → appliquée
+    // avec avertissement non bloquant.
+    const filmWarning = await run('Reformule en : de quel film provient cette musique ?', {
       question: 'De quel film provient cette musique ?',
     });
-    expect(filmSkip.changed).toBe(false);
-    expect(filmSkip.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(filmWarning.changed).toBe(true);
+    expect(filmWarning.skipped).toEqual([]);
+    expect(filmWarning.rounds[0].question).toBe('De quel film provient cette musique ?');
+    expect(filmWarning.rounds[0].options).toEqual(round.options);
+    expect(filmWarning.warnings).toEqual([
+      expect.objectContaining({ code: 'question_options_incoherence' }),
+    ]);
+    expect(filmWarning.reply).toMatch(/Points à vérifier/);
 
     // Film : options + answerLabel cohérents → appliqué.
     const filmOk = await run('Reformule en : de quel film provient cette musique ?', {
@@ -2656,12 +2742,17 @@ describe('AiQuizChat — édition conversationnelle', () => {
       previewTitle: 'Time',
     });
 
-    // Artiste : les titres de morceaux ne répondent pas à « quel artiste ».
-    const artistSkip = await run('Reformule en : quel artiste interprète ce morceau ?', {
+    // Artiste : les titres de morceaux ne répondent pas à « quel artiste »,
+    // mais la reformulation est appliquée avec avertissement.
+    const artistWarning = await run('Reformule en : quel artiste interprète ce morceau ?', {
       question: 'Quel artiste interprète ce morceau ?',
     });
-    expect(artistSkip.changed).toBe(false);
-    expect(artistSkip.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
+    expect(artistWarning.changed).toBe(true);
+    expect(artistWarning.skipped).toEqual([]);
+    expect(artistWarning.rounds[0].question).toBe('Quel artiste interprète ce morceau ?');
+    expect(artistWarning.warnings).toEqual([
+      expect.objectContaining({ code: 'question_options_incoherence' }),
+    ]);
 
     const artistOk = await run('Reformule en : quel artiste interprète ce morceau ?', {
       question: 'Quel artiste interprète ce morceau ?',
@@ -2677,13 +2768,18 @@ describe('AiQuizChat — édition conversationnelle', () => {
       answerLabel: 'Hans Zimmer — Time',
     });
 
-    // Année : les propositions doivent être des années.
-    const yearSkip = await run('Reformule en : en quelle année ce thème est-il sorti ?', {
+    // Année : les propositions devraient être des années ; appliqué avec
+    // avertissement explicite.
+    const yearWarning = await run('Reformule en : en quelle année ce thème est-il sorti ?', {
       question: 'En quelle année ce thème est-il sorti ?',
     });
-    expect(yearSkip.changed).toBe(false);
-    expect(yearSkip.skipped[0]).toMatchObject({ reason: 'incoherent_round' });
-    expect(yearSkip.skipped[0].detail).toMatch(/année/i);
+    expect(yearWarning.changed).toBe(true);
+    expect(yearWarning.skipped).toEqual([]);
+    expect(yearWarning.rounds[0].question).toBe('En quelle année ce thème est-il sorti ?');
+    expect(yearWarning.warnings).toEqual([
+      expect.objectContaining({ code: 'question_options_incoherence' }),
+    ]);
+    expect(yearWarning.warnings[0].message).toMatch(/année/i);
 
     const yearOk = await run('Reformule en : en quelle année ce thème est-il sorti ?', {
       question: 'En quelle année ce thème est-il sorti ?',
@@ -3459,6 +3555,118 @@ describe('AiQuizChat — manches image sans audio', () => {
       roundIndex: burstImageIndices[0],
     });
   });
+
+  it('applique une mise à jour Tardis / Doctor Who avec answerLabel de série et options adaptées, sans rejet', async () => {
+    const tardisRound = {
+      youtube: '',
+      image: 'https://images.test/existing-tardis.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel monument est représenté ?',
+      options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Tour Eiffel',
+    };
+    const patch = {
+      question: 'Quel objet emblématique de série est représenté ?',
+      options: ['TARDIS', 'DeLorean', 'Millennium Falcon', 'Enterprise'],
+      correctIndex: 0,
+      answerLabel: 'Doctor Who — Doctor Who Theme (Murray Gold)',
+      imageUrl: 'https://images.test/tardis.png',
+    };
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai mis à jour la manche TARDIS.",
+        operations: [{ op: 'update', index: 0, patch }],
+      }),
+    );
+    const imageFetch = vi.fn(async () => imageResponse());
+    const { chat, previewFetchMock } = makeChat(llmFetch, imageFetch);
+
+    const result = await chat.chat({
+      message: 'Mets à jour la manche TARDIS façon Doctor Who',
+      draft: emptyDraft([tardisRound]),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(result.skipped).toEqual([]);
+    expect(result.rounds[0]).toMatchObject({
+      image: 'https://images.test/tardis.png',
+      question: patch.question,
+      options: patch.options,
+      correctIndex: 0,
+      answerLabel: patch.answerLabel,
+    });
+    expect(result.rounds[0]).not.toHaveProperty('imageUrl');
+    expect(result.warnings.map((warning) => warning.code)).toEqual(
+      expect.arrayContaining(['answer_title_mismatch']),
+    );
+    expect(result.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
+    expect(result.reply).toMatch(/Points à vérifier/);
+    expect(result.reply).not.toMatch(/invalid_updated_qcm/);
+    expect(imageFetch).toHaveBeenCalledTimes(1);
+    expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('applique intégralement un update avec options dupliquées (Bloup ×3) et signale seulement un avertissement', async () => {
+    const bloupRound = {
+      youtube: '',
+      image: 'https://images.test/existing.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel est cet élément ?',
+      options: ['Blip', 'Blop', 'Blup', 'Blep'],
+      correctIndex: 0,
+      answerLabel: 'Bloup — Bloup',
+    };
+    const patch = {
+      question: 'Quel est cet objet ?',
+      options: ['Bloup', 'Bloup', 'Bloup', 'Blip'],
+      correctIndex: 1,
+      answerLabel: 'Bloup — Bloup',
+      imageUrl: 'https://images.test/bloup.png',
+    };
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai mis à jour la manche Bloup.",
+        operations: [{ op: 'update', index: 0, patch }],
+      }),
+    );
+    const imageFetch = vi.fn(async () => imageResponse());
+    const { chat, previewFetchMock } = makeChat(llmFetch, imageFetch);
+
+    const result = await chat.chat({
+      message: 'Remplace par Bloup trois fois',
+      draft: emptyDraft([bloupRound]),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(result.skipped).toEqual([]);
+    expect(result.rounds[0]).toEqual({
+      ...bloupRound,
+      image: 'https://images.test/bloup.png',
+      question: patch.question,
+      options: ['Bloup', 'Bloup', 'Bloup', 'Blip'],
+      correctIndex: 1,
+      answerLabel: 'Bloup — Bloup',
+    });
+    expect(result.rounds[0].options).toHaveLength(4);
+    expect(result.warnings).toEqual([
+      expect.objectContaining({
+        code: 'duplicate_options',
+        operation: 'update',
+        operationIndex: 0,
+        roundIndex: 0,
+      }),
+    ]);
+    expect(result.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
+    expect(result.reply).toMatch(/doublons/);
+    expect(result.reply).not.toMatch(/Aucune modification/);
+    expect(imageFetch).toHaveBeenCalledTimes(1);
+    expect(previewFetchMock).not.toHaveBeenCalled();
+  });
 });
 
 
@@ -4203,7 +4411,7 @@ describe('AiQuizChat — logs structurés, corrélation et revalidations', () =>
     expect(imageFetch).not.toHaveBeenCalled();
   });
 
-  it('trace les skips incoherent_round et no_op', async () => {
+  it('trace les avertissements sémantiques comme succès (sans échec) et le no_op', async () => {
     const logs: AiChatLogEntry[] = [];
     const draft = draftRound({
       previewTitle: 'Megalovania',
@@ -4229,16 +4437,47 @@ describe('AiQuizChat — logs structurés, corrélation et revalidations', () =>
       { message: 'Demande le jeu vidéo', draft: emptyDraft([draft]) },
       { requestId: 'ai-incoherent-1', accountId: 'u_i', logger: (e) => logs.push(e) },
     );
-    expect(result.changed).toBe(false);
-    expect(logs.find((entry) => entry.code === 'skipped_incoherent_round')).toMatchObject({
-      failureType: 'incoherent_round',
+    expect(result.changed).toBe(true);
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ code: 'question_options_incoherence' }),
+    ]);
+    expect(logs.find((entry) => entry.code === 'skipped_incoherent_round')).toBeUndefined();
+    const resultLog = logs.find((entry) => entry.code === 'applied');
+    expect(resultLog).toMatchObject({
+      event: 'ai_chat_result',
       requestId: 'ai-incoherent-1',
       accountId: 'u_i',
-      level: 'warn',
+      level: 'info',
+      code: 'applied',
     });
-    expect(logs.find((entry) => entry.code === 'no_op')).toMatchObject({
+    expect(resultLog?.failureType).toBeUndefined();
+    expect(resultLog?.details).toMatchObject({
+      changed: true,
+      warningCount: 1,
+      skippedCount: 0,
+      warnings: [expect.objectContaining({ code: 'question_options_incoherence' })],
+    });
+
+    const noopLogs: AiChatLogEntry[] = [];
+    const noopFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'J’ai modifié la question.',
+        operations: [
+          { op: 'update', index: 0, patch: { question: draft.question } },
+        ],
+      }),
+    );
+    const noopChat = makeChat({ llmFetch: noopFetch });
+    const noopResult = await noopChat.chat(
+      { message: 'Ne change rien', draft: emptyDraft([draft]) },
+      { requestId: 'ai-noop-1', accountId: 'u_i', logger: (e) => noopLogs.push(e) },
+    );
+    expect(noopResult.changed).toBe(false);
+    expect(noopLogs.find((entry) => entry.code === 'no_op')).toMatchObject({
       event: 'ai_chat_result',
       failureType: 'no_op',
+      requestId: 'ai-noop-1',
+      accountId: 'u_i',
       level: 'warn',
     });
   });
