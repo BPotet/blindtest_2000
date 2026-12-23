@@ -207,7 +207,10 @@ les surfaces).
   remplacée par la note « Aucune modification effective n'a été appliquée au
   brouillon. » et le statut indique « Aucune modification appliquée au
   brouillon. » ; un succès partiel affiche le bilan exact des manches mises à
-  jour et écartées. L'application d'une réponse préserve `editingQuizId`, le titre du
+  jour et écartées. En cas de schéma LLM incompréhensible ou de JSON tronqué
+  (502), l'alerte affiche le message contrôlé invitant à reformuler ou
+  réessayer, sans nouvelle bulle assistant ni faux succès ; les bulles
+  précédentes restent visibles. L'application d'une réponse préserve `editingQuizId`, le titre du
   constructeur, la note de brouillon et le libellé de sauvegarde. Les
   changements d'image renvoyés par l'assistant (`changed: true`) sont appliqués
   immédiatement au constructeur : champ `.r-img`, aperçu `.r-img-preview`

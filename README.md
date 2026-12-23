@@ -395,10 +395,28 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
     débit, `503` `ai_generation_disabled` sans `OPENAI_API_KEY`, `422`
     `no_rounds_generated` si la playlist résultante est vide, `502`
     `ai_chat_failed` si le LLM est indisponible ou renvoie un contrat invalide.
-- **Contrat LLM strict** : le modèle répond uniquement un JSON
+    Un JSON invalide ou tronqué renvoie un message explicite (« réponse
+    illisible… aucune modification n'a été appliquée… reformule ta demande ou
+    réessaie ») et un schéma irréparable un message tout aussi clair
+    (« modification incompréhensible ou non prise en charge… aucune
+    modification n'a été appliquée… »), sans jamais afficher ni persister de
+    faux succès.
+- **Contrat LLM normalisé puis strict** : le modèle répond uniquement un JSON
   `{ reply, operations }` avec des opérations structurées `add`, `remove`,
   `replace`, `update` (question/options/correctIndex/answerLabel et champs
-  image `image`/`imageUrl`/`imageQuery`), `title` et `move`. Validation zod
+  image `image`/`imageUrl`/`imageQuery`), `title` et `move`. Avant la
+  validation zod stricte, une normalisation tolérante accepte les variantes
+  réalistes de forme d'un LLM : alias d'enveloppe (`message`, `edits`, `ops`,
+  etc.), champs supplémentaires bénins ignorés (métadonnées `reason`,
+  `summary`, `title`/`artist`/`year` dans un patch…), alias d'opérations
+  (`type`/`action`, `edit`/`modify`/`set` → `update`), `update` à plat ou via
+  `patch`/`changes`/`new` (champs `old` ignorés), `number`/`id` 1-based (si aucun index 0 n'est
+  présent), indices ou mises à jour groupés, options en objets
+  `{ text, correct }`, `choices`/`answers`, `answerIndex`/`answer`, et
+  troncature de `reply` à 1200 caractères. Les opérations inconnues
+  (`filter`, `group`…), index hors bornes, patchs vides, plus de 50 opérations
+  et champs de source audio interdits non vides sur `add`/`replace` restent
+  rejetés ; aucun champ audio fourni par le LLM n'est appliqué. Validation zod
   stricte (50 opérations max, 4 options distinctes et homogènes en titres seuls
   sans nom d'artiste pour les ajouts/remplacements audio, `correctIndex` valide,
   cohérence titre/`answerLabel`, 100 manches max, aucune URL audio fournie par
@@ -443,7 +461,14 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   concernée (regroupé dans une seule opération par manche, 50 opérations max) et
   n'annonce dans `reply` que des modifications réellement portées par ses
   opérations — sans jamais prétendre avoir modifié le brouillon avec
-  `operations: []`. Le brouillon et l'historique sont traités comme des données
+  `operations: []`. Pour les demandes de période ou de filtre sur les questions
+  (par exemple « jeux vidéo et animés entre 2000 et 2025, avec une tolérance
+  Star Wars et Terminator »), le prompt impose de traiter chaque manche
+  concernée avec une opération `update` valide (ou `replace`/`remove` si
+  l'hôte demande clairement de remplacer/retirer une manche hors période),
+  sans jamais inventer d'opération `filter`/`edit`/`group`, et de garder le
+  format strict des opérations (`op`, `index` 0-based, `patch`,
+  `correctIndex`, `options`, `answerLabel`). Le brouillon et l'historique sont traités comme des données
   non fiables (consigne anti-injection, historique balisé comme contexte
   uniquement). Un dépassement du budget de 50 opérations renvoie un 502
   contrôlé précisant qu'aucune modification n'a été appliquée.

@@ -50,21 +50,42 @@ champs du constructeur (`youtube`, `image`, `audioSource`, champs `preview*`,
 - **WHEN** un même client dépasse 15 demandes par minute
 - **THEN** l'endpoint répond 429 `too_many_requests`
 
-### Requirement: Contrat LLM strict et opérations structurées
+### Requirement: Contrat LLM normalisé puis strict et opérations structurées
 Le serveur SHALL appeler l'API OpenAI-compatible via `fetch` natif (sans SDK),
 avec un timeout borné et des retries limités aux erreurs réseau/429/5xx. La
-réponse texte du LLM SHALL être un objet JSON strict
-`{ reply, operations }` : `reply` en français (≤ 1200 caractères) et
-`operations` (50 maximum) composées uniquement de `add` (1..100 manches),
-`remove` (`index`), `replace` (`index`, `round`), `update` (`index`, `patch`
-avec au moins un champ `question`, `options`, `correctIndex`, `answerLabel`,
-`image`, `imageUrl` ou `imageQuery`), `title` (`title`) ou `move` (`from`,
-`to`). Les index SHALL être numérotés à partir de 0 et bornés à 0..99. Chaque
-manche ajoutée/remplacée SHALL respecter un schéma strict : 4 options
-distinctes cohérentes et homogènes (en mode audio, titres seuls sans nom
-d'artiste ; l'artiste uniquement dans `artist` / `answerLabel`), `correctIndex`
-entre 0 et 3, `answerLabel` cohérent avec le titre, et aucun champ URL
-supplémentaire non prévu. Une manche image SHALL accepter `imageUrl` (URL
+réponse texte du LLM SHALL être un objet JSON
+`{ reply, operations }` : `reply` en français (≤ 1200 caractères après
+troncature si nécessaire) et `operations` (50 maximum) composées uniquement de
+`add` (1..100 manches), `remove` (`index`), `replace` (`index`, `round`),
+`update` (`index`, `patch` avec au moins un champ `question`, `options`,
+`correctIndex`, `answerLabel`, `image`, `imageUrl` ou `imageQuery`), `title`
+(`title`) ou `move` (`from`, `to`). Les index SHALL être numérotés à partir de
+0 et bornés à 0..99. Avant la validation zod stricte, une normalisation
+tolérante SHALL accepter les variantes de forme réalistes d'un LLM sans
+affaiblir les contrôles de sécurité ni les règles métier : alias d'enveloppe
+(`message`/`response`/`text`/`comment` pour `reply`,
+`ops`/`actions`/`edits`/`changes`/`updates` pour `operations`, y compris un
+objet enveloppant `operations`), champs supplémentaires bénins ignorés
+(métadonnées `summary`, `notes`, `reason`, `title`/`artist`/`year` dans un
+patch ou une opération), alias d'opérations (`type`/`action`/`kind`, `edit`/
+`modify`/`change`/`patch`/`set` → `update`, etc.), `update` à plat ou via
+`patch`/`changes`/`change`/`update`/`data`/`fields`/`payload` ou `new` (les champs `old` sont ignorés),
+`index`/`roundIndex`/`idx` 0-based et `number`/`id`/`position`/`manche`/`round`
+1-based uniquement s'il n'existe aucun index 0 dans ces champs de repli,
+indices groupés (`indices`/`indexes`/`index[]`), mises à jour groupées
+(`updates`/`edits`/`items`/`rounds[]`), `all: true` ou `range`, alias de
+champs QCM (`choices`/`proposals`/`answers`, `answerIndex`/`correct`/`answer`
+numérique, `answer`/`correctAnswer` pour `answerLabel`, options en objets
+`{ text, correct }`, `name`/`questionText`), et index de `move` toujours
+0-based. Les opérations inconnues (par exemple `filter`/`group`), les index
+hors bornes, les patchs vides ou invalides, les dépassements de 50 opérations
+et toute valeur non vide de champ de source audio interdite sur `add`/`replace`
+SHALL rester rejetés par le schéma strict ; les champs audio ou inconnus d'un
+`update` ne SHALL jamais être appliqués. Chaque manche ajoutée/remplacée SHALL
+respecter un schéma strict : 4 options distinctes cohérentes et homogènes (en
+mode audio, titres seuls sans nom d'artiste ; l'artiste uniquement dans
+`artist` / `answerLabel`), `correctIndex` entre 0 et 3, `answerLabel` cohérent
+avec le titre, et aucun champ URL supplémentaire non prévu. Une manche image SHALL accepter `imageUrl` (URL
 directe http(s), ≤ 500 caractères, alias `image`), `imageQuery` (recherche
 libre, ≤ 200 caractères), `artist` facultatif, et ne SHALL porter aucun champ
 audio (`youtube` vide, aucun extrait preview) ; une manche image sans au moins
@@ -127,6 +148,17 @@ concrète via des opérations valides quand c'est possible ; s'il ne peut pas
 modifier malgré tout, il SHALL renvoyer `operations: []` et l'expliquer
 honnêtement sans prétendre avoir modifié le brouillon.
 
+Pour les demandes de période ou de filtre portant sur les questions,
+réponses, jeux vidéo, animés ou œuvres (par exemple « jeux vidéo et animés
+entre 2000 et 2025, avec une tolérance Star Wars et Terminator »), le prompt
+système SHALL imposer de traiter chaque manche concernée par une opération
+`update` valide (ou `replace`/`remove` si l'hôte demande clairement de
+remplacer/retirer une manche hors période), sans jamais inventer d'opération
+`filter`/`edit`/`group` ; il SHALL aussi imposer un format d'opération strict
+dans le prompt (`op`, `index` 0-based, `patch`, `correctIndex`, `options`,
+`answerLabel`) et rappeler qu'aucun changement annoncé dans `reply` ne doit
+être absent des opérations.
+
 Le brouillon, l'historique et la demande utilisateur SHALL être traités comme
 des données non fiables : l'historique est explicitement balisé comme contexte
 non fiable dans le prompt et les consignes système interdisent d'exécuter des
@@ -139,15 +171,34 @@ vérification complète par le résolveur d'images sûr.
 - **WHEN** le LLM renvoie un JSON valide avec des opérations autorisées
 - **THEN** il est parsé et les opérations sont appliquées séquentiellement
 
-#### Scenario: Tentative de sortie du contrat ou d'injection
-- **WHEN** la réponse contient un schéma invalide, une opération inconnue, des
-  champs supplémentaires (par exemple une URL audio), un QCM incohérent, plus
-  de 50 opérations ou des instructions cachées dans l'historique/le brouillon
-- **THEN** la réponse est rejetée ou les instructions ne sont pas exécutées ;
-  l'endpoint répond 502 `ai_chat_failed` avec un message contrôlé si le contrat
-  n'est pas respecté (pour un dépassement du budget d'opérations, le message
-  mentionne le maximum de 50 opérations et précise qu'aucune modification n'a
-  été appliquée)
+#### Scenario: Réponse conforme avec variantes réalistes
+- **WHEN** le LLM renvoie un JSON valide avec des alias d'enveloppe ou
+  d'opérations, un `update` à plat avec `number`/`id` 1-based, des indices
+  groupés, des champs supplémentaires bénins ou un `reply` plus long que 1200
+  caractères, y compris pour une demande de période sur un quiz de plusieurs
+  manches (par exemple « Modifie les questions pour que les jeux vidéos, et
+  animés soit entre les années 2000-2025, avec une tolérance avec Star Wars et
+  Terminator »)
+- **THEN** la réponse est normalisée puis validée, les opérations valides sont
+  appliquées séquentiellement sans toucher aux manches non visées, les
+  métadonnées audio/preview existantes sont conservées et `changed: true`
+  reflète les effets réels
+
+#### Scenario: Schéma irréparable, JSON tronqué ou tentative de sortie du contrat
+- **WHEN** la réponse contient un JSON invalide ou tronqué, une opération
+  inconnue, un champ de source audio interdit non vide, un QCM incohérent, un
+  patch vide, plus de 50 opérations ou des instructions cachées dans
+  l'historique/le brouillon
+- **THEN** la réponse est rejetée sans appliquer aucune modification et les
+  instructions ne sont pas exécutées ; l'endpoint répond 502 `ai_chat_failed`
+  avec un message contrôlé et compréhensible : pour un JSON invalide/tronqué,
+  un message indiquant que la réponse est illisible et qu'aucune modification
+  n'a été appliquée avec invitation à reformuler/réessayer ; pour un schéma
+  invalide, un message indiquant que la modification est incompréhensible ou
+  non prise en charge et qu'aucune modification n'a été appliquée avec
+  invitation à reformuler/réessayer ; pour un dépassement du budget
+  d'opérations, le maximum de 50 opérations et l'absence de modification
+  appliquée
 
 ### Requirement: Application séquentielle et résolution serveur du brouillon
 Les opérations SHALL être appliquées dans l'ordre du tableau. Les manches
@@ -573,11 +624,13 @@ sur desktop avec la sidebar hôte.
   sont vidés, le statut confirme que le brouillon et les manches sont conservés,
   et « Annuler » referme la confirmation sans appel serveur
 
-#### Scenario: Échec serveur ou réseau
-- **WHEN** l'endpoint renvoie une erreur ou que le réseau échoue
-- **THEN** le message d'erreur est affiché, la demande est restaurée, la bulle
-  optimiste est retirée et le titre comme les manches existantes restent
-  inchangés
+#### Scenario: Échec serveur, schéma incompréhensible ou réseau
+- **WHEN** l'endpoint renvoie une erreur (y compris 502 pour un JSON tronqué ou
+  un schéma LLM incompréhensible) ou que le réseau échoue
+- **THEN** le message d'erreur contrôlé et compréhensible est affiché, la
+  demande est restaurée, la bulle optimiste est retirée sans créer de nouvelle
+  bulle assistant ni afficher de faux succès, les bulles des tours précédents
+  restent inchangées et le titre comme les manches existantes restent intacts
 
 #### Scenario: No-op
 - **WHEN** l'assistant répond `changed: false`, y compris si son texte brut
