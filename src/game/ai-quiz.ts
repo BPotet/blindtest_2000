@@ -4,6 +4,11 @@ import { cleanTitle, type YouTubeSearchResult } from './youtube-import';
 import { ImageResolver } from './images';
 import type { YouTubeValidator } from './youtube-availability';
 import type { PreviewProvider, PreviewSearchResult } from '../types';
+import {
+  boundedExcerpt,
+  boundedTailExcerpt,
+  type LlmGenerationDiagnostic,
+} from './ai-chat-diagnostics';
 
 // Génération de quiz par IA : un LLM OpenAI-compatible propose des morceaux ou
 // des manches image, et des QCM. En mode audio, le serveur résout CHAQUE
@@ -139,6 +144,7 @@ export class LLMGenerationError extends Error {
   constructor(
     message: string,
     readonly status?: number,
+    readonly diagnostic?: LlmGenerationDiagnostic,
   ) {
     super(message);
     this.name = 'LLMGenerationError';
@@ -304,6 +310,49 @@ export function previewMatchesCandidate(
   return artistMatches(candidate.artist, result.artist);
 }
 
+function looksLikeTruncatedJson(text: string): boolean {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (const ch of text) {
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{' || ch === '[') {
+      depth += 1;
+    } else if (ch === '}' || ch === ']') {
+      depth = Math.max(0, depth - 1);
+    }
+  }
+  return inString || depth > 0;
+}
+
+function jsonParseDiagnosticDetails(content: string, error: unknown): Record<string, unknown> {
+  const message = error instanceof Error ? error.message : String(error ?? 'Erreur JSON inconnue');
+  const positionMatch = /position\s+(\d+)/i.exec(message);
+  const position = positionMatch ? Number(positionMatch[1]) : undefined;
+  const truncated =
+    /unexpected end of json input|unterminated string|unexpected end/i.test(message) ||
+    looksLikeTruncatedJson(content.trim());
+  return {
+    parseError: boundedExcerpt(message, 240),
+    ...(position !== undefined ? { position } : {}),
+    contentLength: content.length,
+    looksTruncated: truncated,
+    excerpt: boundedExcerpt(content),
+    tailExcerpt: boundedTailExcerpt(content),
+  };
+}
+
 export function extractJsonObject(content: string): unknown {
   let text = content.trim();
   if (text.startsWith('```')) {
@@ -312,20 +361,29 @@ export function extractJsonObject(content: string): unknown {
       .replace(/\s*```$/i, '')
       .trim();
   }
+  let firstError: unknown;
   try {
     return JSON.parse(text);
-  } catch {
+  } catch (err) {
+    firstError = err;
     const start = text.indexOf('{');
     const end = text.lastIndexOf('}');
     if (start >= 0 && end > start) {
       try {
         return JSON.parse(text.slice(start, end + 1));
-      } catch {
-        /* on tombe dans l'erreur contrôlée ci-dessous */
+      } catch (innerErr) {
+        /* on garde l'erreur la plus parlante (celle du JSON extrait) */
+        firstError = innerErr ?? err;
       }
     }
-    throw new LLMGenerationError("La réponse du service d'IA est invalide (JSON attendu).");
   }
+  const details = jsonParseDiagnosticDetails(text, firstError);
+  throw new LLMGenerationError("La réponse du service d'IA est invalide (JSON attendu).", undefined, {
+    failureType: details.looksTruncated ? 'llm_truncated' : 'json_invalid',
+    code: details.looksTruncated ? 'llm_truncated' : 'json_invalid',
+    userReason: details.looksTruncated ? 'JSON tronqué' : 'JSON invalide',
+    details,
+  });
 }
 
 export type CandidateRoundParseResult =
@@ -576,6 +634,14 @@ export interface OpenAiCompatibleClientOptions {
   retryDelayMs?: number;
 }
 
+export interface LlmGenerationResult {
+  content: string;
+  finishReason: string | null;
+  contentLength: number;
+  usage?: unknown;
+  model?: string;
+}
+
 /** Client minimal OpenAI-compatible, partagé par la génération et le chat. */
 export class OpenAiCompatibleClient {
   private readonly apiKey: string;
@@ -608,6 +674,19 @@ export class OpenAiCompatibleClient {
     messages: Array<{ role: string; content: string }>,
     temperature = 0.7,
   ): Promise<string> {
+    const result = await this.completeDetailed(messages, temperature);
+    return result.content;
+  }
+
+  /**
+   * Appel LLM détaillé : renvoie aussi `finishReason`, longueur du contenu et
+   * usage pour corréler une réponse tronquée/invalide avec les logs. Chaque
+   * erreur porte un diagnostic structuré (HTTP, timeout, réseau, vide, JSON).
+   */
+  async completeDetailed(
+    messages: Array<{ role: string; content: string }>,
+    temperature = 0.7,
+  ): Promise<LlmGenerationResult> {
     const url = `${this.baseUrl}/chat/completions`;
     const maxAttempts = 1 + this.maxRetries;
     let lastError: LLMGenerationError | null = null;
@@ -636,16 +715,37 @@ export class OpenAiCompatibleClient {
           });
 
         let response = await doRequest(useResponseFormat);
-        if (!response.ok && response.status === 400 && useResponseFormat) {
-          const bodyText = await response.text().catch(() => '');
-          if (/response_format/i.test(bodyText)) {
+        let errorBodyText = '';
+        if (!response.ok) {
+          errorBodyText = await response.text().catch(() => '');
+          if (
+            response.status === 400 &&
+            useResponseFormat &&
+            /response_format/i.test(errorBodyText)
+          ) {
             // Certains endpoints compatibles OpenAI ne gèrent pas response_format.
             useResponseFormat = false;
             response = await doRequest(false);
+            errorBodyText = '';
+            if (!response.ok) errorBodyText = await response.text().catch(() => '');
           }
         }
         if (!response.ok) {
-          const mapped = new LLMGenerationError(httpErrorMessage(response.status), response.status);
+          const message = httpErrorMessage(response.status);
+          const mapped = new LLMGenerationError(message, response.status, {
+            failureType: 'llm_http',
+            code: `http_${response.status}`,
+            userReason: message,
+            details: {
+              status: response.status,
+              attempt: attempt + 1,
+              maxAttempts,
+              method: 'POST',
+              model: this.model,
+              responseLength: errorBodyText.length,
+              responseExcerpt: boundedExcerpt(errorBodyText, 240),
+            },
+          });
           if (response.status === 429 || response.status >= 500) {
             lastError = mapped;
             if (attempt + 1 < maxAttempts) {
@@ -655,23 +755,91 @@ export class OpenAiCompatibleClient {
           }
           throw mapped;
         }
-        const payload = (await response.json().catch(() => null)) as
-          | { choices?: Array<{ message?: { content?: unknown } }> }
-          | null;
-        const content = payload?.choices?.[0]?.message?.content;
-        if (typeof content !== 'string' || !content.trim()) {
-          throw new LLMGenerationError("Réponse vide du service d'IA.");
+        const rawText = await response.text().catch(() => '');
+        let payload: {
+          choices?: Array<{
+            message?: { content?: unknown };
+            finish_reason?: unknown;
+          }>;
+          usage?: unknown;
+          model?: unknown;
+        } | null = null;
+        try {
+          payload = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          payload = null;
         }
-        return content;
+        if (!payload || typeof payload !== 'object') {
+          const hasBody = rawText.trim().length > 0;
+          const message = hasBody
+            ? "La réponse du service d'IA est invalide (JSON attendu)."
+            : "Réponse vide du service d'IA.";
+          throw new LLMGenerationError(message, undefined, {
+            failureType: hasBody ? 'llm_invalid_response' : 'llm_empty_response',
+            code: hasBody ? 'llm_invalid_response' : 'llm_empty_response',
+            userReason: message,
+            details: {
+              status: response.status,
+              attempt: attempt + 1,
+              maxAttempts,
+              model: this.model,
+              responseLength: rawText.length,
+              responseExcerpt: boundedExcerpt(rawText, 240),
+            },
+          });
+        }
+        const choice = payload.choices?.[0];
+        const content = choice?.message?.content;
+        const finishReason =
+          typeof choice?.finish_reason === 'string' ? choice.finish_reason : null;
+        const contentLength = typeof content === 'string' ? content.length : 0;
+        const usage = payload.usage && typeof payload.usage === 'object' ? payload.usage : undefined;
+        const responseModel = typeof payload.model === 'string' ? payload.model : undefined;
+        if (typeof content !== 'string' || !content.trim()) {
+          throw new LLMGenerationError("Réponse vide du service d'IA.", undefined, {
+            failureType: 'llm_empty_response',
+            code: 'llm_empty_response',
+            userReason: "Réponse vide du service d'IA.",
+            details: {
+              status: response.status,
+              attempt: attempt + 1,
+              maxAttempts,
+              finishReason,
+              contentLength,
+              model: responseModel ?? this.model,
+              ...(usage ? { usage } : {}),
+              responseExcerpt: boundedExcerpt(rawText, 240),
+            },
+          });
+        }
+        return {
+          content,
+          finishReason,
+          contentLength,
+          ...(usage ? { usage } : {}),
+          ...(responseModel ? { model: responseModel } : {}),
+        };
       } catch (err) {
         if (err instanceof LLMGenerationError) {
           if (err.status === 401 || err.status === 403) throw err;
           throw err;
         }
         const aborted = controller.signal.aborted || (err instanceof Error && err.name === 'AbortError');
-        const networkErr = new LLMGenerationError(
-          aborted ? "Le service d'IA n'a pas répondu à temps." : "Impossible de joindre le service d'IA.",
-        );
+        const message = aborted
+          ? "Le service d'IA n'a pas répondu à temps."
+          : "Impossible de joindre le service d'IA.";
+        const networkErr = new LLMGenerationError(message, undefined, {
+          failureType: aborted ? 'llm_timeout' : 'llm_network',
+          code: aborted ? 'timeout' : 'network_error',
+          userReason: message,
+          details: {
+            attempt: attempt + 1,
+            maxAttempts,
+            ...(aborted ? { timeoutMs: this.timeoutMs } : {}),
+            errorName: err instanceof Error ? err.name : typeof err,
+            errorMessage: boundedExcerpt(err instanceof Error ? err.message : String(err), 240),
+          },
+        });
         lastError = networkErr;
         if (attempt + 1 < maxAttempts) {
           await this.sleep(this.retryDelayMs * (attempt + 1));
@@ -682,7 +850,11 @@ export class OpenAiCompatibleClient {
         clearTimeout(timer);
       }
     }
-    throw lastError ?? new LLMGenerationError("Le service d'IA est indisponible.");
+    throw lastError ?? new LLMGenerationError("Le service d'IA est indisponible.", undefined, {
+      failureType: 'llm_network',
+      code: 'llm_unavailable',
+      userReason: "Le service d'IA est indisponible.",
+    });
   }
 }
 
@@ -692,6 +864,40 @@ export interface UsedTrackRegistry {
   selectedPreviewIds: Set<string>;
   selectedTrackKeys: Set<string>;
   selectedYoutubeIds: Set<string>;
+}
+
+/**
+ * Trace d'une tentative de résolution/revalidation serveur (preview, YouTube,
+ * image) pour les logs de diagnostic du chat IA.
+ */
+export interface ResolutionAttempt {
+  stage:
+    | 'preview_search'
+    | 'preview_select'
+    | 'youtube_search'
+    | 'youtube_validate'
+    | 'image_validate';
+  attempt: number;
+  maxAttempts: number;
+  status:
+    | 'matched'
+    | 'no_match'
+    | 'duplicate'
+    | 'error'
+    | 'found'
+    | 'no_results'
+    | 'accepted'
+    | 'rejected'
+    | 'skipped';
+  provider?: string;
+  providerId?: string;
+  videoId?: string;
+  code?: string;
+  reason?: string;
+  detail?: string;
+  resultsCount?: number;
+  matchingCount?: number;
+  method?: string;
 }
 
 /**
@@ -706,9 +912,18 @@ export async function resolveGeneratedCandidate(params: {
   youtubeSearch: YouTubeSearcher | null;
   youtubeValidator: YouTubeValidator;
   used: UsedTrackRegistry;
+  /** Callback de diagnostic (tentatives preview/YouTube et statuts). */
+  onAttempt?: (attempt: ResolutionAttempt) => void;
 }): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate }> {
   const { candidate, durationSeconds, previewService, youtubeSearch, youtubeValidator, used } = params;
   const base = { title: candidate.title, artist: candidate.artist };
+  const notify = (attempt: ResolutionAttempt) => {
+    try {
+      params.onAttempt?.(attempt);
+    } catch {
+      /* un callback de log ne doit jamais casser la résolution */
+    }
+  };
 
   // 1) Extraits officiels d'abord (iTunes primaire, Deezer repli via PreviewService).
   let results: PreviewSearchResult[] = [];
@@ -718,10 +933,28 @@ export async function resolveGeneratedCandidate(params: {
       `${candidate.title} ${candidate.artist}`.slice(0, 120),
       8,
     );
-  } catch {
+  } catch (err) {
     previewError = true;
+    notify({
+      stage: 'preview_search',
+      attempt: 1,
+      maxAttempts: 1,
+      status: 'error',
+      detail: boundedExcerpt(err instanceof Error ? err.message : String(err), 240),
+    });
   }
   const matching = results.filter((r) => previewMatchesCandidate(candidate, r));
+  if (!previewError) {
+    notify({
+      stage: 'preview_search',
+      attempt: 1,
+      maxAttempts: 1,
+      status: matching.length > 0 ? 'matched' : 'no_match',
+      resultsCount: results.length,
+      matchingCount: matching.length,
+      ...(matching.length === 0 ? { detail: 'Aucun extrait officiel correspondant.' } : {}),
+    });
+  }
   if (matching.length > 0) {
     const chosen = matching.find((r) => {
       const idKey = `${r.provider}:${r.providerId}`;
@@ -729,6 +962,15 @@ export async function resolveGeneratedCandidate(params: {
       return !used.selectedPreviewIds.has(idKey) && !used.selectedTrackKeys.has(trackKey);
     });
     if (!chosen) {
+      notify({
+        stage: 'preview_select',
+        attempt: 1,
+        maxAttempts: 1,
+        status: 'duplicate',
+        provider: matching[0].provider,
+        providerId: matching[0].providerId,
+        detail: 'Ce morceau est déjà dans le quiz.',
+      });
       return {
         skip: { ...base, reason: 'duplicate', detail: 'Ce morceau est déjà dans le quiz.' },
       };
@@ -736,6 +978,16 @@ export async function resolveGeneratedCandidate(params: {
     const answerLabel = `${chosen.artist} — ${chosen.title}`.slice(0, 120);
     const options = buildTitleOnlyOptions(candidate, answerLabel, chosen.artist);
     if (!options) {
+      notify({
+        stage: 'preview_select',
+        attempt: 1,
+        maxAttempts: 1,
+        status: 'rejected',
+        provider: chosen.provider,
+        providerId: chosen.providerId,
+        code: 'invalid_options',
+        detail: 'Propositions QCM incohérentes ou dupliquées après résolution.',
+      });
       return {
         skip: {
           ...base,
@@ -747,6 +999,14 @@ export async function resolveGeneratedCandidate(params: {
     const trackKey = normalizePreviewText(`${chosen.title} ${chosen.artist}`);
     used.selectedPreviewIds.add(`${chosen.provider}:${chosen.providerId}`);
     used.selectedTrackKeys.add(trackKey);
+    notify({
+      stage: 'preview_select',
+      attempt: 1,
+      maxAttempts: 1,
+      status: 'accepted',
+      provider: chosen.provider,
+      providerId: chosen.providerId,
+    });
     return {
       round: {
         youtube: '',
@@ -782,12 +1042,30 @@ export async function resolveGeneratedCandidate(params: {
   let ytResults: YouTubeSearchResult[] = [];
   try {
     ytResults = await youtubeSearch(`${candidate.artist} ${candidate.title}`.slice(0, 120));
-  } catch {
+  } catch (err) {
+    notify({
+      stage: 'youtube_search',
+      attempt: 1,
+      maxAttempts: 1,
+      status: 'error',
+      detail: boundedExcerpt(err instanceof Error ? err.message : String(err), 240),
+    });
     return {
       skip: { ...base, reason: 'youtube_failed', detail: 'Recherche YouTube en échec.' },
     };
   }
   const ytMatches = pickYouTubeResults(candidate, ytResults, used.selectedYoutubeIds);
+  notify({
+    stage: 'youtube_search',
+    attempt: 1,
+    maxAttempts: 1,
+    status: ytMatches.length > 0 ? 'found' : 'no_results',
+    resultsCount: ytResults.length,
+    matchingCount: ytMatches.length,
+    ...(ytMatches.length === 0
+      ? { detail: 'Aucun extrait officiel ni vidéo YouTube fiable trouvé.' }
+      : {}),
+  });
   if (ytMatches.length === 0) {
     return {
       skip: {
@@ -803,18 +1081,45 @@ export async function resolveGeneratedCandidate(params: {
   // compris une vérification incertaine (réseau/timeout/mur anti-bot).
   let lastRejection = '';
   let ytMatch: YouTubeSearchResult | null = null;
-  for (const match of ytMatches.slice(0, MAX_YOUTUBE_VALIDATIONS)) {
+  const validations = ytMatches.slice(0, MAX_YOUTUBE_VALIDATIONS);
+  for (let index = 0; index < validations.length; index += 1) {
+    const match = validations[index];
     let verdict;
     try {
       verdict = await youtubeValidator.validate(match.videoId);
-    } catch {
+    } catch (err) {
       lastRejection = 'Vérification YouTube en échec.';
+      notify({
+        stage: 'youtube_validate',
+        attempt: index + 1,
+        maxAttempts: validations.length,
+        status: 'error',
+        videoId: match.videoId,
+        detail: boundedExcerpt(err instanceof Error ? err.message : String(err), 240),
+      });
       continue;
     }
     if (!verdict.ok) {
       lastRejection = verdict.message || 'Vidéo YouTube non lisible avec son.';
+      notify({
+        stage: 'youtube_validate',
+        attempt: index + 1,
+        maxAttempts: validations.length,
+        status: 'rejected',
+        videoId: match.videoId,
+        code: verdict.code,
+        detail: boundedExcerpt(lastRejection, 240),
+      });
       continue;
     }
+    notify({
+      stage: 'youtube_validate',
+      attempt: index + 1,
+      maxAttempts: validations.length,
+      status: 'accepted',
+      videoId: match.videoId,
+      code: verdict.code,
+    });
     ytMatch = match;
     break;
   }
@@ -866,11 +1171,28 @@ export async function resolveGeneratedImageCandidate(params: {
   imageResolver: ImageResolver;
   durationSeconds: number;
   used?: UsedTrackRegistry;
+  /** Callback de diagnostic (tentatives de validation d'image et statuts). */
+  onAttempt?: (attempt: ResolutionAttempt) => void;
 }): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate }> {
   const { candidate, imageResolver, durationSeconds, used } = params;
   const base = { title: candidate.title, artist: candidate.artist };
+  const notify = (attempt: ResolutionAttempt) => {
+    try {
+      params.onAttempt?.(attempt);
+    } catch {
+      /* un callback de log ne doit jamais casser la résolution */
+    }
+  };
   const spec = candidateImageSpec(candidate);
   if (!spec) {
+    notify({
+      stage: 'image_validate',
+      attempt: 1,
+      maxAttempts: 1,
+      status: 'skipped',
+      code: 'missing_image',
+      detail: "Une manche image doit fournir imageUrl ou imageQuery.",
+    });
     return {
       skip: {
         ...base,
@@ -881,11 +1203,28 @@ export async function resolveGeneratedImageCandidate(params: {
   }
   const trackKey = normalizePreviewText(`${candidate.title} ${candidate.artist}`);
   if (used && trackKey && used.selectedTrackKeys.has(trackKey)) {
+    notify({
+      stage: 'image_validate',
+      attempt: 1,
+      maxAttempts: 1,
+      status: 'duplicate',
+      code: 'duplicate',
+      detail: 'Ce sujet est déjà dans le quiz.',
+    });
     return {
       skip: { ...base, reason: 'duplicate', detail: 'Ce sujet est déjà dans le quiz.' },
     };
   }
   const resolved = await imageResolver.resolve(spec);
+  notify({
+    stage: 'image_validate',
+    attempt: 1,
+    maxAttempts: 1,
+    status: resolved.ok ? 'accepted' : 'rejected',
+    method: spec.url ? 'url' : 'query',
+    code: resolved.ok ? 'ok' : resolved.reason,
+    ...(resolved.ok ? {} : { reason: resolved.reason, detail: boundedExcerpt(resolved.detail, 240) }),
+  });
   if (!resolved.ok) {
     return {
       skip: { ...base, reason: 'image_unavailable', detail: resolved.detail },

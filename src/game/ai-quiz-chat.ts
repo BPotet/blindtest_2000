@@ -14,10 +14,20 @@ import {
   resolveGeneratedCandidate,
   resolveGeneratedImageCandidate,
   type LlmCandidate,
+  type ResolutionAttempt,
   type SkippedCandidate,
   type UsedTrackRegistry,
   type YouTubeSearcher,
 } from './ai-quiz';
+import {
+  boundedExcerpt,
+  describeReceivedType,
+  emitAiChatLog,
+  type AiChatFailureType,
+  type AiChatLogEntry,
+  type AiChatLogger,
+  type LlmGenerationDiagnostic,
+} from './ai-chat-diagnostics';
 import { ImageResolver } from './images';
 import { YouTubeAvailabilityValidator, type YouTubeValidator } from './youtube-availability';
 import { PreviewService, normalizePreviewText } from './previews';
@@ -116,7 +126,7 @@ export interface AiChatResult {
 }
 
 export class EmptyPlaylistError extends Error {
-  constructor() {
+  constructor(readonly details?: Record<string, unknown>) {
     super('La playlist résultante est vide : il faut au moins une manche.');
     this.name = 'EmptyPlaylistError';
   }
@@ -136,6 +146,23 @@ export interface AiQuizChatOptions {
   retryDelayMs?: number;
   /** Résolveur d'images (injectable pour les tests). */
   imageResolver?: ImageResolver;
+  /** Logger structuré des diagnostics (injectable pour les tests). */
+  logger?: AiChatLogger;
+}
+
+/** Contexte de corrélation d'une requête de chat (requestId, compte, portée, logger). */
+export interface AiChatContext {
+  requestId?: string;
+  accountId?: string;
+  scope?: string;
+  logger?: AiChatLogger;
+}
+
+interface ChatFailureDetails {
+  failureType: AiChatFailureType;
+  code: string;
+  userReason?: string;
+  details?: Record<string, unknown>;
 }
 
 // ---- Validation stricte de la réponse LLM --------------------------------
@@ -224,6 +251,7 @@ const chatOperationSchema = z.discriminatedUnion('op', [
       to: indexSchema,
     })
     .strict(),
+  z.object({ op: z.literal('dedupe') }).strict(),
 ]);
 
 const chatEnvelopeSchema = z
@@ -241,8 +269,245 @@ const INVALID_CHAT_SCHEMA_MESSAGE =
 const INVALID_CHAT_JSON_MESSAGE =
   "La réponse du service d'IA est illisible (JSON invalide ou tronqué) : aucune modification n'a été appliquée. Reformule ta demande ou réessaie.";
 
-function invalidChatResponse(message = INVALID_CHAT_SCHEMA_MESSAGE): never {
-  throw new LLMGenerationError(message);
+function chatSchemaMessage(reason?: string): string {
+  if (!reason) return INVALID_CHAT_SCHEMA_MESSAGE;
+  return `Le service d'IA a renvoyé une modification incompréhensible ou non prise en charge (${reason}) : aucune modification n'a été appliquée. Reformule ta demande ou réessaie.`;
+}
+
+function chatJsonMessage(reason?: string): string {
+  if (!reason) return INVALID_CHAT_JSON_MESSAGE;
+  return `La réponse du service d'IA est illisible (JSON invalide ou tronqué : ${reason}) : aucune modification n'a été appliquée. Reformule ta demande ou réessaie.`;
+}
+
+function throwChatFailure(message: string, failure: ChatFailureDetails): never {
+  const diagnostic: LlmGenerationDiagnostic = {
+    failureType: failure.failureType,
+    code: failure.code,
+    ...(failure.userReason ? { userReason: failure.userReason } : {}),
+    ...(failure.details ? { details: failure.details } : {}),
+  };
+  throw new LLMGenerationError(message, undefined, diagnostic);
+}
+
+function formatZodPath(path: Array<string | number>): string {
+  return path.length > 0 ? path.map((segment) => String(segment)).join('.') : '(racine)';
+}
+
+function valueAtPath(root: unknown, path: Array<string | number>): unknown {
+  let current: unknown = root;
+  for (const segment of path) {
+    if (Array.isArray(current) && typeof segment === 'number') {
+      current = current[segment];
+    } else if (isPlainObject(current) && typeof segment === 'string') {
+      current = current[segment];
+    } else {
+      return undefined;
+    }
+  }
+  return current;
+}
+
+function humanizeZodMessage(message: string): string {
+  const text = String(message ?? '');
+  if (/^Required$/i.test(text)) return 'champ obligatoire manquant';
+  let match = /^String must contain at most (\d+) character/i.exec(text);
+  if (match) return `texte trop long (max ${match[1]} caractères)`;
+  match = /^String must contain at least (\d+) character/i.exec(text);
+  if (match) return `texte trop court (min ${match[1]} caractère(s))`;
+  match = /^Array must contain exactly (\d+) element/i.exec(text);
+  if (match) return `${match[1]} éléments attendus`;
+  match = /^Array must contain at least (\d+) element/i.exec(text);
+  if (match) return `au moins ${match[1]} élément(s) attendu(s)`;
+  match = /^Number must be less than or equal to (\d+)/i.exec(text);
+  if (match) return `valeur supérieure au maximum ${match[1]}`;
+  match = /^Number must be greater than or equal to (\d+)/i.exec(text);
+  if (match) return `valeur inférieure au minimum ${match[1]}`;
+  match = /^Expected (\w+), received (\w+)/i.exec(text);
+  if (match) return `${match[1]} attendu, ${match[2]} reçu`;
+  return boundedExcerpt(text, 180);
+}
+
+/** Repère un champ de source audio interdit dans une opération add/replace normalisée. */
+function findForbiddenFieldInOperations(operations: unknown[]): {
+  key: string;
+  opIndex: number;
+  operation?: string;
+  roundIndex: number;
+  receivedType: string;
+  valueExcerpt: string;
+} | null {
+  for (let opIndex = 0; opIndex < operations.length; opIndex += 1) {
+    const op = operations[opIndex];
+    if (!isPlainObject(op)) continue;
+    const rawName = readChatOpName(op);
+    const normalizedName =
+      rawName === 'add' ? 'add' : rawName === 'replace' ? 'replace' : null;
+    if (!normalizedName) continue;
+    const rounds =
+      normalizedName === 'add'
+        ? Array.isArray(op.rounds)
+          ? op.rounds
+          : []
+        : isPlainObject(op.round)
+          ? [op.round]
+          : [];
+    for (let roundIndex = 0; roundIndex < rounds.length; roundIndex += 1) {
+      const raw = rounds[roundIndex];
+      if (!isPlainObject(raw)) continue;
+      for (const key of FORBIDDEN_LLM_AUDIO_KEYS) {
+        const value = raw[key];
+        if (value === undefined || value === null) continue;
+        const isForbidden = typeof value === 'string' ? value.trim().length > 0 : true;
+        if (!isForbidden) continue;
+        return {
+          key,
+          opIndex,
+          operation: normalizedName,
+          roundIndex,
+          receivedType: describeReceivedType(value),
+          valueExcerpt: boundedExcerpt(value, 160),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function describeSchemaIssue(
+  issue: {
+    code: string;
+    path: Array<string | number>;
+    message: string;
+    expected?: unknown;
+  },
+  normalized: unknown,
+  meta: { contentLength: number; finishReason: string | null; operationCount: number },
+): { failure: ChatFailureDetails; message: string } {
+  const path = issue.path;
+  const pathStr = formatZodPath(path);
+  const operations =
+    isPlainObject(normalized) && Array.isArray(normalized.operations)
+      ? normalized.operations
+      : [];
+  const operationIndex =
+    path[0] === 'operations' && typeof path[1] === 'number' ? path[1] : undefined;
+  const rawOp = operationIndex !== undefined ? operations[operationIndex] : undefined;
+  const operation =
+    isPlainObject(rawOp) ? readChatOpName(rawOp) ?? undefined : undefined;
+  const offendingValue = valueAtPath(normalized, path);
+  const receivedType = describeReceivedType(offendingValue);
+  const last = path[path.length - 1];
+  const keys = (issue as { keys?: string[] }).keys ?? [];
+  const details: Record<string, unknown> = {
+    zodPath: pathStr,
+    zodCode: issue.code,
+    issueMessage: boundedExcerpt(issue.message, 240),
+    receivedType,
+    operationCount: meta.operationCount,
+    contentLength: meta.contentLength,
+    finishReason: meta.finishReason,
+    ...(operationIndex !== undefined ? { operationIndex } : {}),
+    ...(operation ? { operation: boundedExcerpt(operation, 80) } : {}),
+    offendingValueExcerpt: boundedExcerpt(offendingValue, 200),
+    normalizedExcerpt: boundedExcerpt(normalized, 320),
+    ...(keys.length > 0 ? { unknownKeys: keys.slice(0, 12).map((k) => boundedExcerpt(k, 80)) } : {}),
+  };
+  const forbiddenKey =
+    keys.find((key) => FORBIDDEN_LLM_AUDIO_KEYS.includes(key)) ??
+    (typeof last === 'string' && FORBIDDEN_LLM_AUDIO_KEYS.includes(last) ? last : undefined);
+  if (forbiddenKey) {
+    const reason = `champ audio interdit « ${forbiddenKey} » sur une manche proposée`;
+    return {
+      failure: {
+        failureType: 'forbidden_field',
+        code: 'forbidden_field',
+        userReason: reason,
+        details: { ...details, offendingKey: forbiddenKey },
+      },
+      message: chatSchemaMessage(reason),
+    };
+  }
+  const inPatch =
+    path.includes('patch') ||
+    /au moins un champ/i.test(issue.message) ||
+    (typeof last === 'string' && last === 'patch');
+  if (inPatch && issue.code === 'custom') {
+    const patchKeys =
+      isPlainObject(offendingValue) ? Object.keys(offendingValue).slice(0, 20) : [];
+    const reason = 'patch vide (aucun champ modifiable)';
+    return {
+      failure: {
+        failureType: 'empty_patch',
+        code: 'empty_patch',
+        userReason: reason,
+        details: { ...details, patchKeys },
+      },
+      message: chatSchemaMessage(reason),
+    };
+  }
+  if (
+    path[0] === 'operations' &&
+    (last === 'index' || last === 'from' || last === 'to') &&
+    (issue.code === 'too_big' ||
+      issue.code === 'too_small' ||
+      issue.code === 'invalid_type' ||
+      issue.code === 'invalid_union')
+  ) {
+    const reason = `index de manche hors limites (${boundedExcerpt(offendingValue, 60)})`;
+    return {
+      failure: {
+        failureType: 'index_out_of_bounds',
+        code: 'index_out_of_bounds',
+        userReason: reason,
+        details: { ...details, indexValue: boundedExcerpt(offendingValue, 60) },
+      },
+      message: chatSchemaMessage(reason),
+    };
+  }
+  const inCandidateRound =
+    path[0] === 'operations' &&
+    (path.includes('rounds') || path.includes('round')) &&
+    ((typeof last === 'string' && last === 'op') === false);
+  if (inCandidateRound) {
+    const field = typeof last === 'string' ? last : pathStr;
+    const reason = `manche proposée invalide : ${field} (${humanizeZodMessage(issue.message)})`;
+    return {
+      failure: {
+        failureType: 'invalid_candidate_round',
+        code: 'invalid_candidate_round',
+        userReason: reason,
+        details: { ...details, offendingKey: field },
+      },
+      message: chatSchemaMessage(reason),
+    };
+  }
+  let reason: string;
+  if (issue.code === 'unrecognized_keys') {
+    reason = `champ inconnu « ${boundedExcerpt(keys[0] ?? last ?? '?', 60)} »`;
+  } else if (typeof last === 'string' && last === 'op') {
+    reason = 'opération manquante ou invalide';
+  } else if (issue.code === 'invalid_type') {
+    const expected =
+      typeof issue.expected === 'string'
+        ? humanizeZodMessage(`Expected ${issue.expected}, received ${receivedType}`)
+        : humanizeZodMessage(issue.message);
+    const field = path.length > 0 ? String(last ?? pathStr) : '(racine)';
+    reason = `champ « ${boundedExcerpt(field, 60)} » invalide (${expected})`;
+  } else if (issue.code === 'too_big' && path.length === 0) {
+    reason = 'réponse trop volumineuse';
+  } else {
+    const field = path.length > 0 ? String(last ?? pathStr) : '(racine)';
+    reason = `champ « ${boundedExcerpt(field, 60)} » invalide : ${humanizeZodMessage(issue.message)}`;
+  }
+  return {
+    failure: {
+      failureType: 'schema_validation',
+      code: 'schema_validation',
+      userReason: reason,
+      details,
+    },
+    message: chatSchemaMessage(reason),
+  };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -501,7 +766,27 @@ const CHAT_OP_ALIASES: Record<string, string> = {
   shift: 'move',
   deplacer: 'move',
   'déplacer': 'move',
+  dedupe: 'dedupe',
+  dedup: 'dedupe',
+  deduplicate: 'dedupe',
+  deduplication: 'dedupe',
+  remove_duplicates: 'dedupe',
+  remove_duplicate: 'dedupe',
+  delete_duplicates: 'dedupe',
+  delete_duplicate: 'dedupe',
+  delete_doublons: 'dedupe',
+  remove_doublons: 'dedupe',
+  remove_doublon: 'dedupe',
+  supprimer_doublons: 'dedupe',
+  supprimer_doublon: 'dedupe',
+  supprimer_les_doublons: 'dedupe',
+  supprimer_doublons_manches: 'dedupe',
+  dedupe_rounds: 'dedupe',
+  dedupe_round: 'dedupe',
+  deduplicate_rounds: 'dedupe',
 };
+
+const KNOWN_CHAT_OPS = new Set(['add', 'remove', 'replace', 'update', 'title', 'move', 'dedupe']);
 
 function normalizeChatOpName(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -752,6 +1037,10 @@ function normalizeChatOperation(
     ];
   }
 
+  if (opName === 'dedupe') {
+    return [{ op: 'dedupe' }];
+  }
+
   if (opName === 'update') {
     const basePatchRaw = mergeUpdatePatchRaw(
       directPatchFields(rawOp),
@@ -913,9 +1202,7 @@ function normalizeChatEnvelope(raw: unknown, roundCount?: number): unknown {
     const expanded = normalizeChatOperation(rawOp, { oneBasedFallback, roundCount });
     for (const op of expanded) {
       normalizedOps.push(op);
-      if (normalizedOps.length > AI_CHAT_MAX_OPERATIONS) break;
     }
-    if (normalizedOps.length > AI_CHAT_MAX_OPERATIONS) break;
   }
   return { reply, operations: normalizedOps };
 }
@@ -931,38 +1218,200 @@ function normalizeChatEnvelope(raw: unknown, roundCount?: number): unknown {
  */
 export function parseLlmChatResponse(
   content: string,
-  opts: { roundCount?: number } = {},
+  opts: {
+    roundCount?: number;
+    finishReason?: string | null;
+    contentLength?: number;
+  } = {},
 ): ParsedLlmChatResponse {
+  const finishReason = opts.finishReason ?? null;
+  const contentLength = opts.contentLength ?? content.length;
   let parsed: unknown;
   try {
     parsed = extractJsonObject(content);
   } catch (err) {
     if (err instanceof LLMGenerationError) {
-      throw new LLMGenerationError(INVALID_CHAT_JSON_MESSAGE);
+      const baseDetails =
+        err.diagnostic?.details && typeof err.diagnostic.details === 'object'
+          ? (err.diagnostic.details as Record<string, unknown>)
+          : {};
+      const looksTruncated =
+        finishReason === 'length' ||
+        finishReason === 'max_tokens' ||
+        baseDetails.looksTruncated === true;
+      const parseError = typeof baseDetails.parseError === 'string' ? baseDetails.parseError : '';
+      const position = typeof baseDetails.position === 'number' ? baseDetails.position : undefined;
+      const reasonParts: string[] = [];
+      if (finishReason === 'length') reasonParts.push('réponse tronquée par le modèle (finish_reason=length)');
+      else if (finishReason === 'max_tokens') reasonParts.push('réponse tronquée par le modèle (finish_reason=max_tokens)');
+      else if (looksTruncated) reasonParts.push('JSON tronqué');
+      else reasonParts.push('JSON invalide');
+      if (position !== undefined) reasonParts.push(`position ${position}`);
+      if (parseError) reasonParts.push(boundedExcerpt(parseError, 140));
+      const reason = reasonParts.join(', ');
+      const details = {
+        ...baseDetails,
+        ...(finishReason !== null ? { finishReason } : {}),
+        contentLength,
+      };
+      throw new LLMGenerationError(chatJsonMessage(reason), undefined, {
+        failureType: looksTruncated ? 'llm_truncated' : 'json_invalid',
+        code: looksTruncated ? 'llm_truncated' : 'json_invalid',
+        userReason: reason,
+        details,
+      });
     }
-    invalidChatResponse(INVALID_CHAT_JSON_MESSAGE);
+    throwChatFailure(chatJsonMessage('JSON invalide'), {
+      failureType: 'json_invalid',
+      code: 'json_invalid',
+      userReason: 'JSON invalide',
+      details: { contentLength, finishReason },
+    });
   }
   const normalized = normalizeChatEnvelope(parsed, opts.roundCount);
+  const normalizedOperations =
+    isPlainObject(normalized) && Array.isArray(normalized.operations)
+      ? normalized.operations
+      : [];
+  const operationCount = normalizedOperations.length;
+
+  if (operationCount > AI_CHAT_MAX_OPERATIONS) {
+    const reason = `${operationCount} opérations demandées pour un maximum de ${AI_CHAT_MAX_OPERATIONS}`;
+    throwChatFailure(
+      `Le service d'IA a demandé trop d'opérations (${operationCount} > maximum ${AI_CHAT_MAX_OPERATIONS}) : aucune modification n'a été appliquée. Reformule ta demande ou réessaie en la découpant en demandes plus petites (ou utilise l'opération dedupe pour les doublons).`,
+      {
+        failureType: 'too_many_operations',
+        code: 'too_many_operations',
+        userReason: reason,
+        details: {
+          operationCount,
+          maxOperations: AI_CHAT_MAX_OPERATIONS,
+          contentLength,
+          finishReason,
+          operationTypes: normalizedOperations
+            .slice(0, AI_CHAT_MAX_OPERATIONS + 1)
+            .map((op) =>
+              isPlainObject(op) ? boundedExcerpt(op.op ?? readChatOpName(op) ?? '?', 24) : '?',
+            ),
+          normalizedExcerpt: boundedExcerpt(normalized, 320),
+        },
+      },
+    );
+  }
+
+  for (let index = 0; index < normalizedOperations.length; index += 1) {
+    const op = normalizedOperations[index];
+    if (!isPlainObject(op)) continue;
+    const opName = readChatOpName(op);
+    if (opName && !KNOWN_CHAT_OPS.has(opName)) {
+      const name = boundedExcerpt(opName, 60);
+      const duplicateHint = /doublon|duplicat|dedup/i.test(opName);
+      const reason = duplicateHint
+        ? `opération inconnue « ${name} » (pour retirer les doublons, utilise l'opération dedupe)`
+        : `opération inconnue « ${name} »`;
+      throwChatFailure(chatSchemaMessage(reason), {
+        failureType: 'unknown_operation',
+        code: 'unknown_operation',
+        userReason: reason,
+        details: {
+          operation: name,
+          operationIndex: index,
+          operationCount,
+          supportedOperations: Array.from(KNOWN_CHAT_OPS),
+          opExcerpt: boundedExcerpt(op, 200),
+          contentLength,
+          finishReason,
+        },
+      });
+    }
+  }
+
+  const forbidden = findForbiddenFieldInOperations(normalizedOperations);
+  if (forbidden) {
+    const reason =
+      `champ audio interdit « ${boundedExcerpt(forbidden.key, 60)} » dans une manche proposée ` +
+      `(opération n°${forbidden.opIndex + 1}${forbidden.operation ? ` ${forbidden.operation}` : ''})`;
+    throwChatFailure(chatSchemaMessage(reason), {
+      failureType: 'forbidden_field',
+      code: 'forbidden_field',
+      userReason: reason,
+      details: {
+        ...forbidden,
+        operationIndex: forbidden.opIndex,
+        operationCount,
+        contentLength,
+        finishReason,
+        normalizedExcerpt: boundedExcerpt(normalized, 320),
+      },
+    });
+  }
+
   const envelope = chatEnvelopeSchema.safeParse(normalized);
   if (!envelope.success) {
     const issue = envelope.error.issues[0];
-    if (issue?.path[0] === 'operations' && issue.code === 'too_big') {
-      invalidChatResponse(
-        `Le service d'IA a demandé trop d'opérations (maximum ${AI_CHAT_MAX_OPERATIONS}) : aucune modification n'a été appliquée. Reformule ta demande ou réessaie.`,
-      );
+    if (!issue) {
+      throwChatFailure(chatSchemaMessage(), {
+        failureType: 'schema_validation',
+        code: 'schema_validation',
+        userReason: 'schéma de réponse invalide',
+        details: { operationCount, contentLength, finishReason },
+      });
     }
-    invalidChatResponse();
+    const described = describeSchemaIssue(issue, normalized, {
+      contentLength,
+      finishReason,
+      operationCount,
+    });
+    throwChatFailure(described.message, described.failure);
   }
   const data = envelope.data;
-  for (const op of data.operations) {
+  for (let opIndex = 0; opIndex < data.operations.length; opIndex += 1) {
+    const op = data.operations[opIndex];
     if (op.op === 'add') {
-      for (const round of op.rounds) {
+      for (let roundIndex = 0; roundIndex < op.rounds.length; roundIndex += 1) {
+        const round = op.rounds[roundIndex];
         const check = parseCandidateRound(round);
-        if (!check.success) invalidChatResponse();
+        if (!check.success) {
+          const detail = humanizeZodMessage(check.detail);
+          const reason = `manche ajoutée invalide (manche ${roundIndex + 1}) : ${detail}`;
+          throwChatFailure(chatSchemaMessage(reason), {
+            failureType: 'invalid_candidate_round',
+            code: 'invalid_candidate_round',
+            userReason: reason,
+            details: {
+              operation: 'add',
+              operationIndex: opIndex,
+              roundIndex,
+              detail,
+              candidateExcerpt: boundedExcerpt(round, 240),
+              operationCount,
+              contentLength,
+              finishReason,
+            },
+          });
+        }
       }
     } else if (op.op === 'replace') {
       const check = parseCandidateRound(op.round);
-      if (!check.success) invalidChatResponse();
+      if (!check.success) {
+        const detail = humanizeZodMessage(check.detail);
+        const reason = `manche remplacée invalide (opération ${opIndex + 1}) : ${detail}`;
+        throwChatFailure(chatSchemaMessage(reason), {
+          failureType: 'invalid_candidate_round',
+          code: 'invalid_candidate_round',
+          userReason: reason,
+          details: {
+            operation: 'replace',
+            operationIndex: opIndex,
+            roundIndex: op.index,
+            detail,
+            candidateExcerpt: boundedExcerpt(op.round, 240),
+            operationCount,
+            contentLength,
+            finishReason,
+          },
+        });
+      }
     }
   }
   return data;
@@ -982,7 +1431,8 @@ const CHAT_SYSTEM_PROMPT = [
   '- {"op":"update","index":0,"patch":{"question":"...","options":["Titre du morceau","Autre titre","Autre titre","Autre titre"],"correctIndex":0,"answerLabel":"..."}} (un ou plusieurs champs parmi question, options, correctIndex, answerLabel, image, imageUrl, imageQuery)',
   '- {"op":"title","title":"Nouveau titre du quiz"}',
   '- {"op":"move","from":0,"to":2}',
-  "Format strict des opérations (n'invente jamais d'autre clé) : utilise toujours `op` (jamais `type`), `index` 0-based (jamais `number`/`id`), `correctIndex` (jamais `answerIndex`/`answer`), `options` (jamais `answers`/`choices`), `answerLabel` (jamais `answer`) et `patch` pour update. N'ajoute pas de champ `title`, `artist`, `year`, `reason` ou `old`/`new` dans un patch ni de champ inconnu à la racine. Pour modifier plusieurs manches, renvoie une opération `update` distincte par manche (index 0..N-1), pas un objet groupé ; pour un update, regroupe tous les champs modifiés de la manche dans un seul `patch`. Pour une modification de masse (plusieurs manches, par exemple 40 questions à adapter), reste compact : une opération `update` par manche avec uniquement les champs réellement modifiés dans `patch` (souvent juste `question`), sans recopier les champs inchangés ni ajouter de commentaire hors JSON afin d'éviter une réponse tronquée.",
+  '- {"op":"dedupe"} (retire automatiquement les doublons de manches en gardant la première occurrence : même morceau, ou même film/série/jeu vidéo/œuvre demandé par la question)',
+  "Format strict des opérations (n'invente jamais d'autre clé) : utilise toujours `op` (jamais `type`), `index` 0-based (jamais `number`/`id`), `correctIndex` (jamais `answerIndex`/`answer`), `options` (jamais `answers`/`choices`), `answerLabel` (jamais `answer`) et `patch` pour update. N'ajoute pas de champ `title`, `artist`, `year`, `reason` ou `old`/`new` dans un patch ni de champ inconnu à la racine. Pour modifier plusieurs manches, renvoie une opération `update` distincte par manche (index 0..N-1), pas un objet groupé ; pour un update, regroupe tous les champs modifiés de la manche dans un seul `patch`. Pour une modification de masse (plusieurs manches, par exemple 40 questions à adapter), reste compact : une opération `update` par manche avec uniquement les champs réellement modifiés dans `patch` (souvent juste `question`), sans recopier les champs inchangés ni ajouter de commentaire hors JSON afin d'éviter une réponse tronquée. Pour un quiz de 40 manches, ne dépasse jamais 50 opérations dans une même réponse : privilégie `dedupe` pour les doublons et des `update` ciblés, ou demande à l'hôte de découper en plusieurs demandes si plus de 50 opérations sont indispensables.",
   "Règles :",
   `- La playlist résultante doit contenir entre 1 et ${AI_QUIZ_MAX_ROUNDS} manches. Les index sont 0-based (manche 1 = index 0).`,
   "- Applique toujours les demandes d'édition légitimes avec les opérations adaptées : reformuler ou préciser les questions (update de `question` sur toutes les manches concernées, sans toucher aux options ni à answerLabel quand le type de réponse attendu ne change pas), changer le titre, déplacer/réordonner, retirer, changer une image, adapter les propositions. Ne refuse pas une demande légitime par principe.",
@@ -990,6 +1440,7 @@ const CHAT_SYSTEM_PROMPT = [
   "- Pour update : les 4 propositions doivent former un format homogène (même format pour les 4, non vides et distinctes). Par défaut, ce sont des titres seuls ; si l'utilisateur demande explicitement un autre format homogène (noms d'artistes, noms de jeux vidéo, œuvres, etc.), fournis les 4 propositions dans ce format et mets answerLabel en cohérence (par exemple « Artiste — Jeu » ou le nom du jeu suivi du titre) afin que la bonne proposition corresponde à la réponse révélée. La proposition correcte ne doit pas être la seule à porter un artiste ou un qualificatif discriminant.",
   "- PROPOSITIONS COMPLÈTES ET RECONNAISSABLES : chaque proposition doit être un intitulé complet, précis et reconnaissable par un joueur (titre entier, jamais un sous-titre ni un fragment trop générique, et jamais la partie située après « : », « — » ou « - »). Exemples : écrire « Tron : L'héritage » et non « L'héritage » seul ; écrire « X-Files : Aux frontières du réel » et non « Aux frontières du réel » seul, y compris quand le titre du morceau ou la réponse révélée contient un suffixe (thème, série) ou un artiste. Toujours écrire la proposition avec le titre principal complet et reconnaissable. Les 4 propositions restent homogènes (même type/catégorie que la question, même format), distinctes, de longueur comparable et sans ambiguïté : ne mélange pas un titre complet et une autre proposition réduite à son sous-titre, à un surnom ou à un fragment incomplet. Cette règle vaut pour les films, jeux vidéo, séries, œuvres, albums, etc. (pour les morceaux, garder le titre complet).",
   "- NE CONFONDS JAMAIS LE TITRE DE L'ŒUVRE ET LE TITRE DU MORCEAU : quand la question demande un film, une série, un jeu vidéo, un animé, un album ou une œuvre, chaque proposition contient uniquement le titre complet de cette œuvre, sans y accoler le titre du morceau, un suffixe « Theme »/« Song »/« OST » ni le nom de l'artiste après « — ». Exemple pour « De quel film provient cette musique ? » : écrire « Star Wars, épisode V : L'Empire contre-attaque » (et non « L'Empire contre-attaque » seul ni « Star Wars, épisode V : L'Empire contre-attaque — The Imperial March »). La réponse révélée `answerLabel` garde sa convention existante (« Réponse attendue — Titre du morceau (Artiste) » ou libellé inchangé) ; une harmonisation des propositions ne doit pas transformer une option en mélange œuvre + morceau.",
+  "- DOUBLONS DE SÉRIES / FILMS / JEUX VIDÉOS / MORCEAUX : quand l'hôte demande de repasser sur tout le quiz et d'éviter ou retirer les doublons (par exemple « évite les doublons de séries/films/jeux vidéos » sur un quiz de 40 manches), utilise l'opération unique {\"op\":\"dedupe\"} qui supprime côté serveur les manches en double en conservant la première occurrence (même morceau, ou même film/série/jeu vidéo/œuvre demandé par la question). N'invente jamais d'opération de dédoublonnage autre que `dedupe` et ne renvoie pas des dizaines de `remove` manuels dépassant le budget de 50 opérations. Si des manches hors sujet doivent aussi être retirées ou adaptées, ajoute au plus quelques `update`/`remove` ciblés en plus de `dedupe` pour rester sous la limite de 50 opérations ; ne prétends jamais avoir retiré des doublons sans opération valide.",
   "- HARMONISATION DES PROPOSITIONS : quand l'hôte demande de repasser sur « toutes les propositions », « toutes les manches » ou d'aligner/compléter les propositions, examine TOUTES les manches et renvoie une opération `update` avec les 4 `options` complètes et homogènes (et `correctIndex` / `answerLabel` si nécessaire) pour chaque manche concernée, pas seulement pour quelques exemples. Chaque changement annoncé dans `reply` DOIT être porté par une opération valide ; ne renvoie jamais `operations: []` en affirmant avoir modifié des manches. Regroupe les changements d'une même manche dans un seul `update` (budget maximal de 50 opérations par réponse).",
   "- COHÉRENCE QUESTION ↔ PROPOSITIONS ↔ RÉPONSE RÉVÉLÉE (impératif) : lorsqu'une demande change le type de réponse attendu par la question (nom de jeu vidéo, d'artiste, de film, de série, d'œuvre, d'album, de personnage, compositeur, année, etc.), tu dois IMPÉRATIVEMENT mettre à jour dans la même réponse la `question`, les 4 `options` (homogènes, de la catégorie demandée, sans suffixe « Theme »/« Song »/« OST » parasite, sans format « Artiste — Titre » ni nom d'artiste discriminant sur une seule option), `correctIndex` et `answerLabel` en cohérence. Exemple concret : demande « reformule les questions en : de quel jeu vidéo provient ce thème ? » sur une manche Halo → {\"op\":\"update\",\"index\":0,\"patch\":{\"question\":\"De quel jeu vidéo provient ce thème ?\",\"options\":[\"Halo\",\"Mass Effect\",\"The Elder Scrolls\",\"Uncharted\"],\"correctIndex\":0,\"answerLabel\":\"Halo — Halo Theme (Martin O'Donnell & Michael Salvatori)\"}}. Ne laisse JAMAIS une question d'un type (jeu vidéo, film, artiste, année…) avec des propositions d'un autre type (titres de morceaux comme « Halo Theme ») : si tu ne peux pas déterminer la catégorie demandée pour une manche, explique-le honnêtement dans reply sans appliquer de question incohérente (aucune opération pour cette manche).",
   "- Distingue bien : une simple reformulation qui ne change pas le type de réponse attendu (par exemple « quel est ce morceau ? » → « ce thème est tiré d'un jeu vidéo : quel est ce morceau ? ») ne touche qu'à `question` et conserve les options ; une demande qui change le type de réponse attendu (par exemple « de quel jeu vidéo provient ce thème ? » au lieu de « quel est ce morceau ? ») exige de remplacer les options par 4 réponses du nouveau type et d'ajuster correctIndex/answerLabel en cohérence.",
@@ -1215,6 +1666,24 @@ function cloneRegistryExcluding(used: UsedTrackRegistry, round: AiChatRound): Us
 }
 
 function primKeyForRound(round: AiChatRound): string {
+  // Pour une question qui demande explicitement une œuvre (film, série, jeu
+  // vidéo, album, personnage…), deux manches qui retombent sur la même œuvre
+  // sont des doublons même si l'extrait musical diffère.
+  const category = expectedAnswerCategory(round.question);
+  if (
+    category === 'film' ||
+    category === 'series' ||
+    category === 'game' ||
+    category === 'album' ||
+    category === 'character' ||
+    category === 'work'
+  ) {
+    const work =
+      (round.options[round.correctIndex] || '').trim() ||
+      titleFromLabel(round.answerLabel).trim();
+    const normWork = normalizePreviewText(work);
+    if (normWork) return `work:${normWork}`;
+  }
   if (round.previewTitle || round.previewArtist) {
     const tokens = normalizePreviewText(`${round.previewTitle || ''} ${round.previewArtist || ''}`)
       .split(' ')
@@ -1237,6 +1706,27 @@ function primKeyForRound(round: AiChatRound): string {
   const yt = parseYouTubeId(round.youtube);
   if (yt) return `yt:${yt}`;
   return normalizePreviewText(`${round.question} ${round.options.join(' ')}`);
+}
+
+/** Déduplique une liste de manches en préservant l'ordre (première occurrence). */
+function dedupeRoundList(
+  input: AiChatRound[],
+  used?: UsedTrackRegistry,
+): { rounds: AiChatRound[]; removed: number } {
+  const seen = new Set<string>();
+  const kept: AiChatRound[] = [];
+  let removed = 0;
+  for (const round of input) {
+    const key = primKeyForRound(round);
+    if (key && seen.has(key)) {
+      removed += 1;
+      if (used) releaseRoundKeys(used, round);
+      continue;
+    }
+    if (key) seen.add(key);
+    kept.push(round);
+  }
+  return { rounds: kept, removed };
 }
 
 function skipReasonLabel(reason: SkippedCandidate['reason']): string {
@@ -1646,12 +2136,14 @@ export class AiQuizChat {
   private readonly youtubeValidator: YouTubeValidator;
   private readonly imageResolver: ImageResolver;
   private readonly client: OpenAiCompatibleClient;
+  private readonly logger?: AiChatLogger;
 
   constructor(opts: AiQuizChatOptions) {
     this.previewService = opts.previewService;
     this.youtubeSearch = opts.youtubeSearch ?? null;
     this.youtubeValidator = opts.youtubeValidator ?? new YouTubeAvailabilityValidator();
     this.imageResolver = opts.imageResolver ?? new ImageResolver();
+    this.logger = opts.logger;
     this.client = new OpenAiCompatibleClient({
       apiKey: opts.apiKey,
       model: opts.model,
@@ -1663,10 +2155,62 @@ export class AiQuizChat {
     });
   }
 
-  async chat(input: AiChatInput): Promise<AiChatResult> {
+  async chat(input: AiChatInput, context: AiChatContext = {}): Promise<AiChatResult> {
+    const requestId = context.requestId ?? 'ai-direct';
+    const accountId = context.accountId;
+    const scope = context.scope ?? 'unknown';
+    const logger = context.logger ?? this.logger;
+    const log = (
+      entry: Omit<AiChatLogEntry, 'ts' | 'requestId' | 'accountId' | 'scope'>,
+    ): void => {
+      if (!logger) return;
+      emitAiChatLog(logger, {
+        ...entry,
+        requestId,
+        ...(accountId ? { accountId } : {}),
+        scope,
+      });
+    };
+    try {
+      return await this.executeChat(input, log);
+    } catch (err) {
+      const isLlm = err instanceof LLMGenerationError;
+      const diagnostic = isLlm ? err.diagnostic : undefined;
+      const isEmpty = err instanceof EmptyPlaylistError;
+      const failureType =
+        diagnostic?.failureType ?? (isEmpty ? 'empty_playlist' : 'unexpected_error');
+      const code = diagnostic?.code ?? (isEmpty ? 'empty_playlist' : 'unexpected_error');
+      const message = err instanceof Error ? err.message : String(err);
+      log({
+        event: 'ai_chat_failure',
+        level: 'error',
+        failureType,
+        code,
+        message,
+        details: {
+          ...(diagnostic?.details ?? {}),
+          ...(isEmpty ? err.details ?? {} : {}),
+          ...(err instanceof Error && !isLlm ? { errorName: err.name } : {}),
+          ...(isLlm && err.status ? { httpStatus: err.status } : {}),
+          ...(diagnostic?.userReason ? { userReason: diagnostic.userReason } : {}),
+        },
+      });
+      throw err;
+    }
+  }
+
+  private async executeChat(
+    input: AiChatInput,
+    log: (entry: Omit<AiChatLogEntry, 'ts' | 'requestId' | 'accountId' | 'scope'>) => void,
+  ): Promise<AiChatResult> {
     const message = String(input.message ?? '').trim().slice(0, AI_CHAT_MAX_MESSAGE_LENGTH);
     if (!message) {
-      throw new LLMGenerationError('Le message est vide.');
+      throwChatFailure('Le message est vide.', {
+        failureType: 'invalid_input',
+        code: 'empty_message',
+        userReason: 'Le message est vide.',
+        details: { messageLength: 0 },
+      });
     }
     const history: AiChatHistoryMessage[] = (input.history ?? [])
       .slice(-AI_CHAT_MAX_HISTORY_MESSAGES)
@@ -1695,33 +2239,163 @@ export class AiQuizChat {
       operations: 0,
     };
 
-    const content = await this.client.complete(
+    const generation = await this.client.completeDetailed(
       buildChatMessages(title, theme, rounds, history, message),
       AI_CHAT_DEFAULT_TEMPERATURE,
     );
-    const parsed = parseLlmChatResponse(content, { roundCount: rounds.length });
+    const content = generation.content;
+    const parsed = parseLlmChatResponse(content, {
+      roundCount: rounds.length,
+      finishReason: generation.finishReason,
+      contentLength: generation.contentLength,
+    });
     let reply = parsed.reply;
     const formatRequested = requestsAlternativeOptionFormat(message);
     applied.operations = parsed.operations.length;
 
-    for (const op of parsed.operations) {
+    const logAttempt =
+      (operationIndex: number, operation: string, targetRoundIndex?: number) =>
+      (attempt: ResolutionAttempt): void => {
+        const failureType: AiChatFailureType = attempt.stage.startsWith('preview')
+          ? 'preview_validation'
+          : attempt.stage.startsWith('youtube')
+            ? 'youtube_validation'
+            : 'image_validation';
+        const succeeded =
+          attempt.status === 'accepted' ||
+          attempt.status === 'matched' ||
+          attempt.status === 'found';
+        log({
+          event: 'ai_chat_revalidation',
+          level: succeeded ? 'info' : 'warn',
+          failureType,
+          code: `${attempt.stage}_${attempt.status}`,
+          message: attempt.detail ?? `Revalidation ${attempt.stage} : ${attempt.status}.`,
+          details: {
+            operation,
+            operationIndex,
+            ...(targetRoundIndex !== undefined ? { roundIndex: targetRoundIndex } : {}),
+            ...attempt,
+            roundCount: rounds.length,
+            operationCount: parsed.operations.length,
+          },
+        });
+      };
+
+    const logSkipped = (
+      skip: SkippedCandidate,
+      meta: { operation: string; operationIndex: number; roundIndex?: number },
+    ): void => {
+      const failureType: AiChatFailureType =
+        skip.reason === 'duplicate'
+          ? 'duplicate'
+          : skip.reason === 'incoherent_round'
+            ? 'incoherent_round'
+            : skip.reason === 'image_unavailable'
+              ? 'image_validation'
+              : skip.reason === 'invalid_llm_round'
+                ? 'invalid_candidate_round'
+                : skip.reason === 'youtube_failed' || skip.reason === 'youtube_unavailable'
+                  ? 'youtube_validation'
+                  : 'preview_validation';
+      log({
+        event: 'ai_chat_failure',
+        level: 'warn',
+        failureType,
+        code: `skipped_${skip.reason}`,
+        message: skip.detail,
+        details: {
+          ...meta,
+          title: skip.title,
+          artist: skip.artist,
+          reason: skip.reason,
+          detail: skip.detail,
+          roundCount: rounds.length,
+          operationCount: parsed.operations.length,
+        },
+      });
+    };
+
+    const throwOutOfBounds = (
+      operation: string,
+      operationIndex: number,
+      index: number,
+      extraDetails: Record<string, unknown> = {},
+    ): never => {
+      const reason =
+        `Indice de manche hors limites (index ${index} pour ${rounds.length} manche(s))`;
+      throwChatFailure(`${reason}.`, {
+        failureType: 'index_out_of_bounds',
+        code: 'index_out_of_bounds',
+        userReason: reason,
+        details: {
+          operation,
+          operationIndex,
+          index,
+          roundCount: rounds.length,
+          operationCount: parsed.operations.length,
+          ...extraDetails,
+        },
+      });
+    };
+
+    const throwMaxRounds = (
+      operation: string,
+      operationIndex: number,
+      attemptedCount: number,
+    ): never => {
+      const reason =
+        `La playlist résultante dépasserait la limite de ${AI_QUIZ_MAX_ROUNDS} manches ` +
+        `(${attemptedCount} manches demandées)`;
+      throwChatFailure(`${reason}.`, {
+        failureType: 'max_rounds_exceeded',
+        code: 'max_rounds_exceeded',
+        userReason: reason,
+        details: {
+          operation,
+          operationIndex,
+          roundCount: rounds.length,
+          attemptedCount,
+          maxRounds: AI_QUIZ_MAX_ROUNDS,
+          operationCount: parsed.operations.length,
+        },
+      });
+    };
+
+    for (let opIndex = 0; opIndex < parsed.operations.length; opIndex += 1) {
+      const op = parsed.operations[opIndex];
       if (op.op === 'add') {
-        for (const rawRound of op.rounds) {
+        for (let roundIndex = 0; roundIndex < op.rounds.length; roundIndex += 1) {
+          const rawRound = op.rounds[roundIndex];
           if (rounds.length >= AI_QUIZ_MAX_ROUNDS) {
-            throw new LLMGenerationError(
-              `La playlist résultante dépasserait la limite de ${AI_QUIZ_MAX_ROUNDS} manches.`,
-            );
+            throwMaxRounds('add', opIndex, rounds.length + 1);
           }
           const check = parseCandidateRound(rawRound);
           if (!check.success) {
-            throw new LLMGenerationError("La réponse du service d'IA ne respecte pas le schéma attendu.");
+            const detail = humanizeZodMessage(check.detail);
+            const reason = `manche ajoutée invalide (manche ${roundIndex + 1}) : ${detail}`;
+            throwChatFailure(chatSchemaMessage(reason), {
+              failureType: 'invalid_candidate_round',
+              code: 'invalid_candidate_round',
+              userReason: reason,
+              details: {
+                operation: 'add',
+                operationIndex: opIndex,
+                roundIndex,
+                detail,
+                candidateExcerpt: boundedExcerpt(rawRound, 240),
+                operationCount: parsed.operations.length,
+              },
+            });
           }
+          const attemptLog = logAttempt(opIndex, 'add');
           const resolved = candidateImageSpec(check.candidate)
             ? await resolveGeneratedImageCandidate({
                 candidate: check.candidate,
                 imageResolver: this.imageResolver,
                 durationSeconds: 20,
                 used,
+                onAttempt: attemptLog,
               })
             : await resolveGeneratedCandidate({
                 candidate: check.candidate,
@@ -1730,20 +2404,61 @@ export class AiQuizChat {
                 youtubeSearch: this.youtubeSearch,
                 youtubeValidator: this.youtubeValidator,
                 used,
+                onAttempt: attemptLog,
               });
           if (resolved.skip) {
             skipped.push(resolved.skip);
+            logSkipped(resolved.skip, { operation: 'add', operationIndex: opIndex });
             continue;
           }
           if (resolved.round) {
             if (rounds.length >= AI_QUIZ_MAX_ROUNDS) {
-              throw new LLMGenerationError(
-                `La playlist résultante dépasserait la limite de ${AI_QUIZ_MAX_ROUNDS} manches.`,
-              );
+              throwMaxRounds('add', opIndex, rounds.length + 1);
             }
             rounds.push({ ...resolved.round });
             applied.added += 1;
           }
+        }
+        continue;
+      }
+
+      if (op.op === 'dedupe') {
+        const before = rounds.length;
+        const result = dedupeRoundList(rounds, used);
+        rounds = result.rounds;
+        if (result.removed > 0) {
+          applied.removed += result.removed;
+          log({
+            event: 'ai_chat_result',
+            level: 'info',
+            failureType: 'duplicate',
+            code: 'dedupe_applied',
+            message: `${result.removed} doublon(s) retiré(s) de la playlist.`,
+            details: {
+              operation: 'dedupe',
+              operationIndex: opIndex,
+              removed: result.removed,
+              roundCountBefore: before,
+              roundCountAfter: rounds.length,
+              operationCount: parsed.operations.length,
+            },
+          });
+        } else {
+          log({
+            event: 'ai_chat_result',
+            level: 'info',
+            failureType: 'duplicate',
+            code: 'dedupe_noop',
+            message: 'Aucun doublon détecté dans la playlist.',
+            details: {
+              operation: 'dedupe',
+              operationIndex: opIndex,
+              removed: 0,
+              roundCountBefore: before,
+              roundCountAfter: rounds.length,
+              operationCount: parsed.operations.length,
+            },
+          });
         }
         continue;
       }
@@ -1759,7 +2474,10 @@ export class AiQuizChat {
 
       if (op.op === 'move') {
         if (op.from >= rounds.length || op.to >= rounds.length) {
-          throw new LLMGenerationError('Indice de manche hors limites.');
+          throwOutOfBounds('move', opIndex, Math.max(op.from, op.to), {
+            from: op.from,
+            to: op.to,
+          });
         }
         if (op.from !== op.to) {
           const beforeMove = JSON.stringify(rounds);
@@ -1772,7 +2490,7 @@ export class AiQuizChat {
 
       if (op.op === 'remove') {
         if (op.index >= rounds.length) {
-          throw new LLMGenerationError('Indice de manche hors limites.');
+          throwOutOfBounds('remove', opIndex, op.index);
         }
         const [removed] = rounds.splice(op.index, 1);
         releaseRoundKeys(used, removed);
@@ -1782,20 +2500,36 @@ export class AiQuizChat {
 
       if (op.op === 'replace') {
         if (op.index >= rounds.length) {
-          throw new LLMGenerationError('Indice de manche hors limites.');
+          throwOutOfBounds('replace', opIndex, op.index);
         }
         const check = parseCandidateRound(op.round);
         if (!check.success) {
-          throw new LLMGenerationError("La réponse du service d'IA ne respecte pas le schéma attendu.");
+          const detail = humanizeZodMessage(check.detail);
+          const reason = `manche remplacée invalide (index ${op.index}) : ${detail}`;
+          throwChatFailure(chatSchemaMessage(reason), {
+            failureType: 'invalid_candidate_round',
+            code: 'invalid_candidate_round',
+            userReason: reason,
+            details: {
+              operation: 'replace',
+              operationIndex: opIndex,
+              roundIndex: op.index,
+              detail,
+              candidateExcerpt: boundedExcerpt(op.round, 240),
+              operationCount: parsed.operations.length,
+            },
+          });
         }
         const current = rounds[op.index];
         const tentativeUsed = cloneRegistryExcluding(used, current);
+        const attemptLog = logAttempt(opIndex, 'replace', op.index);
         const resolved = candidateImageSpec(check.candidate)
           ? await resolveGeneratedImageCandidate({
               candidate: check.candidate,
               imageResolver: this.imageResolver,
               durationSeconds: current.durationSeconds > 0 ? current.durationSeconds : 20,
               used: tentativeUsed,
+              onAttempt: attemptLog,
             })
           : await resolveGeneratedCandidate({
               candidate: check.candidate,
@@ -1804,9 +2538,15 @@ export class AiQuizChat {
               youtubeSearch: this.youtubeSearch,
               youtubeValidator: this.youtubeValidator,
               used: tentativeUsed,
+              onAttempt: attemptLog,
             });
         if (resolved.skip) {
           skipped.push(resolved.skip);
+          logSkipped(resolved.skip, {
+            operation: 'replace',
+            operationIndex: opIndex,
+            roundIndex: op.index,
+          });
           continue;
         }
         if (resolved.round) {
@@ -1819,10 +2559,27 @@ export class AiQuizChat {
 
       if (op.op === 'update') {
         if (op.index >= rounds.length) {
-          throw new LLMGenerationError('Indice de manche hors limites.');
+          throwOutOfBounds('update', opIndex, op.index);
         }
         const current = rounds[op.index];
         const patch = op.patch;
+        const patchKeys = Object.keys(patch);
+        const updateFailure = (reason: string, code = 'invalid_qcm_update'): never => {
+          throwChatFailure(reason, {
+            failureType: 'schema_validation',
+            code,
+            userReason: reason,
+            details: {
+              operation: 'update',
+              operationIndex: opIndex,
+              roundIndex: op.index,
+              roundCount: rounds.length,
+              operationCount: parsed.operations.length,
+              patchKeys,
+              patchExcerpt: boundedExcerpt(patch, 240),
+            },
+          });
+        };
         const currentHasAudio = roundHasAudio(current);
         const urlRaw = patch.imageUrl !== undefined ? patch.imageUrl : patch.image;
         const urlTrim = (urlRaw ?? '').trim();
@@ -1836,11 +2593,25 @@ export class AiQuizChat {
         if (hasImagePatch) {
           if (wantsImage) {
             if (currentHasAudio) {
-              skipped.push({
+              const skip: SkippedCandidate = {
                 ...roundSkipIdentity(current),
                 reason: 'image_unavailable',
                 detail:
                   "La manche contient un extrait audio : l'indice visuel n'est pas affiché sur les manches audio. Utilise replace pour une manche visuelle sans audio ou retire d'abord l'audio.",
+              };
+              logAttempt(opIndex, 'update', op.index)({
+                stage: 'image_validate',
+                attempt: 1,
+                maxAttempts: 1,
+                status: 'skipped',
+                code: 'audio_round',
+                detail: skip.detail,
+              });
+              skipped.push(skip);
+              logSkipped(skip, {
+                operation: 'update',
+                operationIndex: opIndex,
+                roundIndex: op.index,
               });
               continue;
             }
@@ -1848,11 +2619,31 @@ export class AiQuizChat {
               ...(urlTrim ? { url: urlTrim } : {}),
               ...(queryTrim ? { query: queryTrim } : {}),
             });
+            logAttempt(opIndex, 'update', op.index)({
+              stage: 'image_validate',
+              attempt: 1,
+              maxAttempts: 1,
+              status: resolvedImage.ok ? 'accepted' : 'rejected',
+              method: urlTrim ? 'url' : 'query',
+              code: resolvedImage.ok ? 'ok' : resolvedImage.reason,
+              ...(resolvedImage.ok
+                ? {}
+                : {
+                    reason: resolvedImage.reason,
+                    detail: boundedExcerpt(resolvedImage.detail, 240),
+                  }),
+            });
             if (!resolvedImage.ok) {
-              skipped.push({
+              const skip: SkippedCandidate = {
                 ...roundSkipIdentity(current),
                 reason: 'image_unavailable',
                 detail: resolvedImage.detail,
+              };
+              skipped.push(skip);
+              logSkipped(skip, {
+                operation: 'update',
+                operationIndex: opIndex,
+                roundIndex: op.index,
               });
               continue;
             }
@@ -1895,7 +2686,7 @@ export class AiQuizChat {
         }
         const nextCorrectIndex = patch.correctIndex ?? current.correctIndex;
         if (nextCorrectIndex < 0 || nextCorrectIndex >= nextOptions.length) {
-          throw new LLMGenerationError('La bonne réponse doit désigner une proposition existante.');
+          updateFailure('La bonne réponse doit désigner une proposition existante.', 'invalid_correct_index');
         }
         const optionsChanged =
           nextOptions.length !== current.options.length ||
@@ -1921,10 +2712,16 @@ export class AiQuizChat {
             { correctOption: previousCorrectOption, answerLabel: current.answerLabel },
           );
           if (incoherence) {
-            skipped.push({
+            const skip: SkippedCandidate = {
               ...roundSkipIdentity(current),
               reason: 'incoherent_round',
               detail: incoherence,
+            };
+            skipped.push(skip);
+            logSkipped(skip, {
+              operation: 'update',
+              operationIndex: opIndex,
+              roundIndex: op.index,
             });
             continue;
           }
@@ -1939,17 +2736,27 @@ export class AiQuizChat {
             const previousTitle = titleFromLabel(current.answerLabel) || (current.previewTitle || '').trim();
             const nextTitleFromLabel = titleFromLabel(nextLabel) || nextLabel;
             if (previousTitle && !textsCoherent(nextTitleFromLabel, previousTitle)) {
-              throw new LLMGenerationError('La réponse révélée est incohérente avec le titre du morceau.');
+              updateFailure(
+                'La réponse révélée est incohérente avec le titre du morceau.',
+                'inconsistent_answer_label',
+              );
             }
           }
           const nextTitle = titleForUpdatedQcm(current, nextOptions, nextCorrectIndex, nextLabel);
-          validateUpdatedQcm(nextOptions, nextCorrectIndex, nextLabel, nextTitle, {
-            allowLabelCoherence: formatRequested,
-            checkHomogeneity: optionsChanged,
-            expectedCategory: expectedAnswerCategory(nextQuestion),
-            previousCorrectOption: current.options[current.correctIndex] ?? '',
-            answerLabelUnchanged: !answerLabelChanged,
-          });
+          try {
+            validateUpdatedQcm(nextOptions, nextCorrectIndex, nextLabel, nextTitle, {
+              allowLabelCoherence: formatRequested,
+              checkHomogeneity: optionsChanged,
+              expectedCategory: expectedAnswerCategory(nextQuestion),
+              previousCorrectOption: current.options[current.correctIndex] ?? '',
+              answerLabelUnchanged: !answerLabelChanged,
+            });
+          } catch (err) {
+            if (err instanceof LLMGenerationError) {
+              updateFailure(err.message, 'invalid_updated_qcm');
+            }
+            throw err;
+          }
         }
         const updatedRound: AiChatRound = {
           ...current,
@@ -1965,21 +2772,46 @@ export class AiQuizChat {
     }
 
     // Déduplication finale en préservant l'ordre : on garde la première
-    // occurrence d'un morceau (identité titre/artiste normalisée et triée).
-    const seen = new Set<string>();
-    const deduped: AiChatRound[] = [];
-    for (const round of rounds) {
-      const key = primKeyForRound(round);
-      if (key && seen.has(key)) continue;
-      if (key) seen.add(key);
-      deduped.push(round);
+    // occurrence d'un morceau (ou d'une œuvre demandée par la question).
+    const finalDedupe = dedupeRoundList(rounds, used);
+    rounds = finalDedupe.rounds;
+    if (finalDedupe.removed > 0) {
+      applied.removed += finalDedupe.removed;
+      log({
+        event: 'ai_chat_result',
+        level: 'warn',
+        failureType: 'duplicate',
+        code: 'final_dedupe',
+        message: `${finalDedupe.removed} doublon(s) retiré(s) lors de la déduplication finale.`,
+        details: {
+          removed: finalDedupe.removed,
+          roundCount: rounds.length,
+          operationCount: parsed.operations.length,
+        },
+      });
     }
-    rounds = deduped;
 
-    if (rounds.length === 0) throw new EmptyPlaylistError();
+    if (rounds.length === 0) {
+      throw new EmptyPlaylistError({
+        skippedCount: skipped.length,
+        operationCount: parsed.operations.length,
+        applied: { ...applied },
+        roundCount: 0,
+      });
+    }
     if (rounds.length > AI_QUIZ_MAX_ROUNDS) {
-      throw new LLMGenerationError(
+      throwChatFailure(
         `La playlist résultante dépasserait la limite de ${AI_QUIZ_MAX_ROUNDS} manches.`,
+        {
+          failureType: 'max_rounds_exceeded',
+          code: 'max_rounds_exceeded',
+          userReason: `La playlist résultante dépasserait la limite de ${AI_QUIZ_MAX_ROUNDS} manches.`,
+          details: {
+            roundCount: rounds.length,
+            maxRounds: AI_QUIZ_MAX_ROUNDS,
+            operationCount: parsed.operations.length,
+          },
+        },
       );
     }
 
@@ -1992,6 +2824,28 @@ export class AiQuizChat {
     };
     const imageCount = rounds.filter((r) => Boolean(r.image) && !roundHasAudio(r)).length;
     if (imageCount > 0) sources.image = imageCount;
+
+    log({
+      event: 'ai_chat_result',
+      level: changed ? 'info' : 'warn',
+      ...(changed ? {} : { failureType: 'no_op', code: 'no_op' }),
+      ...(changed ? { code: 'applied' } : {}),
+      message: changed
+        ? 'Modifications appliquées au brouillon.'
+        : 'Aucune modification effective appliquée au brouillon.',
+      details: {
+        changed,
+        operationCount: parsed.operations.length,
+        skippedCount: skipped.length,
+        applied: { ...applied },
+        roundCount: rounds.length,
+        sources,
+        duplicateRemovals: finalDedupe.removed,
+        finishReason: generation.finishReason,
+        contentLength: generation.contentLength,
+      },
+    });
+
     return {
       reply: finalReply,
       title,

@@ -3225,16 +3225,42 @@
     });
 
     try {
+      const scope =
+        state.aiChatScope && /^(quiz|draft):[A-Za-z0-9_-]{1,100}$/.test(state.aiChatScope)
+          ? state.aiChatScope
+          : undefined;
       const res = await fetch('/api/quizzes/ai-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, history, draft }),
+        body: JSON.stringify({ message, history, draft, ...(scope ? { scope } : {}) }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         rollbackInput();
         if (statusEl) statusEl.textContent = '';
-        if (errEl) errEl.textContent = body.message || "L'assistant IA n'a pas pu répondre.";
+        if (errEl) {
+          const baseMessage =
+            typeof body.message === 'string' && body.message.trim()
+              ? body.message.trim()
+              : "L'assistant IA n'a pas pu répondre.";
+          let message = baseMessage;
+          if (
+            typeof body.code === 'string' &&
+            body.code.trim() &&
+            !/(?:^|\s)Code\s*:/.test(message)
+          ) {
+            message += ` Code : ${body.code.trim().slice(0, 80)}.`;
+          }
+          if (
+            typeof body.requestId === 'string' &&
+            body.requestId.trim() &&
+            !message.includes(body.requestId.trim())
+          ) {
+            message += ` Réf. logs : ${body.requestId.trim().slice(0, 80)}.`;
+          }
+          // textContent uniquement : aucune injection HTML depuis la réponse serveur.
+          errEl.textContent = message.slice(0, 1800);
+        }
         return;
       }
       if (!isValidChatResult(body)) {

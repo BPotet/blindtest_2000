@@ -1,4 +1,5 @@
 import { createServer, type Server as HttpServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -63,6 +64,15 @@ import {
   type YouTubeSearcher,
 } from './game/ai-quiz';
 import { AiQuizChat, EmptyPlaylistError } from './game/ai-quiz-chat';
+import {
+  boundedExcerpt,
+  createAiChatConsoleLogger,
+  describeReceivedType,
+  emitAiChatLog,
+  withLogReference,
+  type AiChatLogger,
+  type AiChatLogEntry,
+} from './game/ai-chat-diagnostics';
 import {
   loadAuthConfig,
   hashPassword,
@@ -275,6 +285,8 @@ export function buildServer(
     youtubeValidationFetch?: typeof fetch;
     /** Résolution DNS injectable pour l'anti-SSRF des images (tests). */
     imageLookup?: (hostname: string) => Promise<Array<{ address: string; family?: number }>>;
+    /** Logger structuré des diagnostics du chat IA (défaut : console JSON Render). */
+    aiChatLogger?: AiChatLogger;
   } = {},
 ): BuiltServer {
   const app = express();
@@ -334,7 +346,10 @@ export function buildServer(
       }
     : null;
   const quizGenerator = aiGeneratorOptions ? new QuizGenerator(aiGeneratorOptions) : null;
-  const aiQuizChat = aiGeneratorOptions ? new AiQuizChat(aiGeneratorOptions) : null;
+  const aiChatLogger: AiChatLogger = opts.aiChatLogger ?? createAiChatConsoleLogger();
+  const aiQuizChat = aiGeneratorOptions
+    ? new AiQuizChat({ ...aiGeneratorOptions, logger: aiChatLogger })
+    : null;
 
   const sessionUserId = (req: Request): string | null => {
     const cookies = parseCookies(req.headers.cookie);
@@ -624,42 +639,155 @@ export function buildServer(
   // remplacement, modification, réordonnancement). Chaque morceau ajouté est
   // vérifié côté serveur (extraits officiels puis YouTube) et la playlist
   // résultante n'est qu'un brouillon local — aucune sauvegarde automatique.
-  app.post('/api/quizzes/ai-chat', requireAuth, async (req, res) => {
-    if (!aiChatLimiter(req)) { tooMany(res); return; }
-    if (!aiQuizChat) {
-      res.status(503).json({
-        error: 'ai_generation_disabled',
-        message: "L'assistant IA n'est pas configuré sur ce serveur (variable OPENAI_API_KEY).",
+  app.post('/api/quizzes/ai-chat', async (req, res) => {
+    const requestId = `ai-${randomBytes(8).toString('hex')}`;
+    res.set('X-Request-Id', requestId);
+    const rawScope = (req.body as { scope?: unknown } | undefined)?.scope;
+    const requestedScope =
+      typeof rawScope === 'string' && aiChatScopeSchema.safeParse(rawScope).success
+        ? rawScope
+        : 'unknown';
+    const uid = sessionUserId(req);
+    const logRoute = (
+      entry: Omit<AiChatLogEntry, 'ts' | 'requestId' | 'accountId' | 'scope'>,
+      scope = requestedScope,
+    ): void => {
+      emitAiChatLog(aiChatLogger, {
+        ...entry,
+        requestId,
+        ...(uid ? { accountId: uid } : {}),
+        scope,
       });
+    };
+    const errorBody = (
+      error: string,
+      code: string,
+      message: string,
+      extra: Record<string, unknown> = {},
+    ): Record<string, unknown> => ({
+      error,
+      code,
+      requestId,
+      message: withLogReference(message, requestId),
+      ...extra,
+    });
+
+    if (!uid) {
+      logRoute({
+        event: 'ai_chat_failure',
+        level: 'warn',
+        failureType: 'unauthenticated',
+        code: 'unauthenticated',
+        message: 'Authentification requise pour utiliser le chat IA.',
+        details: { reason: 'session_absente_ou_invalide' },
+      });
+      res.status(401).json(errorBody('unauthenticated', 'unauthenticated', 'Authentification requise.'));
+      return;
+    }
+    res.locals.userId = uid;
+
+    if (!aiChatLimiter(req)) {
+      logRoute({
+        event: 'ai_chat_failure',
+        level: 'warn',
+        failureType: 'rate_limited',
+        code: 'rate_limited',
+        message: 'Trop de tentatives sur le chat IA.',
+        details: { limit: 15, windowMs: 60_000 },
+      });
+      res.status(429).json(
+        errorBody('too_many_requests', 'rate_limited', 'Trop de tentatives, réessaie dans une minute.'),
+      );
+      return;
+    }
+    if (!aiQuizChat) {
+      logRoute({
+        event: 'ai_chat_failure',
+        level: 'warn',
+        failureType: 'ai_disabled',
+        code: 'ai_disabled',
+        message: "L'assistant IA n'est pas configuré sur ce serveur (variable OPENAI_API_KEY).",
+        details: { configured: false },
+      });
+      res.status(503).json(
+        errorBody(
+          'ai_generation_disabled',
+          'ai_disabled',
+          "L'assistant IA n'est pas configuré sur ce serveur (variable OPENAI_API_KEY).",
+        ),
+      );
       return;
     }
     const parsed = aiChatSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({
-        error: 'invalid_input',
-        message: parsed.error.issues[0]?.message ?? 'Requête invalide.',
+      const issue = parsed.error.issues[0];
+      const path = issue?.path?.length ? issue.path.join('.') : '(racine)';
+      const offending =
+        issue && typeof issue.path !== 'undefined'
+          ? (() => {
+              let current: unknown = req.body;
+              for (const segment of issue.path) {
+                if (Array.isArray(current) && typeof segment === 'number') {
+                  current = current[segment];
+                } else if (current && typeof current === 'object') {
+                  current = (current as Record<string, unknown>)[String(segment)];
+                } else {
+                  return undefined;
+                }
+              }
+              return current;
+            })()
+          : undefined;
+      const message = issue?.message ?? 'Requête invalide.';
+      logRoute({
+        event: 'ai_chat_failure',
+        level: 'warn',
+        failureType: 'invalid_input',
+        code: 'invalid_input',
+        message,
+        details: {
+          zodPath: path,
+          zodCode: issue?.code,
+          issueMessage: boundedExcerpt(message, 240),
+          receivedType: describeReceivedType(offending),
+        },
       });
+      res.status(400).json(errorBody('invalid_input', 'invalid_input', message));
       return;
     }
+
+    const scope = parsed.data.scope ?? requestedScope;
     try {
-      const result = await aiQuizChat.chat(parsed.data);
+      const result = await aiQuizChat.chat(parsed.data, {
+        requestId,
+        accountId: uid,
+        scope,
+        logger: aiChatLogger,
+      });
       res.json(result);
     } catch (err) {
       if (err instanceof EmptyPlaylistError) {
-        res.status(422).json({
-          error: 'no_rounds_generated',
-          message: err.message,
-        });
+        res.status(422).json(
+          errorBody('no_rounds_generated', 'empty_playlist', err.message),
+        );
         return;
       }
       if (err instanceof LLMGenerationError) {
-        res.status(502).json({ error: 'ai_chat_failed', message: err.message });
+        const code = err.diagnostic?.code ?? err.diagnostic?.failureType ?? 'llm_error';
+        res.status(502).json(
+          errorBody('ai_chat_failed', String(code), err.message, {
+            ...(err.diagnostic?.failureType ? { failureType: err.diagnostic.failureType } : {}),
+          }),
+        );
         return;
       }
-      res.status(502).json({
-        error: 'ai_chat_failed',
-        message: "Échec de l'édition conversationnelle par IA.",
-      });
+      res.status(502).json(
+        errorBody(
+          'ai_chat_failed',
+          'unexpected_error',
+          "Échec de l'édition conversationnelle par IA.",
+        ),
+      );
     }
   });
 

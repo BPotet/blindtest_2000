@@ -8,6 +8,7 @@ import {
   AI_CHAT_MAX_OPERATIONS,
 } from './ai-quiz-chat';
 import { LLMGenerationError } from './ai-quiz';
+import type { AiChatLogEntry } from './ai-chat-diagnostics';
 import { PreviewService } from './previews';
 import { ImageResolver } from './images';
 
@@ -2978,5 +2979,779 @@ describe('AiQuizChat — manches image sans audio', () => {
     });
     expect(addResult.reply).toMatch(/Aucune modification effective n'a été appliquée au brouillon\./);
     expect(blockedFetch).not.toHaveBeenCalled();
+  });
+});
+
+
+function captureLlmError(fn: () => unknown): LLMGenerationError {
+  try {
+    fn();
+  } catch (err) {
+    expect(err).toBeInstanceOf(LLMGenerationError);
+    return err as LLMGenerationError;
+  }
+  throw new Error('Une erreur LLMGenerationError était attendue.');
+}
+
+async function captureChatError(promise: Promise<unknown>): Promise<LLMGenerationError> {
+  try {
+    await promise;
+  } catch (err) {
+    expect(err).toBeInstanceOf(LLMGenerationError);
+    return err as LLMGenerationError;
+  }
+  throw new Error('Une erreur LLMGenerationError était attendue.');
+}
+
+describe('parseLlmChatResponse — diagnostics structurés des échecs', () => {
+  it('identifie une réponse tronquée (finish_reason=length) avec extraits bornés', () => {
+    const content = '{"reply":"ok","operations":[{"op":"title","title":"x"';
+    const err = captureLlmError(() =>
+      parseLlmChatResponse(content, { finishReason: 'length', contentLength: content.length }),
+    );
+    expect(err.diagnostic?.failureType).toBe('llm_truncated');
+    expect(err.diagnostic?.code).toBe('llm_truncated');
+    expect(err.message).toMatch(/illisible/i);
+    expect(err.message).toMatch(/tronquée par le modèle/i);
+    const details = err.diagnostic?.details as Record<string, unknown>;
+    expect(details).toMatchObject({ finishReason: 'length', looksTruncated: true });
+    expect(details.contentLength).toBe(content.length);
+    expect(String(details.excerpt)).toContain('operations');
+    expect(String(details.tailExcerpt)).toBeTruthy();
+  });
+
+  it('identifie un JSON invalide sans fuiter de secret dans les extraits', () => {
+    const err = captureLlmError(() => parseLlmChatResponse('pas du JSON sk-super-secret-12345'));
+    expect(err.diagnostic?.failureType).toBe('json_invalid');
+    expect(err.diagnostic?.code).toBe('json_invalid');
+    expect(err.message).toMatch(/illisible/i);
+    const details = err.diagnostic?.details as Record<string, unknown>;
+    expect(String(details.parseError)).toBeTruthy();
+    expect(details.contentLength).toBeGreaterThan(0);
+    expect(JSON.stringify(details)).not.toContain('sk-super-secret-12345');
+  });
+
+  it('signale une opération inconnue avec la liste des opérations supportées et une indication dedupe', () => {
+    const err = captureLlmError(() =>
+      parseLlmChatResponse(
+        JSON.stringify({ reply: 'ok', operations: [{ op: 'remove_duplicates_auto' }] }),
+      ),
+    );
+    expect(err.diagnostic?.failureType).toBe('unknown_operation');
+    expect(err.diagnostic?.code).toBe('unknown_operation');
+    expect(err.message).toMatch(/opération inconnue/i);
+    expect(err.message).toContain('remove_duplicates_auto');
+    expect(err.message).toMatch(/dedupe/);
+    const details = err.diagnostic?.details as Record<string, unknown>;
+    expect(details.operation).toBe('remove_duplicates_auto');
+    expect(details.operationIndex).toBe(0);
+    expect(details.supportedOperations).toContain('dedupe');
+    expect(JSON.stringify(details.opExcerpt)).toContain('remove_duplicates_auto');
+  });
+
+  it('compte exactement les opérations et refuse au-delà de 50 avec une action concrète', () => {
+    const operations = Array.from({ length: AI_CHAT_MAX_OPERATIONS + 1 }, (_, i) => ({
+      op: 'title',
+      title: `Titre ${i}`,
+    }));
+    const err = captureLlmError(() =>
+      parseLlmChatResponse(JSON.stringify({ reply: 'ok', operations })),
+    );
+    expect(err.diagnostic?.failureType).toBe('too_many_operations');
+    expect(err.diagnostic?.code).toBe('too_many_operations');
+    expect(err.message).toMatch(/trop d'opérations/i);
+    expect(err.message).toContain(String(AI_CHAT_MAX_OPERATIONS + 1));
+    expect(err.message).toMatch(/dedupe/);
+    const details = err.diagnostic?.details as Record<string, unknown>;
+    expect(details).toMatchObject({
+      operationCount: AI_CHAT_MAX_OPERATIONS + 1,
+      maxOperations: AI_CHAT_MAX_OPERATIONS,
+    });
+    expect((details.operationTypes as unknown[]).length).toBe(AI_CHAT_MAX_OPERATIONS + 1);
+  });
+
+  it('distingue patch vide, champ audio interdit, index hors bornes, schéma et manche candidate invalide', () => {
+    const emptyPatch = captureLlmError(() =>
+      parseLlmChatResponse(
+        JSON.stringify({ reply: 'ok', operations: [{ op: 'update', index: 0, patch: {} }] }),
+      ),
+    );
+    expect(emptyPatch.diagnostic?.failureType).toBe('empty_patch');
+    expect(emptyPatch.diagnostic?.details).toMatchObject({
+      zodPath: 'operations.0.patch',
+      patchKeys: [],
+    });
+    expect(emptyPatch.message).toMatch(/patch vide/i);
+
+    const forbidden = captureLlmError(() =>
+      parseLlmChatResponse(
+        JSON.stringify({
+          reply: 'ok',
+          operations: [
+            { op: 'add', rounds: [{ ...candidate(), previewUrl: 'https://evil.test/x.mp3' }] },
+          ],
+        }),
+      ),
+    );
+    expect(forbidden.diagnostic?.failureType).toBe('forbidden_field');
+    expect(forbidden.diagnostic?.details).toMatchObject({
+      key: 'previewUrl',
+      operation: 'add',
+      operationIndex: 0,
+      roundIndex: 0,
+    });
+    expect(forbidden.message).toMatch(/champ audio interdit/i);
+    expect(forbidden.message).toContain('previewUrl');
+
+    const outOfBounds = captureLlmError(() =>
+      parseLlmChatResponse(
+        JSON.stringify({ reply: 'ok', operations: [{ op: 'remove', index: 100 }] }),
+      ),
+    );
+    expect(outOfBounds.diagnostic?.failureType).toBe('index_out_of_bounds');
+    expect(outOfBounds.diagnostic?.details).toMatchObject({
+      zodPath: 'operations.0.index',
+    });
+    expect(outOfBounds.message).toMatch(/hors limites/i);
+
+    const schema = captureLlmError(() =>
+      parseLlmChatResponse(JSON.stringify({ reply: 'ok', operations: 'pas un tableau' })),
+    );
+    expect(schema.diagnostic?.failureType).toBe('schema_validation');
+    expect(schema.diagnostic?.details).toMatchObject({
+      zodPath: 'operations',
+      zodCode: 'invalid_type',
+    });
+    expect(String((schema.diagnostic?.details as Record<string, unknown>).receivedType)).toMatch(
+      /string\(/,
+    );
+    expect(schema.message).toMatch(/incompréhensible ou non prise en charge/i);
+
+    const candidateRound = captureLlmError(() =>
+      parseLlmChatResponse(
+        JSON.stringify({
+          reply: 'ok',
+          operations: [
+            { op: 'add', rounds: [{ ...candidate(), options: ['A', 'B'] }] },
+          ],
+        }),
+      ),
+    );
+    expect(candidateRound.diagnostic?.failureType).toBe('invalid_candidate_round');
+    expect(candidateRound.diagnostic?.details).toMatchObject({
+      zodPath: 'operations.0.rounds.0.options',
+      offendingKey: 'options',
+    });
+    expect(candidateRound.message).toMatch(/manche proposée invalide/i);
+  });
+
+  it('accepte les alias de dédoublonnage comme opération dedupe', () => {
+    for (const alias of [
+      'dedupe',
+      'dedup',
+      'remove_duplicates',
+      'delete_duplicates',
+      'supprimer_doublons',
+      'dedupe_rounds',
+      'DEDUPE',
+    ]) {
+      const parsed = parseLlmChatResponse(
+        JSON.stringify({
+          reply: 'Doublons retirés.',
+          operations: [{ op: alias, reason: 'doublons de films' }],
+        }),
+      );
+      expect(parsed.operations).toEqual([{ op: 'dedupe' }]);
+    }
+  });
+});
+
+describe('AiQuizChat — dédoublonnage des œuvres et budget', () => {
+  it('retire les doublons de films/séries/jeux sur 40 manches avec l’opération dedupe et compte les retraits', async () => {
+    const works = Array.from({ length: 20 }, (_, i) => ({
+      work: `Œuvre ${i + 1}`,
+      artist: `Artiste ${i + 1}`,
+      track: `Morceau ${i + 1}`,
+    }));
+    const rounds = Array.from({ length: 40 }, (_, i) => {
+      const w = works[i % works.length];
+      return draftRound({
+        previewProviderId: String(1000 + i),
+        previewTitle: w.track,
+        previewArtist: w.artist,
+        answerLabel: `${w.artist} — ${w.track}`,
+        question: 'De quel film provient cette musique ?',
+        options: [w.work, `${w.work} B`, `${w.work} C`, `${w.work} D`],
+        correctIndex: 0,
+      });
+    });
+    const previewFetchMock = previewFetch({});
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai retiré les doublons de films.",
+        operations: [{ op: 'remove_duplicates' }],
+      }),
+    );
+    const chat = new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test-secret',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService: new PreviewService({
+        fetchFn: previewFetchMock as unknown as typeof fetch,
+        cacheTtlMs: 0,
+      }),
+      maxRetries: 0,
+    });
+    const logs: AiChatLogEntry[] = [];
+    const result = await chat.chat(
+      {
+        message: 'Repasse sur l’ensemble du quizz et évite les doublons de séries/films/jeux vidéos',
+        draft: emptyDraft(rounds),
+      },
+      {
+        requestId: 'ai-dedupe-40',
+        accountId: 'u_dedupe',
+        scope: 'quiz:q40',
+        logger: (entry) => logs.push(entry),
+      },
+    );
+    expect(result.count).toBe(20);
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ removed: 20, operations: 1 });
+    expect(result.rounds.map((r) => r.options[0])).toEqual(works.map((w) => w.work));
+    expect(previewFetchMock).not.toHaveBeenCalled();
+    const dedupeLog = logs.find((entry) => entry.code === 'dedupe_applied');
+    expect(dedupeLog).toMatchObject({
+      requestId: 'ai-dedupe-40',
+      accountId: 'u_dedupe',
+      scope: 'quiz:q40',
+      failureType: 'duplicate',
+    });
+    expect(dedupeLog?.details).toMatchObject({
+      operation: 'dedupe',
+      removed: 20,
+      roundCountBefore: 40,
+      roundCountAfter: 20,
+    });
+    expect(logs.some((entry) => entry.event === 'ai_chat_result' && entry.code === 'applied')).toBe(
+      true,
+    );
+  });
+
+  it('compte aussi les doublons retirés par la déduplication finale', async () => {
+    const workRound = (i: number) =>
+      draftRound({
+        previewProviderId: String(200 + i),
+        previewTitle: `Morceau ${i}`,
+        previewArtist: `Artiste ${i}`,
+        answerLabel: `Artiste ${i} — Morceau ${i}`,
+        question: 'De quel jeu vidéo provient ce thème ?',
+        options: ['Halo', `Leurre ${i}`, `Autre ${i}`, `Encore ${i}`],
+        correctIndex: 0,
+      });
+    const llmFetch = vi.fn(async () => llmReply({ reply: 'Rien à modifier.', operations: [] }));
+    const chat = new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService: new PreviewService({
+        fetchFn: previewFetch({}) as unknown as typeof fetch,
+        cacheTtlMs: 0,
+      }),
+      maxRetries: 0,
+    });
+    const logs: AiChatLogEntry[] = [];
+    const result = await chat.chat(
+      { message: 'Nettoie les doublons', draft: emptyDraft([workRound(1), workRound(2)]) },
+      { requestId: 'ai-final-dedupe', logger: (entry) => logs.push(entry) },
+    );
+    expect(result.count).toBe(1);
+    expect(result.changed).toBe(true);
+    expect(result.applied.removed).toBe(1);
+    const finalLog = logs.find((entry) => entry.code === 'final_dedupe');
+    expect(finalLog).toMatchObject({ event: 'ai_chat_result', failureType: 'duplicate' });
+    expect(finalLog?.details).toMatchObject({ removed: 1, roundCount: 1 });
+  });
+
+  it('documente dedupe et le budget de 50 opérations dans le prompt', async () => {
+    const llmFetch = vi.fn(async () => llmReply({ reply: 'Rien à modifier.', operations: [] }));
+    const chat = new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService: new PreviewService({
+        fetchFn: previewFetch({}) as unknown as typeof fetch,
+        cacheTtlMs: 0,
+      }),
+      maxRetries: 0,
+    });
+    await chat.chat({
+      message: 'Évite les doublons de séries, films et jeux vidéos',
+      draft: emptyDraft([draftRound()]),
+    });
+    const body = JSON.parse(String((llmFetch.mock.calls[0] as any)[1].body));
+    const systemPrompt = String(body.messages[0].content);
+    expect(systemPrompt).toContain('"op":"dedupe"');
+    expect(systemPrompt).toMatch(/DOUBLONS DE SÉRIES \/ FILMS \/ JEUX VIDÉOS/);
+    expect(systemPrompt).toMatch(/50 opérations/);
+  });
+});
+
+describe('AiQuizChat — logs structurés, corrélation et revalidations', () => {
+  const makeChat = (opts: {
+    llmFetch: unknown;
+    previewFetch?: unknown;
+    youtubeSearch?: ((query: string) => Promise<Array<{ videoId: string; title: string }>>) | null;
+    youtubeValidator?: { validate: (videoId: string) => Promise<any> };
+    imageResolver?: ImageResolver;
+    maxRetries?: number;
+    timeoutMs?: number;
+    apiKey?: string;
+  }) =>
+    new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: opts.apiKey ?? 'sk-test-secret-logs',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: opts.llmFetch as typeof fetch,
+      previewService: new PreviewService({
+        fetchFn: (opts.previewFetch ?? previewFetch({})) as typeof fetch,
+        cacheTtlMs: 0,
+      }),
+      ...(opts.youtubeSearch !== undefined ? { youtubeSearch: opts.youtubeSearch } : {}),
+      ...(opts.youtubeValidator ? { youtubeValidator: opts.youtubeValidator } : {}),
+      ...(opts.imageResolver ? { imageResolver: opts.imageResolver } : {}),
+      maxRetries: opts.maxRetries ?? 0,
+      ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+    });
+
+  it('trace le succès avec requestId, compte, portée et tentatives preview', async () => {
+    const logs: AiChatLogEntry[] = [];
+    const llmFetch = vi.fn(async () =>
+      rawLlmReply(JSON.stringify({ reply: 'Ajouté.', operations: [{ op: 'add', rounds: [candidate()] }] })),
+    );
+    const chat = makeChat({
+      llmFetch,
+      previewFetch: previewFetch({ itunes: [{ match: 'bohemian', track: itunesTrack() }] }),
+    });
+    const result = await chat.chat(
+      { message: 'Ajoute Bohemian Rhapsody', draft: emptyDraft() },
+      {
+        requestId: 'ai-success-1',
+        accountId: 'u_logs',
+        scope: 'quiz:q-logs',
+        logger: (entry) => logs.push(entry),
+      },
+    );
+    expect(result.changed).toBe(true);
+    const resultLog = logs.find((entry) => entry.event === 'ai_chat_result' && entry.code === 'applied');
+    expect(resultLog).toMatchObject({
+      requestId: 'ai-success-1',
+      accountId: 'u_logs',
+      scope: 'quiz:q-logs',
+      level: 'info',
+    });
+    expect(resultLog?.details).toMatchObject({ changed: true, operationCount: 1 });
+    expect(
+      logs.some(
+        (entry) =>
+          entry.event === 'ai_chat_revalidation' &&
+          entry.details?.stage === 'preview_search' &&
+          entry.details?.status === 'matched' &&
+          entry.details?.attempt === 1,
+      ),
+    ).toBe(true);
+    expect(
+      logs.some(
+        (entry) =>
+          entry.event === 'ai_chat_revalidation' &&
+          entry.details?.stage === 'preview_select' &&
+          entry.details?.status === 'accepted',
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(logs)).not.toContain('sk-test-secret-logs');
+  });
+
+  it('trace un échec de schéma avec chemin zod, type reçu et extrait borné, sans contenu utilisateur complet', async () => {
+    const logs: AiChatLogEntry[] = [];
+    const llmFetch = vi.fn(async () =>
+      rawLlmReply('{"reply":"ok","operations":"pas un tableau"}'),
+    );
+    const chat = makeChat({ llmFetch, apiKey: 'sk-secret-schema-123456' });
+    const err = await captureChatError(
+      chat.chat(
+        {
+          message:
+            'Demande privée très longue qui ne doit pas être recopiée intégralement dans les logs sk-user-message-secret',
+          draft: emptyDraft(),
+        },
+        {
+          requestId: 'ai-schema-1',
+          accountId: 'u_schema',
+          scope: 'quiz:q-schema',
+          logger: (entry) => logs.push(entry),
+        },
+      ),
+    );
+    expect(err.diagnostic?.failureType).toBe('schema_validation');
+    expect(err.message).toMatch(/incompréhensible ou non prise en charge/i);
+    const failure = logs.find((entry) => entry.event === 'ai_chat_failure');
+    expect(failure).toMatchObject({
+      requestId: 'ai-schema-1',
+      accountId: 'u_schema',
+      scope: 'quiz:q-schema',
+      failureType: 'schema_validation',
+      code: 'schema_validation',
+      level: 'error',
+    });
+    expect(failure?.details).toMatchObject({
+      zodPath: 'operations',
+      zodCode: 'invalid_type',
+    });
+    expect(String(failure?.details?.receivedType)).toMatch(/string\(/);
+    expect(String(failure?.details?.normalizedExcerpt).length).toBeLessThan(400);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain('sk-secret-schema-123456');
+    expect(serialized).not.toContain('sk-user-message-secret');
+    expect(serialized).not.toContain('Demande privée très longue');
+  });
+
+  it('trace les erreurs HTTP LLM en expurgeant la clé, les cookies et les en-têtes sensibles', async () => {
+    const logs: AiChatLogEntry[] = [];
+    const apiKey = 'sk-live-ne-doit-jamais-fuiter-987654';
+    const llmFetch = vi.fn(async () =>
+      jsonResponse(
+        {
+          error: `invalid key ${apiKey}`,
+          detail: 'Cookie: bt_session=cookie-secret-value',
+          authorization: 'Bearer bearer-secret-value',
+        },
+        401,
+      ),
+    );
+    const chat = makeChat({ llmFetch, apiKey });
+    const err = await captureChatError(
+      chat.chat(
+        { message: 'Ajoute un morceau', draft: emptyDraft() },
+        {
+          requestId: 'ai-http-401',
+          accountId: 'u_http',
+          scope: 'draft:d-http',
+          logger: (entry) => logs.push(entry),
+        },
+      ),
+    );
+    expect(err.diagnostic?.failureType).toBe('llm_http');
+    expect(err.diagnostic?.code).toBe('http_401');
+    const failure = logs.find((entry) => entry.event === 'ai_chat_failure');
+    expect(failure).toMatchObject({
+      requestId: 'ai-http-401',
+      failureType: 'llm_http',
+      code: 'http_401',
+    });
+    expect(failure?.details).toMatchObject({ status: 401, attempt: 1, maxAttempts: 1 });
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain(apiKey);
+    expect(serialized).not.toContain('cookie-secret-value');
+    expect(serialized).not.toContain('bearer-secret-value');
+    expect(serialized).toContain('[redacted]');
+  });
+
+  it('trace timeout, erreur réseau et réponse vide', async () => {
+    const timeoutFetch = vi.fn((_url: unknown, init: any) => {
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal as AbortSignal | undefined;
+        const fail = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        if (signal?.aborted) fail();
+        else signal?.addEventListener('abort', fail, { once: true });
+      });
+    });
+    const timeoutLogs: AiChatLogEntry[] = [];
+    const timeoutChat = makeChat({ llmFetch: timeoutFetch, timeoutMs: 15 });
+    const timeoutErr = await captureChatError(
+      timeoutChat.chat(
+        { message: 'Ajoute un morceau', draft: emptyDraft() },
+        { requestId: 'ai-timeout-1', accountId: 'u_t', logger: (e) => timeoutLogs.push(e) },
+      ),
+    );
+    expect(timeoutErr.diagnostic?.failureType).toBe('llm_timeout');
+    expect(timeoutLogs.find((entry) => entry.event === 'ai_chat_failure')).toMatchObject({
+      failureType: 'llm_timeout',
+      code: 'timeout',
+      details: { timeoutMs: 15 },
+    });
+
+    const networkLogs: AiChatLogEntry[] = [];
+    const networkFetch = vi.fn(async () => {
+      throw new Error('ECONNREFUSED 10.0.0.1:443');
+    });
+    const networkChat = makeChat({ llmFetch: networkFetch });
+    const networkErr = await captureChatError(
+      networkChat.chat(
+        { message: 'Ajoute un morceau', draft: emptyDraft() },
+        { requestId: 'ai-network-1', logger: (e) => networkLogs.push(e) },
+      ),
+    );
+    expect(networkErr.diagnostic?.failureType).toBe('llm_network');
+    expect(networkLogs.find((entry) => entry.event === 'ai_chat_failure')).toMatchObject({
+      failureType: 'llm_network',
+      code: 'network_error',
+      details: { errorName: 'Error' },
+    });
+
+    const emptyLogs: AiChatLogEntry[] = [];
+    const emptyFetch = vi.fn(async () =>
+      jsonResponse({ choices: [{ message: { content: '' }, finish_reason: 'stop' }] }),
+    );
+    const emptyChat = makeChat({ llmFetch: emptyFetch });
+    const emptyErr = await captureChatError(
+      emptyChat.chat(
+        { message: 'Ajoute un morceau', draft: emptyDraft() },
+        { requestId: 'ai-empty-1', logger: (e) => emptyLogs.push(e) },
+      ),
+    );
+    expect(emptyErr.diagnostic?.failureType).toBe('llm_empty_response');
+    expect(emptyLogs.find((entry) => entry.event === 'ai_chat_failure')).toMatchObject({
+      failureType: 'llm_empty_response',
+      code: 'llm_empty_response',
+      details: { finishReason: 'stop', contentLength: 0 },
+    });
+  });
+
+  it('trace une réponse JSON tronquée avec finishReason et longueur', async () => {
+    const logs: AiChatLogEntry[] = [];
+    const content = '{"reply":"ok","operations":[{"op":"title","title":"x"';
+    const llmFetch = vi.fn(async () =>
+      jsonResponse({
+        choices: [{ message: { content }, finish_reason: 'length' }],
+      }),
+    );
+    const chat = makeChat({ llmFetch });
+    const err = await captureChatError(
+      chat.chat(
+        { message: 'Modifie tout', draft: emptyDraft() },
+        { requestId: 'ai-truncated-1', accountId: 'u_t', logger: (e) => logs.push(e) },
+      ),
+    );
+    expect(err.diagnostic?.failureType).toBe('llm_truncated');
+    expect(err.message).toMatch(/tronquée/i);
+    const failure = logs.find((entry) => entry.event === 'ai_chat_failure');
+    expect(failure).toMatchObject({ failureType: 'llm_truncated', code: 'llm_truncated' });
+    expect(failure?.details).toMatchObject({
+      finishReason: 'length',
+      contentLength: content.length,
+    });
+  });
+
+  it('trace un index hors limites à l’exécution et un patch vide', async () => {
+    const outLogs: AiChatLogEntry[] = [];
+    const outFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Modification.',
+        operations: [{ op: 'update', index: 5, patch: { question: 'Nouvelle question ?' } }],
+      }),
+    );
+    const outChat = makeChat({ llmFetch: outFetch });
+    const outErr = await captureChatError(
+      outChat.chat(
+        { message: 'Modifie la manche', draft: emptyDraft([draftRound()]) },
+        { requestId: 'ai-oob-1', logger: (e) => outLogs.push(e) },
+      ),
+    );
+    expect(outErr.diagnostic?.failureType).toBe('index_out_of_bounds');
+    expect(outErr.diagnostic?.details).toMatchObject({
+      operation: 'update',
+      operationIndex: 0,
+      index: 5,
+      roundCount: 1,
+    });
+    expect(outLogs.find((entry) => entry.event === 'ai_chat_failure')).toMatchObject({
+      failureType: 'index_out_of_bounds',
+      code: 'index_out_of_bounds',
+    });
+
+    const patchLogs: AiChatLogEntry[] = [];
+    const patchFetch = vi.fn(async () =>
+      llmReply({ reply: 'Modification.', operations: [{ op: 'update', index: 0, patch: {} }] }),
+    );
+    const patchChat = makeChat({ llmFetch: patchFetch });
+    const patchErr = await captureChatError(
+      patchChat.chat(
+        { message: 'Modifie la manche', draft: emptyDraft([draftRound()]) },
+        { requestId: 'ai-patch-1', logger: (e) => patchLogs.push(e) },
+      ),
+    );
+    expect(patchErr.diagnostic?.failureType).toBe('empty_patch');
+    expect(patchLogs.find((entry) => entry.event === 'ai_chat_failure')).toMatchObject({
+      failureType: 'empty_patch',
+      code: 'empty_patch',
+    });
+  });
+
+  it('trace les tentatives YouTube et image rejetées puis les skips', async () => {
+    const youtubeLogs: AiChatLogEntry[] = [];
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Ajout demandé.',
+        operations: [
+          {
+            op: 'add',
+            rounds: [
+              candidate({
+                title: 'Take On Me',
+                artist: 'a-ha',
+                options: ['Take On Me', 'A', 'B', 'C'],
+                answerLabel: 'a-ha — Take On Me',
+              }),
+            ],
+          },
+        ],
+      }),
+    );
+    const youtubeChat = makeChat({
+      llmFetch,
+      previewFetch: previewFetch({ itunes: [], deezer: [] }),
+      youtubeSearch: async () => [{ videoId: 'djV11Xbc914', title: 'a-ha - Take On Me (Official Video)' }],
+      youtubeValidator: {
+        async validate(videoId: string) {
+          return { videoId, ok: false, verified: true, code: 'no_audio', message: 'Aucune piste audio lisible.' };
+        },
+      },
+    });
+    const ytResult = await youtubeChat.chat(
+      { message: 'Ajoute Take On Me', draft: emptyDraft([draftRound()]) },
+      { requestId: 'ai-yt-1', logger: (e) => youtubeLogs.push(e) },
+    );
+    expect(ytResult.changed).toBe(false);
+    expect(
+      youtubeLogs.some(
+        (entry) =>
+          entry.event === 'ai_chat_revalidation' &&
+          entry.details?.stage === 'preview_search' &&
+          entry.details?.status === 'no_match',
+      ),
+    ).toBe(true);
+    expect(
+      youtubeLogs.some(
+        (entry) =>
+          entry.event === 'ai_chat_revalidation' &&
+          entry.details?.stage === 'youtube_search' &&
+          entry.details?.status === 'found',
+      ),
+    ).toBe(true);
+    const rejected = youtubeLogs.find(
+      (entry) =>
+        entry.event === 'ai_chat_revalidation' &&
+        entry.details?.stage === 'youtube_validate' &&
+        entry.details?.status === 'rejected',
+    );
+    expect(rejected?.details).toMatchObject({
+      stage: 'youtube_validate',
+      attempt: 1,
+      maxAttempts: 1,
+      status: 'rejected',
+      code: 'no_audio',
+      videoId: 'djV11Xbc914',
+    });
+    expect(youtubeLogs.find((entry) => entry.code === 'skipped_youtube_unavailable')).toMatchObject({
+      failureType: 'youtube_validation',
+      requestId: 'ai-yt-1',
+    });
+
+    const imageLogs: AiChatLogEntry[] = [];
+    const imageFetch = vi.fn(async () => {
+      throw new Error("L'image locale doit être bloquée avant tout fetch.");
+    });
+    const imageChat = makeChat({
+      llmFetch: vi.fn(async () =>
+        llmReply({
+          reply: 'Ajout demandé.',
+          operations: [
+            {
+              op: 'add',
+              rounds: [
+                {
+                  title: 'Tour Eiffel',
+                  artist: 'Paris',
+                  question: 'Quel monument est représenté ?',
+                  options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+                  correctIndex: 0,
+                  answerLabel: 'Paris — Tour Eiffel',
+                  imageUrl: 'http://127.0.0.1/image.png',
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+      imageResolver: new ImageResolver({
+        fetchFn: imageFetch as unknown as typeof fetch,
+        lookupFn: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]),
+      }),
+    });
+    await imageChat.chat(
+      { message: 'Ajoute une image', draft: emptyDraft([draftRound()]) },
+      { requestId: 'ai-img-1', logger: (e) => imageLogs.push(e) },
+    );
+    const imageRejected = imageLogs.find(
+      (entry) =>
+        entry.event === 'ai_chat_revalidation' &&
+        entry.details?.stage === 'image_validate' &&
+        entry.details?.status === 'rejected',
+    );
+    expect(imageRejected?.details).toMatchObject({
+      stage: 'image_validate',
+      attempt: 1,
+      maxAttempts: 1,
+      status: 'rejected',
+      method: 'url',
+      code: 'blocked_url',
+    });
+    expect(imageLogs.find((entry) => entry.code === 'skipped_image_unavailable')).toMatchObject({
+      failureType: 'image_validation',
+    });
+    expect(imageFetch).not.toHaveBeenCalled();
+  });
+
+  it('trace les skips incoherent_round et no_op', async () => {
+    const logs: AiChatLogEntry[] = [];
+    const draft = draftRound({
+      previewTitle: 'Megalovania',
+      previewArtist: 'Toby Fox',
+      answerLabel: 'Toby Fox — Megalovania',
+      options: ['Halo Theme', 'Mass Effect Theme', 'Minecraft Theme', 'Zelda Theme'],
+      correctIndex: 0,
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'J’ai reformulé la question.',
+        operations: [
+          {
+            op: 'update',
+            index: 0,
+            patch: { question: 'De quel jeu vidéo provient ce thème ?' },
+          },
+        ],
+      }),
+    );
+    const chat = makeChat({ llmFetch });
+    const result = await chat.chat(
+      { message: 'Demande le jeu vidéo', draft: emptyDraft([draft]) },
+      { requestId: 'ai-incoherent-1', accountId: 'u_i', logger: (e) => logs.push(e) },
+    );
+    expect(result.changed).toBe(false);
+    expect(logs.find((entry) => entry.code === 'skipped_incoherent_round')).toMatchObject({
+      failureType: 'incoherent_round',
+      requestId: 'ai-incoherent-1',
+      accountId: 'u_i',
+      level: 'warn',
+    });
+    expect(logs.find((entry) => entry.code === 'no_op')).toMatchObject({
+      event: 'ai_chat_result',
+      failureType: 'no_op',
+      level: 'warn',
+    });
   });
 });

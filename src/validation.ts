@@ -140,6 +140,12 @@ const aiChatDraftRoundSchema = z.object({
     .transform((value) => (value ?? '').trim() || undefined),
 });
 
+// Portée de conversation `quiz:<id>` / `draft:<id>` (partagée par le chat
+// d'édition et la persistance des conversations).
+export const aiChatScopeSchema = z
+  .string()
+  .regex(AI_CHAT_SCOPE_RE, 'Portée de conversation invalide.');
+
 export const aiChatSchema = z
   .object({
     message: z
@@ -165,6 +171,8 @@ export const aiChatSchema = z
         rounds: z.array(aiChatDraftRoundSchema).max(100).optional().default([]),
       })
       .strict(),
+    // Portée facultative (diagnostics/corrélation logs) : `quiz:<id>` ou `draft:<id>`.
+    scope: aiChatScopeSchema.optional(),
   })
   .strict();
 
@@ -172,9 +180,6 @@ export type AiChatSchemaInput = z.infer<typeof aiChatSchema>;
 
 // Conversation IA persistée : portée `quiz:<id>` / `draft:<id>`, message
 // bornés (1000 car. utilisateur, 1200 assistant, 128k au total, 100 messages).
-export const aiChatScopeSchema = z
-  .string()
-  .regex(AI_CHAT_SCOPE_RE, 'Portée de conversation invalide.');
 
 const aiChatStoredMessageSchema = z
   .object({
