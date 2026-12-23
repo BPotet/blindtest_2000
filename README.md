@@ -103,8 +103,10 @@ inclus et ce qui viendra ensuite.
   OpenAI-compatible) propose les morceaux/visuels et le QCM, puis le serveur
   **vérifie chaque source** (iTunes/Deezer en priorité puis YouTube pour l'audio ;
   résolveur d'images sûr avec anti-SSRF pour les images) et ouvre un
-  **brouillon éditable** dans le constructeur. Aucune manche n'est créée sans
-  source vérifiée ; rien n'est enregistré sans relecture.
+  **brouillon éditable** dans le constructeur. Aucune URL non vérifiée n'est
+  utilisée ; si une image reste introuvable, la manche est conservée sans image
+  avec un badge « Image manquante » à compléter dans l'éditeur. Rien n'est
+  enregistré sans relecture.
   Voir [Génération de quiz par IA](#-génération-de-quiz-par-ia).
 - **Éditeur en 3 volets et assistant IA persisté** : sur desktop ≥ 1280 px,
   le constructeur affiche côte à côte le rail « Structure & quiz » (manches,
@@ -279,21 +281,23 @@ image vérifiée) avant de renvoyer un brouillon.
     `durationSeconds` 5–30).
   - Réponse `200` : `{ title, theme, mode, mediaMode, requestedCount, count,
     sources: { preview, youtube, image? }, skipped: [{ title, artist, reason,
-    detail }], rounds: [...] }` (`image` n'est présent que si au moins une
-    manche image est retenue). En mode audio, chaque manche contient
-    `audioSource` (`preview` ou `youtube`), les champs preview
-    (`previewProvider`, `previewProviderId`, `previewUrl`, `artworkUrl`,
-    `previewTitle`, `previewArtist`) ou `youtube` (ID vidéo vérifié),
-    `question`, `options`, `correctIndex`, `answerLabel`, `startSeconds`,
-    `durationSeconds`. En mode image, chaque manche contient `youtube: ""`,
-    `image` (URL vérifiée), `question`, 4 `options` cohérentes, `correctIndex`,
-    `answerLabel`, `durationSeconds`, sans `audioSource` ni champ preview.
+    detail }], missingImages: [{ title, artist, detail, failureCode,
+    roundIndex }], rounds: [...] }` (`image` est présent en mode image et compte
+    les seules images vérifiées ; `missingImages` liste les manches conservées
+    sans image). En mode audio, chaque manche contient `audioSource` (`preview`
+    ou `youtube`), les champs preview (`previewProvider`, `previewProviderId`,
+    `previewUrl`, `artworkUrl`, `previewTitle`, `previewArtist`) ou `youtube`
+    (ID vidéo vérifié), `question`, `options`, `correctIndex`, `answerLabel`,
+    `startSeconds`, `durationSeconds`. En mode image, chaque manche contient
+    `youtube: ""`, `image` (URL vérifiée) ou `imageMissing: true` (sans champ
+    `image`), `question`, 4 `options` cohérentes, `correctIndex`, `answerLabel`,
+    `durationSeconds`, sans `audioSource` ni champ preview.
   - Erreurs : `503` si `OPENAI_API_KEY` est absente (le panneau reste visible
     mais désactivé avec un message), `400` si la requête est invalide, `422` si
     aucun morceau n'a d'extrait vérifié (message audio) ou si aucune manche
-    image n'a d'image vérifiée (message image dédié), `502` si le LLM est
-    indisponible ou renvoie une réponse inexploitable, `429` au-delà de la
-    limite.
+    image valide n'a pu être produite (QCM invalides ou aucun candidat), `502`
+    si le LLM est indisponible ou renvoie une réponse inexploitable, `429`
+    au-delà de la limite.
 - **Garde-fous LLM** : schéma zod strict (enveloppe et manches), 4 options
   distinctes et **homogènes en titres seuls** (sans nom d'artiste : l'artiste
   n'apparaît que dans `artist` et `answerLabel` au format « Artiste — Titre » ;
@@ -308,7 +312,9 @@ image vérifiée) avant de renvoyer un brouillon.
   homogènes, distinctes et sans ambiguïté. Les URL audio fournies par le LLM ne sont
   **jamais** utilisées : seuls les identifiants résolus par les API musicales
   le sont. En mode image, seules les propositions `imageUrl`/`imageQuery`
-  validées par le résolveur d'images sûr le sont. Les doublons sont éliminés
+  validées par le résolveur d'images sûr sont renseignées dans `image` ; une
+  proposition dont le QCM est valide mais dont l'image reste introuvable est
+  conservée sans image (`imageMissing: true`). Les doublons sont éliminés
   (titre/artiste normalisés ; `${title} ${artist}` ou titre seul pour une
   manche image). En mode audio, toute manche proposée avec un champ image est
   écartée (`invalid_llm_round`).
@@ -356,19 +362,32 @@ image vérifiée) avant de renvoyer un brouillon.
     revérifiées à chaque saut ;
   - timeout de **5 s**, réponse 2xx avec `Content-Type: image/*`, corps
     ≤ **5 Mo**, image accessible et lisible ;
-  - une image refusée/introuvable/limitée par le fournisseur est écartée avec
-    `reason: "image_unavailable"`, un détail contrôlé et un `failureCode`
-    (`rate_limited`, `no_result`, etc.) ; aucune manche image vérifiée n'est
-    renvoyée en cas d'échec (422 si aucune ne l'est). Aucun appel
-    preview/YouTube n'est effectué en mode image.
+  - une image refusée/introuvable/limitée par le fournisseur sur une manche au
+    QCM valide **ne fait plus écarter la manche** : elle est conservée sans
+    image (`imageMissing: true`, aucun champ `image`) avec son QCM complet,
+    signalée dans `missingImages` (`title`, `artist`, `detail` contrôlé,
+    `failureCode` tel que `rate_limited` ou `no_result`, `roundIndex` 0-based)
+    et dans les logs, et absente de `skipped` ; une URL non vérifiée n'est
+    jamais renvoyée. Seules les propositions au QCM invalide, sans champ image
+    ou en doublon restent écartées (`invalid_llm_round`, `duplicate`), et
+    l'endpoint répond 422 `no_rounds_generated` si aucune manche image valide
+    n'a pu être produite. Aucun appel preview/YouTube n'est effectué en mode
+    image.
 - **Interface** : le brouillon s'ouvre dans le constructeur existant
   (« Nouveau quiz généré par IA — à relire ») avec titre, questions, QCM,
   sources visibles (badge « Extrait iTunes/Deezer » ou « YouTube ») et extraits
   officiels **écoutables** en mode audio ; en mode image, champ Image
   (`.r-img`), aperçu (`.r-img-preview` avec texte alternatif), options et
-  réponse, sans audio. Le résumé indique les images vérifiées et les images
-  écartées (« image indisponible »). L'hôte peut tout modifier puis enregistrer
-  via le flux `POST /api/quizzes` existant ; aucun enregistrement automatique.
+  réponse, sans audio. Le résumé indique les images vérifiées et, le cas
+  échéant, les numéros des manches sans image (« N image(s) manquante(s)
+  (manche(s) …) »). Une manche sans image affiche un badge « Image manquante »
+  dans le rail et un avertissement dans le volet (volet Image ouvert, champ
+  `.r-img` vide), la barre d'enregistrement signale l'avertissement sans
+  bloquer, et saisir une URL d'image valide retire badge et avertissement.
+  L'hôte peut tout modifier puis enregistrer via le flux `POST /api/quizzes`
+  existant (une manche restée sans image est persistée sans `imageUrl` et
+  jouable en quiz pur, avec un toast listant les manches concernées) ; aucun
+  enregistrement automatique.
 - **Persistance** : aucune migration de schéma ni changement de gameplay : le
   brouillon utilise les champs de manche déjà supportés (`preview*` / `youtube`
   / `imageUrl`, jamais audio et image sur la même manche).
@@ -399,14 +418,18 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
     `quiz:`/`draft:` + 1–100 caractères `[A-Za-z0-9_-]`, utilisé pour
     corréler les logs) ; `history` : 20 messages max, 1000 caractères chacun ;
     `draft.rounds` : 0–100 manches avec les champs du constructeur (`youtube`,
-    `image`, `preview*`, `previewTitle`, `previewArtist`, `startSeconds`,
-    `durationSeconds`, `question`, `options`, `correctIndex`, `answerLabel` ;
-    `image` doit être une URL http(s) ≤ 500 caractères ou vide).
+    `image`, `imageMissing`, `preview*`, `previewTitle`, `previewArtist`,
+    `startSeconds`, `durationSeconds`, `question`, `options`, `correctIndex`,
+    `answerLabel` ; `image` doit être une URL http(s) ≤ 500 caractères ou vide).
   - Réponse `200` : `{ reply, title, theme, rounds, count, changed, sources:
     { preview, youtube, image? }, applied: { added, removed, replaced, updated,
-    moved, titleChanged, operations }, skipped }` (`image` seulement si au moins
-    une manche image vérifiée existe). `reply` est en français et décrit les
-    changements ou les propositions écartées.
+    moved, titleChanged, operations }, skipped, missingImages }` (`image`
+    seulement si au moins une manche image vérifiée existe ; une manche
+    conservée sans image porte `imageMissing: true` sans champ `image` et figure
+    dans `missingImages: [{ title, artist, detail, failureCode, roundIndex }]`).
+    `reply` est en français et décrit les changements ou les propositions
+    écartées, et liste les numéros de manche à compléter quand des images
+    manquent.
   - Erreurs : `401` sans session, `400` requête invalide, `429` limite de
     débit, `503` `ai_generation_disabled` sans `OPENAI_API_KEY`, `422`
     `no_rounds_generated` si la playlist résultante est vide, `502`
@@ -536,16 +559,26 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   Une manche image retenue a `youtube: ""`, `image`, aucune métadonnée
   audio/preview, 4 options et `answerLabel` cohérents (`artist` facultatif).
   Les manches existantes non touchées sont conservées telles quelles sans appel
-  réseau supplémentaire. Les propositions introuvables, refusées ou en doublon
-  sont écartées (`image_unavailable` pour une image refusée/indisponible, avec
-  `failureCode` et `roundIndex` 0-based) et expliquées ; aucune manche sans
-  audio vérifié en mode audio ou sans image vérifiée en mode image n'est
-  ajoutée. Quand des images restent non résolues (par exemple 5 remplacements
-  en série), la réponse cite les numéros de manche (`manche N`) et une cause
-  actionnable (« recherche limitée par le fournisseur, réessaie dans un
-  instant », « recherche trop lente… », « aucune image libre trouvée ») au lieu
-  d'une note « Aucune modification effective » sans explication, et les logs
-  conservent le détail précis (`failureCode`, `roundIndex`, statut). Une opération
+  réseau supplémentaire. Les propositions audio introuvables ou en doublon
+  sont écartées et expliquées ; aucune manche sans audio vérifié en mode audio
+  n'est ajoutée. Pour les images, une manche image ajoutée ou remplacée dont
+  le QCM est valide mais dont l'image reste introuvable après toutes les
+  tentatives (429 persistant ou `no_result`, timeout, image invalide/trop
+  lourde, URL anti-SSRF) est **appliquée sans image** (`youtube: ""`, aucun
+  champ `image`, `imageMissing: true`, QCM complet avec `answerLabel`), listée
+  dans `missingImages` (`failureCode` et `roundIndex` 0-based), absente de
+  `skipped` et de `sources.image`, journalisée en `image_missing_applied`, avec
+  `changed`/`applied` reflétant l'ajout/remplacement réel. `reason:
+  "image_unavailable"` ne concerne plus que les cas non appliqués (image
+  existante conservée sur `update`, image sur manche audio, QCM candidat
+  invalide). La réponse cite alors les numéros de manche (`manche N`, triés) et
+  invite à les compléter dans l'éditeur (par exemple « 5 manches remplacées ;
+  images manquantes pour les manches 1, 10, 22, 23, 28 — tu peux les ajouter ou
+  les modifier dans l'éditeur ») au lieu d'une note « Aucune modification
+  effective » sans explication, et les logs conservent le détail précis
+  (`failureCode`, `roundIndex`, statut, cause actionnable : « recherche limitée
+  par le fournisseur, réessaie dans un instant », « recherche trop lente… »,
+  « aucune image libre trouvée »). Une opération
   `dedupe` (ou un alias) retire d'un coup les doublons de morceaux **et**
   d'œuvres (film, série, jeu vidéo, album, personnage, œuvre) en comparant le
   titre d'œuvre normalisé, même si les manches portent des morceaux ou
@@ -554,8 +587,16 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   finale est dédupliquée en préservant l'ordre (1 à 100 manches). Ajouter ou
   modifier une image via `update` sur une manche audio est refusé avec une note
   honnête (`image_unavailable`) sans appliquer le reste du patch ; utiliser
-  `replace` pour convertir la manche en visuel sans audio. Un `update` avec
-  `image`/`imageUrl`/`imageQuery` vide retire l'image (`image: ""`). Un
+  `replace` pour convertir la manche en visuel sans audio. Si la manche
+  possède déjà une image vérifiée et que son remplacement échoue, elle reste
+  intacte avec un skip `image_unavailable` ; sur une manche sans image (ou déjà
+  `imageMissing`) le reste du patch s'applique et la manche reste
+  `imageMissing` avec une entrée `missingImages` (un `update` d'image seul en
+  échec sur une manche déjà `imageMissing` reste un no-op honnête,
+  `changed: false`). Un `update` avec `image`/`imageUrl`/`imageQuery` vide
+  retire l'image (`image: ""`) et `imageMissing`. Ajouter une image valide à
+  une manche `imageMissing` retire `imageMissing` et alimente `sources.image`.
+  Un
   `update` qui ne modifie aucun champ QCM (par exemple une reformulation de
   `question`) s'applique toujours sans revalider ni altérer les options
   existantes laissées intactes, même si leur format ne correspond pas au titre
@@ -611,8 +652,10 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   brouillon a changé. En cas de succès partiel (`changed: true` avec des
   manches écartées), le serveur remplace le texte du LLM par un bilan exact et
   déterministe (« Modifications appliquées : 1 manche mise à jour. ») suivi de
-  la note des manches non modifiées ; en cas de succès complet, le texte du
-  LLM est conservé.
+  la note des manches non modifiées ; en cas de succès complet sans image
+  manquante, le texte du LLM est conservé, et en cas d'images conservées
+  manquantes le serveur remplace le texte par un bilan exact listant les
+  numéros de manche à compléter dans l'éditeur.
 - **API session persistée** : `GET`, `POST` et `DELETE /api/ai-chat/session`
   (hôte connecté, `scope` = `quiz:<id>` ou `draft:<id>`, zod strict) stockent
   `messages` ordonnés (`{ role, content, at }`), `pendingTurn` et un
@@ -638,7 +681,15 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   des manches intactes, la note de brouillon et l'état d'édition sont
   préservés. Les changements d'image sont appliqués immédiatement au
   constructeur (`.r-img`, aperçu `.r-img-preview` et options) sans sauvegarde
-  automatique.
+  automatique. Une manche `imageMissing` renvoyée par le chat est pré-remplie
+  avec son QCM complet, le champ `.r-img` vide et le volet Image ouvert, un
+  badge « Image manquante » dans le rail (`.round-item__badge`), un
+  avertissement dans le volet (`.builder-round--image-missing`,
+  `.builder-round__warning`) et une mention non bloquante dans la savebar ; le
+  brouillon suivant envoyé au chat conserve `imageMissing: true`, saisir une URL
+  d'image valide retire badge et avertissement, et l'enregistrement manuel d'une
+  manche restée sans image aboutit avec un toast d'avertissement (quiz pur
+  jouable).
 - **Sauvegarde manuelle** : seule la conversation est persistée ; le brouillon
   et les manches restent locaux. Rien n'est écrit pour le quiz avant le clic
   sur « Enregistrer le quiz » / « Mettre à jour » (flux `POST /api/quizzes` ou
@@ -655,8 +706,11 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   nombre d'opérations, extrait borné), opération inconnue, index hors bornes,
   patch vide, champ interdit, manche candidate invalide, > 200 opérations,
   revalidations preview/YouTube/image (`stage`, `attempt`/`maxAttempts`,
-  `status`, code), skips (`incoherent_round`, `duplicate`…), no-op et limites
-  métier (100 manches, playlist vide). Les valeurs sensibles (clé API, cookie,
+  `status`, code), skips (`incoherent_round`, `duplicate`…), échecs d'image
+  appliqués sans image (`ai_chat_failure`, `failureType: "image_validation"`,
+  `code: "image_missing_applied"`, `level: "warn"`, `missingImage: true`,
+  `reason: "image_unavailable"`, `failureCode`, `roundIndex`, `detail`,
+  `operation`), no-op et limites métier (100 manches, playlist vide). Les valeurs sensibles (clé API, cookie,
   `Authorization`, token, JWT, mot de passe, identifiants dans une URL) sont
   remplacées par `[redacted]` ; les chaînes, tableaux et objets sont bornés
   (longueur, profondeur, nombre d'éléments) et le message utilisateur complet
@@ -824,14 +878,15 @@ npm run typecheck # vérification TypeScript
   `/api/quizzes/generate` avec LLM et résolveurs mockés (indisponible/503,
   authentification, rate-limit, validation dont `mediaMode`, génération mixte
   preview+YouTube, génération image sans audio et persistance `imageUrl`,
-  erreurs 502 sans fuite de clé, 422 avec morceaux/images écartés) ;
+  erreurs 502 sans fuite de clé, 422 sans manche valide) ;
   `src/ai-chat.integration.test.ts` couvre `/api/quizzes/ai-chat` (édition,
   erreurs structurées `code`/`requestId`/`X-Request-Id`/`Réf. logs`, logs
   corrélés par compte et `scope`, expurgation des secrets, dédoublonnage
   `remove_duplicates`, validation, harmonisation d'une manche film avec titre
   complété, réponses honnêtes sans faux succès et succès partiel, ajout/mise à
-  jour/retrait d'image, refus sur manche audio, image bloquée, aucune
-  sauvegarde automatique) ; `src/game/ai-chat-diagnostics.test.ts` couvre
+  jour/retrait d'image, refus sur manche audio, image bloquée conservée sans
+  image avec `imageMissing`/`missingImages` et reply honnête, aucune sauvegarde
+  automatique) ; `src/game/ai-chat-diagnostics.test.ts` couvre
   l'expurgation récursive, les bornes, les références de logs et le logger
   console ; `src/game/ai-quiz-chat.test.ts` couvre les diagnostics de parsing
   LLM/zod/opérations, les alias `dedupe`, le dédoublonnage de 40 manches
@@ -848,8 +903,11 @@ npm run typecheck # vérification TypeScript
   repli Openverse et la quarantaine fournisseur, le cache succès/échec et
   l'accessibilité ; `src/game/ai-quiz-chat.test.ts` couvre aussi 5
   remplacements d'images sur 38 manches avec 429 transitoires (appliqués) ou
-  persistants (5 skips `rate_limited` avec numéros de manche et cause
-  actionnable).
+  persistants (5 manches appliquées sans image `imageMissing`, `missingImages`
+  `rate_limited`, `skipped` vide, logs `image_missing_applied`, reply listant
+  les manches), le no-op honnête d'un `update` d'image seul en échec sur manche
+  déjà `imageMissing`, et `src/server.integration.test.ts` vérifie qu'une
+  manche sans audio ni image est jouable et scorée comme un quiz pur.
 - **e2e multi-navigateurs** (`e2e/`, Playwright) : une partie complète (login →
   salle → un joueur → réponse → résultat) rejouée sur **Chromium (Chrome/Opera/
   Edge), Firefox (Gecko) et WebKit (Safari)**, plus le parcours des extraits
@@ -857,13 +915,17 @@ npm run typecheck # vérification TypeScript
   minuteur/mute/pochette, bouton de secours autoplay, extrait indisponible) et
   le parcours de génération IA (brouillon éditable avec sources visibles et
   lecture, génération de manches image sans audio avec champ `.r-img`, aperçu
-  `.r-img-preview` et options, enregistrement, panneau désactivé sans clé,
-  erreurs 422/502/réseau) et le chat IA (dont question jeu vidéo avec options
-  noms de jeux et skip `incoherent_round`, harmonisation d'une manche film avec
+  `.r-img-preview` et options, manches `imageMissing` avec badge rail et
+  avertissement de volet, saisie manuelle d'image retirant le badge,
+  enregistrement non bloqué avec toast, panneau désactivé sans clé, erreurs
+  422/502/réseau) et le chat IA (dont question jeu vidéo avec options noms de
+  jeux et skip `incoherent_round`, harmonisation d'une manche film avec
   proposition complétée et no-op mensonger jamais affiché comme un succès,
-  application d'une manche image sans sauvegarde automatique, `scope` envoyé et
-  alerte affichant raison + `Code : …` + `Réf. logs : …` en texte brut sans
-  injection HTML),
+  application d'une manche image sans sauvegarde automatique, application d'une
+  manche `imageMissing` depuis le chat avec badge/avertissement, `imageMissing`
+  transmis au tour suivant, correction manuelle et enregistrement, `scope`
+  envoyé et alerte affichant raison + `Code : …` + `Réf. logs : …` en texte
+  brut sans injection HTML),
   l'éditeur 3 volets (`e2e/editor-3panes.spec.ts` :
   largeurs 1280/1920/2560, tiroir 1100, onglets mobile 375×812, restauration
   après reload, `pendingTurn` non auto-envoyé, effacement confirmé), avec API
