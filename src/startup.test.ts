@@ -55,6 +55,10 @@ describe('prepareRepository — résilience au démarrage', () => {
       create: async () => ({ id: 'q', title: '', rounds: [], ownerId: null }),
       update: async () => null,
       delete: async () => false,
+      getAiChatSession: async () => ({ session: null, expired: false }),
+      saveAiChatSession: async () => ({ ok: false, reason: 'limit_reached' }),
+      deleteAiChatSession: async () => false,
+      migrateAiChatSession: async () => false,
     };
     const repo = await prepareRepository(authConfig, async () => hanging, 30);
     // On récupère un stockage FONCTIONNEL (mémoire) avec le compte admin prêt.
@@ -77,6 +81,10 @@ describe('prepareRepository — résilience au démarrage', () => {
       create: async () => ({ id: 'q', title: '', rounds: [], ownerId: null }),
       update: async () => null,
       delete: async () => false,
+      getAiChatSession: async () => ({ session: null, expired: false }),
+      saveAiChatSession: async () => ({ ok: false, reason: 'limit_reached' }),
+      deleteAiChatSession: async () => false,
+      migrateAiChatSession: async () => false,
     };
     const repo = await prepareRepository(authConfig, async () => failing, 1000);
     expect(repo).toBeInstanceOf(MemoryQuizStore);
