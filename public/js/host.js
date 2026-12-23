@@ -2561,7 +2561,6 @@
     if (reason === 'youtube_unavailable') return 'vidéo YouTube indisponible ou non vérifiée';
     if (reason === 'no_audio_source') return 'aucun extrait vérifié';
     if (reason === 'image_unavailable') return 'image indisponible';
-    if (reason === 'incoherent_round') return 'question et propositions incohérentes';
     return 'écarté';
   }
 

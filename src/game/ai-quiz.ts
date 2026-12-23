@@ -126,8 +126,7 @@ export type SkipReason =
   | 'no_audio_source'
   | 'youtube_failed'
   | 'youtube_unavailable'
-  | 'image_unavailable'
-  | 'incoherent_round';
+  | 'image_unavailable';
 
 export interface SkippedCandidate {
   title: string;
@@ -217,17 +216,7 @@ export const llmRoundSchema = z
     imageQuery: z.string().trim().max(200).optional(),
     image: z.string().max(500).optional(),
   })
-  .strict()
-  .superRefine((round, ctx) => {
-    const normalized = round.options.map((o) => normalizePreviewText(o));
-    if (normalized.some((o) => !o) || new Set(normalized).size !== normalized.length) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['options'],
-        message: 'Les 4 propositions doivent être non vides et distinctes.',
-      });
-    }
-  });
+  .strict();
 
 export type CandidateImageFields = {
   imageUrl?: string;
@@ -554,6 +543,13 @@ export interface ParseCandidateOptions {
   allowImage?: boolean;
   /** Exige une image (mode génération image). */
   requireImage?: boolean;
+  /**
+   * Édition conversationnelle : ne rejette pas la manche pour incohérence
+   * sémantique (doublons d'options, answerLabel vs titre, catégorie…). La
+   * validation structurelle (schéma, bornes, index, image, artiste) reste
+   * appliquée ; les avertissements sémantiques sont produits par le chat.
+   */
+  relaxSemantics?: boolean;
 }
 
 export function parseCandidateRound(
@@ -594,6 +590,23 @@ export function parseCandidateRound(
       title: candidate.title,
       artist: candidate.artist,
       detail: 'Artiste manquant pour une manche audio.',
+    };
+  }
+  if (opts.relaxSemantics) {
+    // On conserve les options et answerLabel tels qu'envoyés, mais on garde la
+    // normalisation non bloquante des métadonnées œuvre -> (titre, interprète)
+    // nécessaire à la résolution fiable des extraits (ex. film Tenet).
+    const category = expectedAnswerCategory(candidate.question);
+    const metadata = category
+      ? normalizeCategoryCandidateMetadata(
+          candidate,
+          candidate.options.map((option) => option.trim()),
+          category,
+        )
+      : null;
+    return {
+      success: true,
+      candidate: metadata ? { ...candidate, ...metadata } : candidate,
     };
   }
   const validation = validateCandidateQcm(candidate);
@@ -667,6 +680,15 @@ function buildTitleOnlyOptions(
     if (!answerLabelContainsTrackTitle(candidate.title, answerLabel)) return null;
   }
   return options;
+}
+
+/**
+ * Options conservées telles qu'envoyées par le LLM en édition conversationnelle
+ * (aucune normalisation ni réécriture avec answerLabel). Le schéma garantit
+ * déjà 4 chaînes non vides bornées.
+ */
+function relaxedCandidateOptions(candidate: LlmCandidate): string[] {
+  return candidate.options.map((option) => String(option ?? '').trim());
 }
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -1075,10 +1097,20 @@ export async function resolveGeneratedCandidate(params: {
   youtubeSearch: YouTubeSearcher | null;
   youtubeValidator: YouTubeValidator;
   used: UsedTrackRegistry;
+  /** Édition conversationnelle : conserve options/answerLabel tels quels, sans rejet sémantique. */
+  relaxSemantics?: boolean;
   /** Callback de diagnostic (tentatives preview/YouTube et statuts). */
   onAttempt?: (attempt: ResolutionAttempt) => void;
 }): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate }> {
-  const { candidate, durationSeconds, previewService, youtubeSearch, youtubeValidator, used } = params;
+  const {
+    candidate,
+    durationSeconds,
+    previewService,
+    youtubeSearch,
+    youtubeValidator,
+    used,
+    relaxSemantics = false,
+  } = params;
   const base = { title: candidate.title, artist: candidate.artist };
   const category = expectedAnswerCategory(candidate.question);
   const correctOption = candidate.options[candidate.correctIndex] ?? '';
@@ -1153,11 +1185,15 @@ export async function resolveGeneratedCandidate(params: {
       };
     }
     const answerLabel = (
-      category === null
-        ? `${chosen.artist} — ${chosen.title}`
-        : candidate.answerLabel.trim() || `${chosen.artist} — ${chosen.title}`
-    ).slice(0, 120);
-    const options = buildTitleOnlyOptions(candidate, answerLabel, chosen.artist);
+      relaxSemantics
+        ? candidate.answerLabel.trim() || `${chosen.artist} — ${chosen.title}`
+        : category === null
+          ? `${chosen.artist} — ${chosen.title}`
+          : candidate.answerLabel.trim() || `${chosen.artist} — ${chosen.title}`
+    ).slice(0, relaxSemantics ? 200 : 120);
+    const options = relaxSemantics
+      ? relaxedCandidateOptions(candidate)
+      : buildTitleOnlyOptions(candidate, answerLabel, chosen.artist);
     if (!options) {
       notify({
         stage: 'preview_select',
@@ -1314,11 +1350,15 @@ export async function resolveGeneratedCandidate(params: {
     };
   }
   const answerLabel = (
-    category === null
-      ? `${candidate.artist} — ${candidate.title}`
-      : candidate.answerLabel.trim() || `${candidate.artist} — ${candidate.title}`
-  ).slice(0, 120);
-  const options = buildTitleOnlyOptions(candidate, answerLabel, candidate.artist);
+    relaxSemantics
+      ? candidate.answerLabel.trim() || `${candidate.artist} — ${candidate.title}`
+      : category === null
+        ? `${candidate.artist} — ${candidate.title}`
+        : candidate.answerLabel.trim() || `${candidate.artist} — ${candidate.title}`
+  ).slice(0, relaxSemantics ? 200 : 120);
+  const options = relaxSemantics
+    ? relaxedCandidateOptions(candidate)
+    : buildTitleOnlyOptions(candidate, answerLabel, candidate.artist);
   if (!options) {
     return {
       skip: {
@@ -1359,10 +1399,12 @@ export async function resolveGeneratedImageCandidate(params: {
   imageResolver: ImageResolver;
   durationSeconds: number;
   used?: UsedTrackRegistry;
+  /** Édition conversationnelle : conserve options/answerLabel tels quels, sans rejet sémantique. */
+  relaxSemantics?: boolean;
   /** Callback de diagnostic (tentatives de validation d'image et statuts). */
   onAttempt?: (attempt: ResolutionAttempt) => void;
 }): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate; imageFailure?: MissingImage }> {
-  const { candidate, imageResolver, durationSeconds, used } = params;
+  const { candidate, imageResolver, durationSeconds, used, relaxSemantics = false } = params;
   const base = { title: candidate.title, artist: candidate.artist };
   const notify = (attempt: ResolutionAttempt) => {
     try {
@@ -1403,9 +1445,14 @@ export async function resolveGeneratedImageCandidate(params: {
       skip: { ...base, reason: 'duplicate', detail: 'Ce sujet est déjà dans le quiz.' },
     };
   }
-  // Le QCM est validé AVANT la résolution réseau : une proposition invalide
-  // reste écartée et ne consomme pas d'appels fournisseurs inutiles.
-  const validation = validateCandidateQcm(candidate);
+  // En génération, le QCM est validé AVANT la résolution réseau : une
+  // proposition invalide reste écartée et ne consomme pas d'appels fournisseurs
+  // inutiles. En édition conversationnelle, seuls les contrôles structurels
+  // ont déjà été appliqués et les écarts sémantiques deviennent des
+  // avertissements non bloquants.
+  const validation = relaxSemantics
+    ? { ok: true as const, options: relaxedCandidateOptions(candidate) }
+    : validateCandidateQcm(candidate);
   if (!validation.ok) {
     return {
       skip: {

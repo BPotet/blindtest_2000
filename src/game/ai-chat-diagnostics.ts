@@ -23,7 +23,6 @@ export type AiChatFailureType =
   | 'preview_validation'
   | 'youtube_validation'
   | 'image_validation'
-  | 'incoherent_round'
   | 'duplicate'
   | 'no_op'
   | 'empty_playlist'
