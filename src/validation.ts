@@ -1,5 +1,15 @@
 import { z } from 'zod';
 import { parseYouTubeId } from './game/youtube';
+import {
+  AI_CHAT_DRAFT_ID_RE,
+  AI_CHAT_MAX_ASSISTANT_CHARS,
+  AI_CHAT_MAX_DRAFT_HASH_CHARS,
+  AI_CHAT_MAX_MESSAGES,
+  AI_CHAT_MAX_PENDING_TURN_CHARS,
+  AI_CHAT_MAX_TOTAL_CHARS,
+  AI_CHAT_MAX_USER_CHARS,
+  AI_CHAT_SCOPE_RE,
+} from './game/ai-chat-session';
 
 // Schémas de validation pour toute entrée non fiable (payloads Socket.IO envoyés
 // par des téléphones arbitraires, corps de requêtes HTTP). Rien ne franchit la
@@ -160,6 +170,74 @@ export const aiChatSchema = z
 
 export type AiChatSchemaInput = z.infer<typeof aiChatSchema>;
 
+// Conversation IA persistée : portée `quiz:<id>` / `draft:<id>`, message
+// bornés (1000 car. utilisateur, 1200 assistant, 128k au total, 100 messages).
+export const aiChatScopeSchema = z
+  .string()
+  .regex(AI_CHAT_SCOPE_RE, 'Portée de conversation invalide.');
+
+const aiChatStoredMessageSchema = z
+  .object({
+    role: z.enum(['user', 'assistant']),
+    content: z.string().trim().min(1, 'Un message ne peut pas être vide.').max(AI_CHAT_MAX_ASSISTANT_CHARS),
+    at: z.string().max(64).optional(),
+  })
+  .strict()
+  .superRefine((message, ctx) => {
+    if (message.role === 'user' && message.content.length > AI_CHAT_MAX_USER_CHARS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Un message utilisateur est limité à ${AI_CHAT_MAX_USER_CHARS} caractères.`,
+      });
+    }
+  });
+
+const boundedPendingTurn = z
+  .string()
+  .trim()
+  .max(AI_CHAT_MAX_PENDING_TURN_CHARS, `Le message en attente est limité à ${AI_CHAT_MAX_PENDING_TURN_CHARS} caractères.`)
+  .nullable()
+  .optional()
+  .transform((value) => {
+    const trimmed = (value ?? '').trim();
+    return trimmed ? trimmed : null;
+  });
+
+const boundedDraftHash = z
+  .string()
+  .trim()
+  .max(AI_CHAT_MAX_DRAFT_HASH_CHARS)
+  .nullable()
+  .optional()
+  .transform((value) => {
+    const trimmed = (value ?? '').trim();
+    return trimmed ? trimmed : null;
+  });
+
+export const aiChatSessionSaveSchema = z
+  .object({
+    scope: aiChatScopeSchema,
+    messages: z
+      .array(aiChatStoredMessageSchema)
+      .max(AI_CHAT_MAX_MESSAGES, `Une conversation est limitée à ${AI_CHAT_MAX_MESSAGES} messages.`)
+      .superRefine((messages, ctx) => {
+        let total = 0;
+        for (const message of messages) total += message.content.length;
+        if (total > AI_CHAT_MAX_TOTAL_CHARS) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `La conversation dépasse la taille maximale (${AI_CHAT_MAX_TOTAL_CHARS} caractères).`,
+          });
+        }
+      }),
+    pendingTurn: boundedPendingTurn,
+    draftHash: boundedDraftHash,
+    expectedVersion: z.number().int().min(0).max(1_000_000).optional(),
+  })
+  .strict();
+
+export type AiChatSessionSaveInput = z.infer<typeof aiChatSessionSaveSchema>;
+
 // Inscription / connexion d'un compte hôte. Nom sobre (lettres/chiffres/._-),
 // mot de passe d'au moins 6 caractères.
 export const credentialsSchema = z.object({
@@ -284,6 +362,8 @@ export const createQuizSchema = z
   .object({
     title: z.string().min(1).max(120),
     rounds: z.array(roundInputSchema).min(1).max(100),
+    // Portée de brouillon dont la conversation IA doit migrer vers le nouveau quiz.
+    aiChatDraftId: z.string().regex(AI_CHAT_DRAFT_ID_RE).optional(),
   })
   .superRefine((data, ctx) => {
     data.rounds.forEach((round, index) => {

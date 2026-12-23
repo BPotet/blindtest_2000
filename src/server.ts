@@ -26,8 +26,11 @@ import {
   createQuizSchema,
   generateQuizSchema,
   aiChatSchema,
+  aiChatScopeSchema,
+  aiChatSessionSaveSchema,
   type CreateQuizInput,
 } from './validation';
+import type { AiChatSession } from './game/ai-chat-session';
 import {
   PreviewService,
   PreviewUnavailableError,
@@ -101,6 +104,40 @@ function serveHtml(res: express.Response, file: string): void {
   res.set('Cache-Control', 'no-cache').type('html').send(html);
 }
 
+
+/** Réponse publique d'une session de chat : jamais ownerId ni champs secrets. */
+function serializeAiChatSession(
+  scope: string,
+  session: AiChatSession | null,
+  expired = false,
+): Record<string, unknown> {
+  if (!session) {
+    return {
+      scope,
+      id: null,
+      messages: [],
+      pendingTurn: null,
+      draftHash: null,
+      version: 0,
+      createdAt: null,
+      updatedAt: null,
+      expiresAt: null,
+      expired,
+    };
+  }
+  return {
+    scope: session.scope,
+    id: session.id,
+    messages: session.messages,
+    pendingTurn: session.pendingTurn,
+    draftHash: session.draftHash,
+    version: session.version,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    expiresAt: session.expiresAt,
+    expired: false,
+  };
+}
 
 interface YouTubeRoundIssue {
   roundIndex: number;
@@ -321,6 +358,9 @@ export function buildServer(
   const youtubeVerifyLimiter = createRateLimiter(300, 60_000);
   const aiGenerateLimiter = createRateLimiter(10, 60_000);
   const aiChatLimiter = createRateLimiter(15, 60_000);
+  // Persistance de conversation : plus fréquente (chargement, sauvegarde par
+  // tour, effacement) mais reste bornée contre les abus.
+  const chatSessionLimiter = createRateLimiter(600, 60_000);
   const tooMany = (res: import('express').Response): void => {
     res.status(429).json({ error: 'too_many_requests', message: 'Trop de tentatives, réessaie dans une minute.' });
   };
@@ -623,6 +663,153 @@ export function buildServer(
     }
   });
 
+  // Une portée `quiz:<id>` n'est accessible qu'au propriétaire du quiz (les
+  // démos sont refusées) ; `draft:<id>` est isolée côté dépôt par ownerId.
+  const canAccessChatScope = async (
+    ownerId: string,
+    scope: string,
+  ): Promise<
+    | { ok: true }
+    | { ok: false; status: 403 | 404; error: string; message: string }
+  > => {
+    if (scope.startsWith('draft:')) return { ok: true };
+    const quizId = scope.slice('quiz:'.length);
+    const quiz = await quizRepo.get(quizId);
+    if (!quiz || quiz.ownerId === null || quiz.ownerId !== ownerId) {
+      if (quiz && quiz.ownerId === null) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'demo_forbidden',
+          message: "La conversation IA d'un quiz de démonstration n'est pas persistée.",
+        };
+      }
+      return {
+        ok: false,
+        status: 404,
+        error: 'not_found',
+        message: 'Quiz introuvable.',
+      };
+    }
+    return { ok: true };
+  };
+
+  const chatSessionUnavailable = (res: import('express').Response): void => {
+    res.status(503).json({
+      error: 'chat_session_unavailable',
+      message: 'La conversation persistée est momentanément indisponible.',
+    });
+  };
+
+  app.get('/api/ai-chat/session', requireAuth, async (req, res) => {
+    if (!chatSessionLimiter(req)) { tooMany(res); return; }
+    const parsed = aiChatScopeSchema.safeParse(req.query.scope);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'invalid_scope',
+        message: parsed.error.issues[0]?.message ?? 'Portée invalide.',
+      });
+      return;
+    }
+    const ownerId = res.locals.userId as string;
+    const scope = parsed.data;
+    try {
+      const access = await canAccessChatScope(ownerId, scope);
+      if (!access.ok) {
+        res.status(access.status).json({ error: access.error, message: access.message });
+        return;
+      }
+      const result = await quizRepo.getAiChatSession(ownerId, scope);
+      res.json(serializeAiChatSession(scope, result.session, result.expired));
+    } catch {
+      chatSessionUnavailable(res);
+    }
+  });
+
+  app.post('/api/ai-chat/session', requireAuth, async (req, res) => {
+    if (!chatSessionLimiter(req)) { tooMany(res); return; }
+    const parsed = aiChatSessionSaveSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'invalid_input',
+        message: parsed.error.issues[0]?.message ?? 'Requête invalide.',
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+    const ownerId = res.locals.userId as string;
+    const { scope, pendingTurn, draftHash, expectedVersion } = parsed.data;
+    try {
+      const access = await canAccessChatScope(ownerId, scope);
+      if (!access.ok) {
+        res.status(access.status).json({ error: access.error, message: access.message });
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const messages = parsed.data.messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        at: m.at ?? nowIso,
+      }));
+      const result = await quizRepo.saveAiChatSession(ownerId, scope, {
+        messages,
+        pendingTurn,
+        draftHash,
+        expectedVersion,
+      });
+      if (result.ok) {
+        res.json(serializeAiChatSession(scope, result.session));
+        return;
+      }
+      if (result.reason === 'version_conflict') {
+        res.status(409).json({
+          error: 'version_conflict',
+          message: 'La conversation a été modifiée dans une autre fenêtre.',
+          session: result.session ? serializeAiChatSession(scope, result.session) : null,
+        });
+        return;
+      }
+      res.status(409).json({
+        error: 'chat_session_limit',
+        message: 'Limite de conversations enregistrées atteinte (20 maximum).',
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'chat_session_limits') {
+        res.status(400).json({
+          error: 'invalid_input',
+          message: 'Conversation trop longue ou message hors limites.',
+        });
+        return;
+      }
+      chatSessionUnavailable(res);
+    }
+  });
+
+  app.delete('/api/ai-chat/session', requireAuth, async (req, res) => {
+    if (!chatSessionLimiter(req)) { tooMany(res); return; }
+    const parsed = aiChatScopeSchema.safeParse(req.query.scope);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'invalid_scope',
+        message: parsed.error.issues[0]?.message ?? 'Portée invalide.',
+      });
+      return;
+    }
+    const ownerId = res.locals.userId as string;
+    const scope = parsed.data;
+    try {
+      const access = await canAccessChatScope(ownerId, scope);
+      if (!access.ok) {
+        res.status(access.status).json({ error: access.error, message: access.message });
+        return;
+      }
+      const deleted = await quizRepo.deleteAiChatSession(ownerId, scope);
+      res.json({ ok: true, deleted, scope });
+    } catch {
+      chatSessionUnavailable(res);
+    }
+  });
+
   app.get('/api/quizzes', requireAuth, async (_req, res) => {
     try {
       res.json({ quizzes: await quizRepo.list(res.locals.userId as string) });
@@ -645,11 +832,18 @@ export function buildServer(
         });
         return;
       }
+      const ownerId = res.locals.userId as string;
       const quiz = await quizRepo.create(
-        res.locals.userId as string,
+        ownerId,
         input.title,
         mapValidatedRounds(input.rounds),
       );
+      // Migration best-effort du fil IA du brouillon vers le quiz enregistré.
+      if (input.aiChatDraftId) {
+        await quizRepo
+          .migrateAiChatSession(ownerId, `draft:${input.aiChatDraftId}`, `quiz:${quiz.id}`)
+          .catch(() => false);
+      }
       res.status(201).json({
         id: quiz.id,
         title: quiz.title,
@@ -720,11 +914,16 @@ export function buildServer(
   });
 
   app.delete('/api/quizzes/:id', requireAuth, async (req, res) => {
-    const ok = await quizRepo.delete(req.params.id, res.locals.userId as string);
+    const ownerId = res.locals.userId as string;
+    const ok = await quizRepo.delete(req.params.id, ownerId);
     if (!ok) {
       res.status(404).json({ error: 'not_found_or_forbidden' });
       return;
     }
+    // Nettoyage best-effort de la conversation IA associée au quiz supprimé.
+    await quizRepo
+      .deleteAiChatSession(ownerId, `quiz:${req.params.id}`)
+      .catch(() => false);
     res.json({ ok: true });
   });
 
