@@ -144,10 +144,17 @@ propositions complètes, précises et reconnaissables (titre entier, jamais un
 sous-titre, un fragment générique ni la partie après « : », « — » ou « - » :
 « Tron : L'héritage », jamais « L'héritage » seul ; « X-Files : Aux frontières
 du réel », jamais « Aux frontières du réel » seul, même avec un suffixe ou un
-artiste dans la réponse révélée), homogènes, distinctes, de longueur comparable et sans ambiguïté pour les
-questions de catégorie film, jeu vidéo, série, œuvre, album, etc. (les titres
-de morceaux restant complets), sans ajouter de garde-fou serveur ni de rejet
-supplémentaire pour ce point, et documenter qu'une manche image est sans audio
+artiste dans la réponse révélée), homogènes, distinctes, de longueur comparable
+et sans ambiguïté pour les questions de catégorie film, jeu vidéo, série,
+œuvre, album, etc. (les titres de morceaux restant complets), et SHALL
+explicitement interdire les propositions ambiguës ou trop proches : jamais deux
+déclinaisons, suites, préquelles, épisodes ou variantes d'une même franchise ni
+un titre et son préfixe/sous-titre (par exemple pas « Tron » et « Tron :
+L'héritage », ni « Star Wars » et « Star Wars, épisode V : L'Empire
+contre-attaque ») ; si la réponse appartient à une franchise, une seule
+proposition de cette franchise (la bonne réponse) et les 3 autres issues
+d'œuvres clairement différentes du même type, sans ajouter de garde-fou serveur
+ni de rejet supplémentaire pour ce point, et documenter qu'une manche image est sans audio
 (conversion d'une manche audio via `replace`, ajout d'image sur manche audio
 refusé). Le prompt système SHALL aussi imposer à l'assistant d'appliquer les
 demandes d'édition légitimes avec les opérations adaptées (notamment

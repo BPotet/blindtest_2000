@@ -76,8 +76,14 @@ entier, jamais un sous-titre, un fragment générique ni la partie après « : �
 « X-Files : Aux frontières du réel », jamais « Aux frontières du réel » seul,
 même avec un suffixe ou un artiste dans la réponse révélée), homogènes, distinctes, de longueur comparable et sans
 ambiguïté pour les questions de catégorie film, jeu vidéo, série, œuvre, album,
-etc. (les titres de morceaux restant complets), sans garde-fou serveur ni rejet
-supplémentaire pour ce point. Le serveur
+etc. (les titres de morceaux restant complets), et SHALL interdire les
+propositions ambiguës ou trop proches : jamais deux déclinaisons, suites,
+préquelles, épisodes ou variantes d'une même franchise ni un titre et son
+préfixe/sous-titre (par exemple pas « Tron » et « Tron : L'héritage », ni
+« Star Wars » et « Star Wars, épisode V : L'Empire contre-attaque ») ; si la
+réponse appartient à une franchise, une seule proposition de cette franchise
+(la bonne réponse) et les 3 autres issues d'œuvres clairement différentes du
+même type, sans garde-fou serveur ni rejet supplémentaire pour ce point. Le serveur
 SHALL ne jamais réécrire la proposition correcte avec `answerLabel` et SHALL
 retirer un éventuel préfixe « Artiste — » laissé par le LLM dans une
 proposition. Aucune URL audio fournie par le LLM n'est utilisée ; en mode image,
@@ -189,7 +195,10 @@ respecter le même contrat QCM strict (question, 4 options distinctes, options
 cohérentes avec la bonne réponse, `correctIndex` valide, `answerLabel` cohérent
 avec le titre, aucun champ audio). Le prompt système dédié SHALL imposer des
 manches image sans fuite de la réponse (l'image ne doit pas contenir le texte de
-la réponse, le titre ni `answerLabel`).
+la réponse, le titre ni `answerLabel`) et SHALL reprendre la consigne de
+propositions distinctes et sans ambiguïté de franchise (pas deux déclinaisons
+d'une même franchise ni un titre et son préfixe/sous-titre, une seule
+proposition de la franchise de la bonne réponse).
 
 Chaque proposition d'image SHALL être vérifiée côté serveur avant d'être
 renvoyée au navigateur :
