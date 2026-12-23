@@ -434,10 +434,16 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   et champs de source audio interdits non vides sur `add`/`replace` restent
   rejetés ; aucun champ audio fourni par le LLM n'est appliqué. Validation zod
   stricte (200 opérations max, soit 2 × 100 manches pour laisser passer une
-  repasse complète ; 4 options distinctes et homogènes en titres seuls
-  sans nom d'artiste pour les ajouts/remplacements audio, `correctIndex` valide,
-  cohérence titre/`answerLabel`, 100 manches max, aucune URL audio fournie par
-  le LLM n'est utilisée). Pour une manche image, le LLM fournit `imageUrl` (URL
+  repasse complète ; pour une question de morceau, 4 options distinctes et
+  homogènes en titres seuls sans nom d'artiste et cohérence titre/`answerLabel` ;
+  pour une question de catégorie — film, série, jeu vidéo, album, personnage,
+  œuvre, artiste, année —, 4 options homogènes du type demandé, cohérentes avec
+  `answerLabel` et sa partie gauche, `answerLabel` contenant aussi le titre du
+  morceau, années à 4 chiffres pour une année, options sans suffixe
+  « Theme »/« OST » ni format « Œuvre — Morceau », et normalisation des
+  métadonnées `title`/`artist` inversées lorsque l'œuvre correspond à la bonne
+  proposition ; `correctIndex` valide, 100 manches max, aucune URL audio fournie
+  par le LLM n'est utilisée). Pour une manche image, le LLM fournit `imageUrl` (URL
   directe http(s) ≤ 500 caractères, alias `image`) ou `imageQuery` (≤ 200
   caractères), `artist` est facultatif, la manche est sans audio (`youtube`
   vide, aucun champ preview) et seuls `imageUrl`/`imageQuery` sont acceptés
@@ -472,7 +478,10 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   (film, série, jeu vidéo, album…) du titre du morceau : pour « De quel film
   provient cette musique ? », les propositions contiennent uniquement le titre
   complet et homogène du film (« Star Wars, épisode V : L'Empire contre-attaque »,
-  jamais « … — The Imperial March » ni le seul sous-titre). Quand l'hôte demande
+  jamais « … — The Imperial March » ni le seul sous-titre) et rappelle de ne
+  jamais inverser `title` (titre du morceau) et `artist` (compositeur) : pour
+  Tenet, `title` « The Plan », `artist` « Ludwig Göransson », `answerLabel`
+  « Tenet — The Plan (Ludwig Göransson) ». Quand l'hôte demande
   de repasser sur toutes les propositions/manches ou de les harmoniser,
   l'assistant examine toutes les manches, renvoie un `update` complet par manche
   concernée (regroupé dans une seule opération par manche ; 200 opérations max,
@@ -543,6 +552,13 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   (film, artiste, année…), les options doivent être du type demandé (années à
   4 chiffres pour une année) ; les options cohérentes avec la question et
   `answerLabel` sont appliquées avec les métadonnées audio/preview conservées.
+  Pour `add`/`replace` d'une question d'œuvre, un candidat cohérent dont
+  `artist` porte le titre de l'œuvre et `title` le morceau suivi du compositeur
+  entre parenthèses (exemple Tenet / « The Plan (Ludwig Göransson) ») voit ses
+  métadonnées normalisées pour la résolution preview/YouTube, tout en conservant
+  les options d'œuvres et `answerLabel` ; les propositions incohérentes (titres
+  de morceaux, suffixe « Theme »/« OST », mauvaise option, `answerLabel` sans
+  titre) restent rejetées en `invalid_candidate_round`.
   Lorsque les propositions sont modifiées, elles doivent rester
   non vides, distinctes et de format homogène ; par défaut (et pour
   `add`/`replace`), ce sont des titres seuls et un éventuel préfixe

@@ -106,10 +106,25 @@ hors bornes, les patchs vides ou invalides, les dépassements de 200 opérations
 et toute valeur non vide de champ de source audio interdite sur `add`/`replace`
 SHALL rester rejetés par le schéma strict ; les champs audio ou inconnus d'un
 `update` ne SHALL jamais être appliqués. Chaque manche ajoutée/remplacée SHALL
-respecter un schéma strict : 4 options distinctes cohérentes et homogènes (en
-mode audio, titres seuls sans nom d'artiste ; l'artiste uniquement dans
-`artist` / `answerLabel`), `correctIndex` entre 0 et 3, `answerLabel` cohérent
-avec le titre, et aucun champ URL supplémentaire non prévu. Une manche image SHALL accepter `imageUrl` (URL
+respecter un schéma strict : 4 options distinctes, `correctIndex` entre 0 et 3,
+et aucun champ URL supplémentaire non prévu. Pour une question sans catégorie
+explicite (« Quel est ce morceau ? »), les options SHALL être des titres de
+morceaux seuls homogènes (l'artiste uniquement dans `artist` / `answerLabel`),
+et la bonne proposition comme `answerLabel` SHALL contenir le titre du morceau.
+Pour une question demandant explicitement une œuvre (film, série, jeu vidéo,
+album, personnage, œuvre) ou un artiste / une année, les 4 options SHALL être
+des réponses homogènes du type demandé (sans format « Œuvre — Morceau », sans
+suffixe « Theme »/« OST », années à 4 chiffres pour une année, sans option
+égale au titre du morceau), la bonne proposition SHALL correspondre à
+`answerLabel` et à sa partie gauche (« Réponse attendue — Titre du morceau »),
+et `answerLabel` SHALL contenir le titre du morceau. Lorsque le LLM inverse les
+métadonnées d'une question d'œuvre (`artist` = titre de l'œuvre, `title` =
+titre du morceau suivi du compositeur entre parenthèses) alors que l'œuvre
+correspond à la bonne proposition, le serveur SHALL normaliser `title` en titre
+du morceau et `artist` en compositeur/interprète avant la résolution audio,
+sans modifier le QCM ni `answerLabel`. Une manche réellement incohérente SHALL
+rester rejetée (`invalid_candidate_round` pour `add`/`replace`,
+`incoherent_round` pour `update`). Une manche image SHALL accepter `imageUrl` (URL
 directe http(s), ≤ 500 caractères, alias `image`), `imageQuery` (recherche
 libre, ≤ 200 caractères), `artist` facultatif, et ne SHALL porter aucun champ
 audio (`youtube` vide, aucun extrait preview) ; une manche image sans au moins
@@ -159,7 +174,12 @@ ou de l'artiste : pour une question sur un film, chaque proposition contient
 uniquement le titre complet et homogène du film, sans suffixe « Theme »/
 « Song »/« OST » ni ajout « — Titre du morceau », `answerLabel` conservant sa
 convention (exemple : « L'Empire contre-attaque » → « Star Wars, épisode V :
-L'Empire contre-attaque », jamais « … — The Imperial March »). Lorsque l'hôte
+L'Empire contre-attaque », jamais « … — The Imperial March »). Le prompt SHALL
+aussi rappeler de ne jamais inverser `title` (titre exact du morceau) et
+`artist` (artiste/compositeur du morceau) pour une question d'œuvre : pour le
+thème du film Tenet, `title` « The Plan », `artist` « Ludwig Göransson »,
+options [« Tenet », « Dunkerque », « Memento », « Insomnia »], `answerLabel`
+« Tenet — The Plan (Ludwig Göransson) ». Lorsque l'hôte
 demande de repasser sur toutes les propositions/manches ou de les harmoniser,
 le prompt SHALL imposer d'examiner toutes les manches et de renvoyer une
 opération `update` complète pour chaque manche concernée, de regrouper les
@@ -506,6 +526,23 @@ conservé.
   affirmation de succès du LLM), `changed` vaut `false` si rien d'autre n'a
   changé et le brouillon existant reste intact ; une demande de même type pour
   film, artiste ou année suit la même règle
+
+#### Scenario: Remplacement cohérent par un thème de film (métadonnées inversées)
+- **WHEN** une réponse LLM contient une opération `replace` (par exemple index
+  12 sur un brouillon de 13 manches) avec `title` « The Plan (Ludwig
+  Göransson) », `artist` « Tenet », `question` « De quel film provient ce
+  thème ? », `options` [« Tenet », « Dunkerque », « Memento », « Insomnia »],
+  `correctIndex` 0 et `answerLabel` « Tenet — The Plan (Ludwig Göransson) »,
+  accompagnée d'autres opérations valides
+- **THEN** les métadonnées sont normalisées (`title` « The Plan », `artist`
+  « Ludwig Göransson ») pour la résolution preview/YouTube, le QCM film et
+  `answerLabel` sont conservés, la manche est remplacée, toutes les opérations
+  de la requête sont appliquées et le brouillon est mis à jour ; les variantes
+  cohérentes (titre sans compositeur, séparateur `-`/`–`, `correctIndex`
+  différent, série ou jeu vidéo) sont également acceptées, tandis que les
+  propositions de titres de morceaux (« Theme »/« OST » ou égales au titre du
+  morceau), une mauvaise option, un `answerLabel` sans titre de morceau ou un
+  format « Œuvre — Morceau » dans les options restent rejetés
 
 #### Scenario: Format homogène alternatif demandé explicitement
 - **WHEN** l'hôte demande explicitement de remplacer les propositions par un
