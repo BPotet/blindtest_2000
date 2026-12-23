@@ -1291,33 +1291,33 @@ describe('QuizGenerator — manches image sans audio', () => {
     expect(result.sources).toEqual({ preview: 0, youtube: 0, image: 1 });
   });
 
-  it('écarte les manches image invalides, sans image ou introuvables avec des raisons honnêtes', async () => {
+  it('conserve les manches image introuvables sans image (imageMissing) et écarte les manches invalides', async () => {
     const llmFetch = vi.fn(async () =>
       llmReply(
         envelope([
           // Aucun champ image alors que le mode image l'exige.
           imageCandidate({ imageUrl: undefined }),
-          // URL directe inaccessible (404).
+          // URL directe inaccessible (404) : QCM valide conservé sans image.
           imageCandidate({
             title: 'Louvre',
             imageUrl: 'https://images.test/missing.png',
             options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
             answerLabel: 'Paris — Louvre',
           }),
-          // URL bloquée par l'anti-SSRF.
+          // URL bloquée par l'anti-SSRF : QCM valide conservé sans image.
           imageCandidate({
             title: 'Versailles',
             imageUrl: 'http://127.0.0.1/secret.png',
             options: ['Versailles', 'Louvre', 'Orsay', 'Pompidou'],
             answerLabel: 'Versailles — Versailles',
           }),
-          // QCM incohérent (options dupliquées).
+          // QCM incohérent (options dupliquées) : écarté avant toute résolution réseau.
           imageCandidate({
             title: 'Notre-Dame',
             options: ['Notre-Dame', 'Notre-Dame', 'Louvre', 'Orsay'],
             answerLabel: 'Paris — Notre-Dame',
           }),
-          // answerLabel incohérent avec le titre.
+          // answerLabel incohérent avec le titre : écarté avant toute résolution réseau.
           imageCandidate({
             title: 'Arc de Triomphe',
             options: ['Arc de Triomphe', 'Louvre', 'Orsay', 'Pompidou'],
@@ -1351,24 +1351,47 @@ describe('QuizGenerator — manches image sans audio', () => {
       maxRetries: 0,
     });
 
-    const failure = await generator
-      .generate({ theme: 'Monuments', count: 1, mediaMode: 'image' })
-      .catch((err) => err);
-    expect(failure).toBeInstanceOf(NoRoundsGeneratedError);
-    expect(failure).toMatchObject({
-      name: 'NoRoundsGeneratedError',
-      message: "Aucune manche image n'a pu être associée à une image vérifiée.",
+    const result = await generator.generate({ theme: 'Monuments', count: 5, mediaMode: 'image' });
+    expect(result.count).toBe(2);
+    expect(result.rounds).toHaveLength(2);
+    expect(result.rounds[0]).toMatchObject({
+      youtube: '',
+      imageMissing: true,
+      question: 'Quel monument est représenté ?',
+      options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Louvre',
     });
-    const skipped = (failure as NoRoundsGeneratedError).skipped;
-    expect(skipped.map((entry) => entry.reason)).toEqual([
+    expect(result.rounds[0].image).toBeUndefined();
+    expect(result.rounds[1]).toMatchObject({
+      youtube: '',
+      imageMissing: true,
+      options: ['Versailles', 'Louvre', 'Orsay', 'Pompidou'],
+      answerLabel: 'Versailles — Versailles',
+    });
+    expect(result.rounds[1].image).toBeUndefined();
+    expect(result.sources).toEqual({ preview: 0, youtube: 0, image: 0 });
+    expect(result.missingImages).toEqual([
+      {
+        title: 'Louvre',
+        artist: 'Paris',
+        detail: expect.stringMatching(/HTTP 404/),
+        failureCode: 'unreachable',
+        roundIndex: 0,
+      },
+      {
+        title: 'Versailles',
+        artist: 'Paris',
+        detail: expect.stringMatching(/refusée/),
+        failureCode: 'blocked_url',
+        roundIndex: 1,
+      },
+    ]);
+    expect(result.skipped.map((entry) => entry.reason)).toEqual([
       'invalid_llm_round',
-      'image_unavailable',
-      'image_unavailable',
       'invalid_llm_round',
       'invalid_llm_round',
     ]);
-    expect(skipped[1].detail).toMatch(/HTTP 404/);
-    expect(skipped[2].detail).toMatch(/refusée/);
     // Une seule requête image (l'URL publique) : la manche sans image et l'URL bloquée ne déclenchent rien.
     expect(imageFetch).toHaveBeenCalledTimes(1);
     expect(previewFetchMock).not.toHaveBeenCalled();

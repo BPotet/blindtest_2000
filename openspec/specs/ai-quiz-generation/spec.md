@@ -7,9 +7,13 @@ visuelles sans audio en mode image (`mediaMode: "image"`). En mode audio, le
 serveur vérifie chaque candidat contre les extraits officiels iTunes/Deezer
 (prioritaires) avant de basculer, en dernier recours, sur une recherche
 YouTube. En mode image, chaque image proposée (URL directe ou recherche libre)
-est vérifiée par un résolveur sûr avant de retenir la manche. Le résultat est un
-brouillon éditable dans le constructeur existant — aucune manche sans source
-audio vérifiée (mode audio) ou sans image vérifiée (mode image) n'est produite._
+est vérifiée par un résolveur sûr avant d'être renseignée ; si aucune image sûre
+n'est trouvée après toutes les tentatives, la manche au QCM valide est
+**conservée sans image** (`imageMissing: true`, signalée dans `missingImages` et
+affichée avec un badge/avertissement « Image manquante » dans l'éditeur) pour
+être complétée ou enregistrée sans image. Le résultat est un brouillon éditable
+dans le constructeur existant — aucune manche sans source audio vérifiée (mode
+audio) ni aucune URL d'image non vérifiée (mode image) n'est produite._
 
 ## Requirements
 
@@ -30,8 +34,10 @@ et `/api/register` sans jamais exposer la clé.
 - **THEN** l'endpoint renvoie un titre, les manches résolues (`rounds`), le
   `mediaMode` effectif, la source de chaque manche (`preview`, `youtube` ou
   `image`), le récapitulatif `sources` (`{ preview, youtube }`, avec `image`
-  uniquement quand au moins une image est retenue) et les propositions écartées
-  avec leur raison (`skipped`)
+  en mode image, comptant les seules images vérifiées), les propositions
+  écartées avec leur raison (`skipped`) et les manches conservées sans image
+  (`missingImages`: titre, artiste, détail contrôlé, `failureCode` et
+  `roundIndex` 0-based) quand la résolution d'image a échoué
 
 #### Scenario: Fonctionnalité indisponible sans clé
 - **WHEN** `OPENAI_API_KEY` n'est pas défini
@@ -76,8 +82,9 @@ SHALL ne jamais réécrire la proposition correcte avec `answerLabel` et SHALL
 retirer un éventuel préfixe « Artiste — » laissé par le LLM dans une
 proposition. Aucune URL audio fournie par le LLM n'est utilisée ; en mode image,
 seules les propositions d'image (`imageUrl`, alias `image`, ou `imageQuery`)
-strictement vérifiées par le résolveur sûr décrit ci-dessous peuvent être
-retenues.
+qui passent le résolveur sûr décrit ci-dessous sont renseignées dans `image` :
+une proposition d'image introuvable ou refusée au QCM valide conserve la manche
+sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
 
 #### Scenario: Réponse JSON valide
 - **WHEN** le LLM renvoie un JSON conforme (même entouré de balises de code)
@@ -211,21 +218,31 @@ renvoyée au navigateur :
   (`rate_limited`) d'une absence de résultat (`no_result`) dans ses détails
   contrôlés.
 
-Une image introuvable, non-image, trop volumineuse, en timeout, limitée par le
-fournisseur ou refusée par l'anti-SSRF SHALL faire écarter la manche avec
-`reason: "image_unavailable"`, un `detail` contrôlé et un code d'échec
-(`failureCode`, par exemple `rate_limited` ou `no_result`) ; le brouillon reste
-inchangé pour cette manche. Le prompt image SHALL demander des `imageQuery`
-courtes et simples (2 à 5 mots, sans réalisateur ni année ni ponctuation
-complexe, par exemple « Terminator film »). En mode
-image, aucune API audio (preview/YouTube) n'est appelée et une manche retenue
-porte `youtube: ""`, `image: "<url vérifiée>"`, aucun `audioSource` ni champ
-`preview*`. `sources` vaut `{ preview: 0, youtube: 0, image: n }` avec `image`
-présent seulement si `n > 0`. Si aucune manche image n'a pu être associée à une
-image vérifiée, l'endpoint SHALL répondre 422 `no_rounds_generated` avec un
-message dédié indiquant qu'aucune manche image n'a pu être associée à une image
-vérifiée, sans renvoyer de manche non vérifiée. En mode audio (défaut), toute
-proposition comportant un champ image SHALL être écartée comme
+Une manche image dont le QCM est valide et qui fournit au moins un champ image
+SHALL être conservée même si l'image reste introuvable, non-image, trop
+volumineuse, en timeout, limitée par le fournisseur ou refusée par l'anti-SSRF :
+la manche est renvoyée avec son QCM complet (question, 4 options, `correctIndex`,
+`answerLabel`, titre/artiste), SANS champ `image` et avec `imageMissing: true`,
+et l'échec est signalé dans `missingImages` (`title`, `artist`, `detail`
+contrôlé, `failureCode` distinguant par exemple `rate_limited`, `no_result`,
+`blocked_url`, `timeout` et `roundIndex` 0-based) ainsi que dans les logs. Elle
+n'est pas ajoutée à `skipped` comme `image_unavailable` et le brouillon n'est
+jamais bloqué : l'admin peut ajouter/modifier l'image plus tard dans l'éditeur
+ou enregistrer la manche sans image (quiz pur). Seules les propositions dont
+le QCM est invalide, sans champ image ou en doublon restent écartées
+(`invalid_llm_round`, `duplicate`) — le QCM étant validé avant toute résolution
+réseau inutile. Le prompt image SHALL demander des `imageQuery` courtes et
+simples (2 à 5 mots, sans réalisateur ni année ni ponctuation complexe, par
+exemple « Terminator film »). En mode image, aucune API audio (preview/YouTube)
+n'est appelée et une manche avec image vérifiée porte `youtube: ""`, `image:
+"<url vérifiée>"`, aucun `audioSource` ni champ `preview*` ; une manche sans
+image sûre porte `youtube: ""`, `imageMissing: true` et aucun champ
+`audioSource`/`preview*`. `sources` vaut `{ preview: 0, youtube: 0, image: n }`
+(où `n` est le nombre d'images vérifiées, éventuellement 0). L'endpoint SHALL
+répondre 422 `no_rounds_generated` uniquement si aucune manche image valide n'a
+pu être produite (par exemple tous les QCM invalides ou aucun candidat), sans
+jamais renvoyer de manche avec une image non vérifiée. En mode audio (défaut),
+toute proposition comportant un champ image SHALL être écartée comme
 `invalid_llm_round` sans appel au résolveur d'images.
 
 #### Scenario: Manche image vérifiée sans audio
@@ -235,15 +252,16 @@ proposition comportant un champ image SHALL être écartée comme
   `youtube: ""`, `image`, les 4 options et `answerLabel` cohérents, sans aucun
   appel preview/YouTube ni métadonnée audio, et `sources.image` est incrémenté
 
-#### Scenario: Image refusée ou indisponible
+#### Scenario: Image refusée ou indisponible conservée sans image
 - **WHEN** l'image est introuvable, n'est pas de type `image/*`, dépasse 5 Mo,
   dépasse le timeout, est temporairement limitée par le fournisseur ou cible
-  une adresse locale/privée/métadonnées cloud
-- **THEN** la manche est écartée avec `reason: "image_unavailable"`, un détail
-  contrôlé et un `failureCode` distinguant notamment `rate_limited` de
-  `no_result` ; si aucune image n'est vérifiée, l'endpoint répond 422
-  `no_rounds_generated` avec le message dédié et aucune manche image n'est
-  renvoyée
+  une adresse locale/privée/métadonnées cloud, avec un QCM valide
+- **THEN** la manche est conservée sans image (`imageMissing: true`, aucun
+  champ `image`) avec son QCM complet, l'échec est listé dans `missingImages`
+  avec un détail contrôlé, `failureCode` et `roundIndex`, `skipped` ne la
+  contient pas, `sources.image` ne la compte pas et l'endpoint répond 200 ;
+  l'éditeur affiche un badge/avertissement « Image manquante » non bloquant et
+  permet d'ajouter l'image ou d'enregistrer la manche sans image
 
 #### Scenario: Recherche d'image fiabilisée malgré 429 et requêtes complexes
 - **WHEN** le fournisseur répond HTTP 429 (avec ou sans `Retry-After`), HTTP
@@ -253,9 +271,10 @@ proposition comportant un champ image SHALL être écartée comme
   bornée avec backoff (et `Retry-After`), essaie les variantes simplifiées
   (titre seul puis `titre film`) et bascule sur Wikimedia Commons/Openverse
   selon le fournisseur en échec, avec cache et quarantaine temporaire ; si une
-  image sûre est finalement trouvée la manche est retenue, sinon elle est
-  écartée avec un détail contrôlé sans jamais contourner l'anti-SSRF, le
-  contrôle de type ou la limite de taille
+  image sûre est finalement trouvée la manche porte `image`, sinon la manche
+  est conservée sans image avec `imageMissing: true` et un détail contrôlé
+  (`failureCode`) sans jamais contourner l'anti-SSRF, le contrôle de type ou la
+  limite de taille
 
 #### Scenario: Mode audio rétrocompatible
 - **WHEN** la requête omet `mediaMode` ou fournit `mediaMode: "audio"` et que le
@@ -277,7 +296,17 @@ extrait officiel ou lien YouTube et sources/lecture en mode audio ; champ Image
 `.r-img`, aperçu `.r-img-preview` avec texte alternatif, question, options et
 réponse en mode image) sans enregistrer automatiquement, afin que l'hôte
 relise/ajuste puis enregistre via le flux `POST /api/quizzes` existant (qui
-persiste `imageUrl` et aucun champ audio/preview pour une manche image).
+persiste `imageUrl` et aucun champ audio/preview pour une manche image). Une
+manche `imageMissing` SHALL être pré-remplie avec son QCM complet, le champ
+Image vidé, le volet Image ouvert, un badge visible dans le rail
+(« Image manquante »), une pastille/avertissement dans le volet d'édition
+(« ⚠ Image manquante » / texte non bloquant), sans bloquer l'enregistrement ;
+saisir une URL d'image `http(s)` valide retire immédiatement le badge et
+l'avertissement. Le résumé de génération et la note du brouillon SHALL indiquer
+le nombre d'images vérifiées et, le cas échéant, les numéros des manches sans
+image (`N image(s) manquante(s) (manche(s) …)`) ; l'enregistrement d'une manche
+sans image reste autorisé, avec un toast d'avertissement listant les manches
+concernées et une manche persistée sans `imageUrl` (quiz pur jouable).
 
 #### Scenario: Parcours de génération vers l'éditeur
 - **WHEN** l'hôte saisit un thème et lance la génération
@@ -289,10 +318,22 @@ persiste `imageUrl` et aucun champ audio/preview pour une manche image).
 - **WHEN** l'hôte choisit « Images sans audio », saisit un thème et lance la
   génération
 - **THEN** la requête porte `mediaMode: "image"`, le résumé indique les images
-  vérifiées/écartées, le constructeur s'ouvre avec le champ Image
-  (`.r-img`), l'aperçu (`.r-img-preview`), les 4 options et la réponse de chaque
-  manche image sans extrait audio, et l'enregistrement persiste `imageUrl` sans
-  `audioSource` ni champ preview
+  vérifiées et les images manquantes avec leurs numéros de manche, le
+  constructeur s'ouvre avec le champ Image (`.r-img`), l'aperçu
+  (`.r-img-preview`), les 4 options et la réponse de chaque manche image sans
+  extrait audio, et l'enregistrement persiste `imageUrl` sans `audioSource` ni
+  champ preview
+
+#### Scenario: Manche sans image (imageMissing) éditée ou enregistrée sans blocage
+- **WHEN** la génération renvoie une ou plusieurs manches `imageMissing` (image
+  introuvable après retries) et l'hôte complète l'une dans l'éditeur ou
+  enregistre en laissant une manche sans image
+- **THEN** chaque manche concernée affiche un badge « Image manquante » dans le
+  rail et une pastille/avertissement dans le volet, la saisie manuelle d'une
+  URL d'image valide retire immédiatement badge et avertissement, la barre
+  d'enregistrement signale l'avertissement sans bloquer, et l'enregistrement
+  aboutit (201) en persistant les images saisies et une manche sans `imageUrl`
+  pour celles restées vides, avec un toast mentionnant la manche manquante
 
 #### Scenario: Erreur de génération
 - **WHEN** l'API renvoie une erreur (503, 422, 502, réseau)

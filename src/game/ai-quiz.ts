@@ -99,6 +99,12 @@ export interface GeneratedRound {
   youtube: string;
   /** Indice visuel d'une manche image (sans audio). */
   image?: string;
+  /**
+   * Manche image conservée sans image : toutes les tentatives de résolution ont
+   * échoué. L'admin peut compléter l'image dans l'éditeur, ou enregistrer la
+   * manche telle quelle (avertissement non bloquant).
+   */
+  imageMissing?: boolean;
   audioSource?: 'preview' | 'youtube';
   previewProvider?: PreviewProvider;
   previewProviderId?: string;
@@ -134,6 +140,21 @@ export interface SkippedCandidate {
   roundIndex?: number;
 }
 
+/**
+ * Échec de résolution d'image sur une manche finalement conservée sans image
+ * (`imageMissing: true`). Sert aux logs détaillés et au message du chat, sans
+ * écarter la manche du brouillon.
+ */
+export interface MissingImage {
+  title: string;
+  artist: string;
+  detail: string;
+  /** Code technique d'échec (`rate_limited`, `no_result`, `timeout`, etc.). */
+  failureCode?: string;
+  /** Index 0-based de la manche concernée dans le brouillon. */
+  roundIndex?: number;
+}
+
 export interface GenerateQuizInput {
   theme: string;
   count?: number;
@@ -153,6 +174,8 @@ export interface GenerateQuizResult {
   count: number;
   rounds: GeneratedRound[];
   skipped: SkippedCandidate[];
+  /** Manches conservées sans image après échec de résolution (avertissement non bloquant). */
+  missingImages: MissingImage[];
   sources: { preview: number; youtube: number; image?: number };
 }
 
@@ -1325,8 +1348,11 @@ export async function resolveGeneratedCandidate(params: {
 /**
  * Valide et résout une manche image sans audio proposée par le LLM. L'image est
  * résolue côté serveur (URL directe vérifiée ou recherche libre) ; aucune
- * preview audio ni recherche YouTube n'est déclenchée. En cas d'échec, la
- * manche est écartée avec une raison honnête (`image_unavailable`).
+ * preview audio ni recherche YouTube n'est déclenchée. Si l'image reste
+ * introuvable/refusée après toutes les tentatives, la manche est CONSERVÉE sans
+ * image (`imageMissing: true`) avec son QCM complet et un détail d'échec
+ * (`imageFailure`) pour les logs et le message du chat : l'admin pourra ajouter
+ * ou modifier l'image dans l'éditeur.
  */
 export async function resolveGeneratedImageCandidate(params: {
   candidate: LlmCandidate;
@@ -1335,7 +1361,7 @@ export async function resolveGeneratedImageCandidate(params: {
   used?: UsedTrackRegistry;
   /** Callback de diagnostic (tentatives de validation d'image et statuts). */
   onAttempt?: (attempt: ResolutionAttempt) => void;
-}): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate }> {
+}): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate; imageFailure?: MissingImage }> {
   const { candidate, imageResolver, durationSeconds, used } = params;
   const base = { title: candidate.title, artist: candidate.artist };
   const notify = (attempt: ResolutionAttempt) => {
@@ -1377,30 +1403,8 @@ export async function resolveGeneratedImageCandidate(params: {
       skip: { ...base, reason: 'duplicate', detail: 'Ce sujet est déjà dans le quiz.' },
     };
   }
-  const resolved = await imageResolver.resolve({
-    ...spec,
-    title: candidate.title,
-    ...(candidate.artist ? { artist: candidate.artist } : {}),
-  });
-  notify({
-    stage: 'image_validate',
-    attempt: 1,
-    maxAttempts: 1,
-    status: resolved.ok ? 'accepted' : 'rejected',
-    method: spec.url ? 'url' : 'query',
-    code: resolved.ok ? 'ok' : resolved.reason,
-    ...(resolved.ok ? {} : { reason: resolved.reason, detail: boundedExcerpt(resolved.detail, 240) }),
-  });
-  if (!resolved.ok) {
-    return {
-      skip: {
-        ...base,
-        reason: 'image_unavailable',
-        detail: resolved.detail,
-        failureCode: resolved.reason,
-      },
-    };
-  }
+  // Le QCM est validé AVANT la résolution réseau : une proposition invalide
+  // reste écartée et ne consomme pas d'appels fournisseurs inutiles.
   const validation = validateCandidateQcm(candidate);
   if (!validation.ok) {
     return {
@@ -1431,7 +1435,40 @@ export async function resolveGeneratedImageCandidate(params: {
       },
     };
   }
+  const resolved = await imageResolver.resolve({
+    ...spec,
+    title: candidate.title,
+    ...(candidate.artist ? { artist: candidate.artist } : {}),
+  });
+  notify({
+    stage: 'image_validate',
+    attempt: 1,
+    maxAttempts: 1,
+    status: resolved.ok ? 'accepted' : 'rejected',
+    method: spec.url ? 'url' : 'query',
+    code: resolved.ok ? 'ok' : resolved.reason,
+    ...(resolved.ok ? {} : { reason: resolved.reason, detail: boundedExcerpt(resolved.detail, 240) }),
+  });
   if (used && trackKey) used.selectedTrackKeys.add(trackKey);
+  if (!resolved.ok) {
+    return {
+      round: {
+        youtube: '',
+        imageMissing: true,
+        startSeconds: 0,
+        durationSeconds,
+        question: candidate.question,
+        options,
+        correctIndex: candidate.correctIndex,
+        answerLabel,
+      },
+      imageFailure: {
+        ...base,
+        detail: resolved.detail,
+        failureCode: resolved.reason,
+      },
+    };
+  }
   return {
     round: {
       youtube: '',
@@ -1524,6 +1561,7 @@ export class QuizGenerator {
 
     const rounds: GeneratedRound[] = [];
     const skipped: SkippedCandidate[] = [];
+    const missingImages: MissingImage[] = [];
     const triedCandidateKeys = new Set<string>();
     const used = {
       selectedPreviewIds: new Set<string>(),
@@ -1605,7 +1643,11 @@ export class QuizGenerator {
           ).slice(0, 100),
         );
 
-        const resolved =
+        const resolved: {
+          round?: GeneratedRound;
+          skip?: SkippedCandidate;
+          imageFailure?: MissingImage;
+        } =
           mediaMode === 'image'
             ? await resolveGeneratedImageCandidate({
                 candidate,
@@ -1625,7 +1667,12 @@ export class QuizGenerator {
           skipped.push(resolved.skip);
           continue;
         }
-        if (resolved.round) rounds.push(resolved.round);
+        if (resolved.round) {
+          rounds.push(resolved.round);
+          if (resolved.imageFailure) {
+            missingImages.push({ ...resolved.imageFailure, roundIndex: rounds.length - 1 });
+          }
+        }
       }
     }
 
@@ -1633,7 +1680,7 @@ export class QuizGenerator {
       throw new NoRoundsGeneratedError(
         skipped,
         mediaMode === 'image'
-          ? "Aucune manche image n'a pu être associée à une image vérifiée."
+          ? "Aucune manche image n'a pu être générée."
           : undefined,
       );
     }
@@ -1654,6 +1701,7 @@ export class QuizGenerator {
       count: rounds.length,
       rounds,
       skipped,
+      missingImages,
       sources,
     };
   }

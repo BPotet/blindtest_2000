@@ -586,21 +586,53 @@ describe('Génération IA — serveur configuré (mode image)', () => {
     expect(loaded.rounds[0].previewProvider).toBeUndefined();
   });
 
-  it('répond 422 quand aucune image n’est vérifiable, avec skip image_unavailable et sans appel image bloqué', async () => {
+  it('conserve une manche image non vérifiable sans image (imageMissing) et sans appel image bloqué', async () => {
     llmMode = 'image_unavailable';
     const res = await generate({ theme: 'Monuments', mediaMode: 'image', count: 1 });
-    expect(res.status).toBe(422);
+    expect(res.status).toBe(200);
     const body = (await res.json()) as any;
-    expect(body.error).toBe('no_rounds_generated');
-    expect(body.message).toMatch(/image/i);
-    expect(body.rounds).toBeUndefined();
-    expect(body.skipped).toContainEqual(
+    expect(body.rounds).toHaveLength(1);
+    expect(body.rounds[0]).toMatchObject({
+      youtube: '',
+      imageMissing: true,
+      question: 'Quel monument est représenté ?',
+      options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+      correctIndex: 0,
+      answerLabel: 'Paris — Tour Eiffel',
+    });
+    expect(body.rounds[0].image).toBeUndefined();
+    expect(body.sources).toEqual({ preview: 0, youtube: 0, image: 0 });
+    expect(body.skipped).toEqual([]);
+    expect(body.missingImages).toEqual([
       expect.objectContaining({
         title: 'Tour Eiffel',
-        reason: 'image_unavailable',
         detail: expect.stringMatching(/refusée/),
+        failureCode: 'blocked_url',
+        roundIndex: 0,
       }),
-    );
+    ]);
     expect(imageFetch).not.toHaveBeenCalled();
+
+    // La manche conservée sans image reste enregistrable telle quelle (image facultative).
+    const saved = await fetch(`http://localhost:${port}/api/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        title: 'Monuments sans image',
+        rounds: [
+          {
+            youtube: '',
+            image: '',
+            startSeconds: 0,
+            durationSeconds: 12,
+            question: body.rounds[0].question,
+            options: body.rounds[0].options,
+            correctIndex: 0,
+            answerLabel: body.rounds[0].answerLabel,
+          },
+        ],
+      }),
+    });
+    expect(saved.status).toBe(201);
   });
 });
