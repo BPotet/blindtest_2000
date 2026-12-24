@@ -2567,7 +2567,9 @@
     if (themeHint) {
       themeHint.textContent = mediaMode === 'image'
         ? "Les manches sont conservées même si une image reste introuvable : un badge « Image manquante » te permet de la compléter dans l'éditeur. Rien n'est enregistré sans ta relecture."
-        : "Aucune manche n'est créée sans extrait audio vérifié : les morceaux introuvables sont signalés à la place. Rien n'est enregistré sans ta relecture.";
+        : song
+          ? "Format conseillé : « Titre — Artiste » (ex. Take On Me — a-ha). Le serveur identifie la chanson dans le catalogue (iTunes/Deezer) pour guider l'IA vers des morceaux proches, puis l'écarte des manches : aucune manche n'est créée sans extrait audio vérifié, rien n'est enregistré sans ta relecture."
+          : "Aucune manche n'est créée sans extrait audio vérifié : les morceaux introuvables sont signalés à la place. Rien n'est enregistré sans ta relecture.";
     }
     const durationLabel = $('#ai-duration-label');
     if (durationLabel) {
@@ -2581,6 +2583,7 @@
     if (reason === 'youtube_failed') return 'recherche YouTube en échec';
     if (reason === 'youtube_unavailable') return 'vidéo YouTube indisponible ou non vérifiée';
     if (reason === 'no_audio_source') return 'aucun extrait vérifié';
+    if (reason === 'reference_excluded') return 'chanson de référence exclue';
     if (reason === 'image_unavailable') return 'image indisponible';
     return 'écarté';
   }

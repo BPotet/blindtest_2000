@@ -59,9 +59,11 @@ import {
 } from './game/youtube-import';
 import {
   QuizGenerator,
+  createAiQuizConsoleLogger,
   resolveAiGenerationConfig,
   LLMGenerationError,
   NoRoundsGeneratedError,
+  type QuizGenerationLogger,
   type YouTubeSearcher,
 } from './game/ai-quiz';
 import { AiQuizChat, EmptyPlaylistError } from './game/ai-quiz-chat';
@@ -289,6 +291,8 @@ export function buildServer(
     imageLookup?: (hostname: string) => Promise<Array<{ address: string; family?: number }>>;
     /** Logger structuré des diagnostics du chat IA (défaut : console JSON Render). */
     aiChatLogger?: AiChatLogger;
+    /** Logger structuré des diagnostics de génération IA (défaut : console [ai-quiz]). */
+    aiQuizLogger?: QuizGenerationLogger;
   } = {},
 ): BuiltServer {
   const app = express();
@@ -338,6 +342,8 @@ export function buildServer(
       fetchFn: opts.imageFetch,
       lookupFn: opts.imageLookup,
     });
+  const aiQuizLogger: QuizGenerationLogger =
+    opts.aiQuizLogger ?? createAiQuizConsoleLogger();
   const aiGeneratorOptions = aiConfig.enabled && aiConfig.apiKey
     ? {
         apiKey: aiConfig.apiKey,
@@ -349,6 +355,7 @@ export function buildServer(
         youtubeSearch,
         youtubeValidator,
         imageResolver,
+        logger: aiQuizLogger,
       }
     : null;
   const quizGenerator = aiGeneratorOptions ? new QuizGenerator(aiGeneratorOptions) : null;

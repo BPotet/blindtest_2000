@@ -112,6 +112,12 @@ const draftResponse = {
       reason: 'no_audio_source',
       detail: 'Aucun extrait officiel ni vidéo YouTube fiable trouvé.',
     },
+    {
+      title: 'Take On Me',
+      artist: 'a-ha',
+      reason: 'reference_excluded',
+      detail: 'La chanson de référence sert de point de départ et ne peut pas être une manche du quiz.',
+    },
   ],
   rounds: [
     {
@@ -173,10 +179,12 @@ test('génère un brouillon IA éditable (preview + YouTube), l écoute et l enr
   expect(capturedPayload).toBeNull();
   await expect(page.locator('#builder')).toBeHidden();
 
-  // Mode « chanson de référence » : libellé et placeholder adaptés.
+  // Mode « chanson de référence » : libellé, placeholder et aide adaptés.
   await page.selectOption('#ai-mode', 'song');
   await expect(page.locator('#ai-theme-label')).toHaveText('Chanson de référence');
   await expect(page.locator('#ai-theme')).toHaveAttribute('placeholder', /Bohemian Rhapsody/);
+  await expect(page.locator('#ai-theme-hint')).toContainText('Titre — Artiste');
+  await expect(page.locator('#ai-theme-hint')).toContainText('catalogue');
   await page.fill('#ai-theme', 'Take On Me — a-ha');
   await page.selectOption('#ai-count', '5');
   await page.fill('#ai-duration', '15');
@@ -202,6 +210,7 @@ test('génère un brouillon IA éditable (preview + YouTube), l écoute et l enr
   await expect(page.locator('#ai-result')).toContainText('1 extrait officiel');
   await expect(page.locator('#ai-result')).toContainText('1 via YouTube');
   await expect(page.locator('#ai-result')).toContainText('Morceau X — Artiste Y (aucun extrait vérifié)');
+  await expect(page.locator('#ai-result')).toContainText('Take On Me — a-ha (chanson de référence exclue)');
   await expect(page.locator('#run-ai-generate')).toBeEnabled();
   await expect(page.locator('#run-ai-generate')).toHaveText('✨ Générer le quiz');
   await expect(page.locator('#ai-status')).toHaveText('');
