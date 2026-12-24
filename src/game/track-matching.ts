@@ -224,6 +224,24 @@ export interface TrackQueryStep {
 }
 
 /**
+ * Requête Deezer structurée de secours (`track:"…" artist:"…"`). La recherche
+ * libre reste prioritaire car la syntaxe avancée n'est pas fiable pour tous
+ * les titres (ex. « Formidable » / Stromae renvoie vide en structuré) ; cette
+ * forme sert uniquement de complément quand la recherche libre ne donne rien.
+ */
+export function buildDeezerStructuredQuery(title: string, artist: string): string | undefined {
+  const clean = (value: string) =>
+    String(value ?? '')
+      .replace(/"/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const cleanTitle = clean(canonicalTrackTitle(title) || title);
+  const cleanArtist = clean(simplifyArtistName(artist) || artist);
+  if (!cleanTitle || !cleanArtist) return undefined;
+  return `track:"${cleanTitle}" artist:"${cleanArtist}"`.slice(0, 160);
+}
+
+/**
  * Plan borné de requêtes catalogue pour un candidat : requête complète d'abord
  * (cas courant, un seul appel), puis titre nettoyé et artiste simplifié, titre
  * seul, et miroirs Deezer explicites pour ne pas rester bloqué sur des

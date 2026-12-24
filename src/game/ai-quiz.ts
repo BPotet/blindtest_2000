@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { PreviewService, normalizePreviewText } from './previews';
+import {
+  PreviewService,
+  PreviewUnavailableError,
+  normalizePreviewText,
+} from './previews';
 import { cleanTitle, type YouTubeSearchResult } from './youtube-import';
 import { ImageResolver } from './images';
 import type { YouTubeValidator } from './youtube-availability';
@@ -16,6 +20,7 @@ import {
 } from './ai-round-coherence';
 import {
   artistMatches,
+  buildDeezerStructuredQuery,
   buildTrackQueryPlan,
   canonicalTrackTitle,
   previewMatchesCandidate,
@@ -1964,6 +1969,14 @@ export interface ResolutionAttempt {
   resultsCount?: number;
   matchingCount?: number;
   method?: string;
+  /** Statut HTTP du fournisseur en cas d'erreur (ex. 403, 429, 500, 200 erreur JSON). */
+  httpStatus?: number;
+  /** Code d'erreur applicatif du fournisseur (ex. code Deezer 4 = quota). */
+  providerCode?: string | number;
+  /** Erreur considérée comme réessayable par le résolveur. */
+  retryable?: boolean;
+  /** Détail par fournisseur quand l'étape auto interroge iTunes puis Deezer (aplati pour les logs). */
+  providerErrors?: string;
 }
 
 function summarizePreviewFailureCode(attempts: ResolutionAttempt[]): string | undefined {
@@ -2028,6 +2041,7 @@ export async function resolveGeneratedCandidate(params: {
   // résultats non pertinents non vides qui bloqueraient le repli automatique.
   // Les variantes restantes partent en parallèle pour borner la latence.
   const queryPlan: TrackQueryStep[] = buildTrackQueryPlan(candidate.title, candidate.artist);
+  const deezerStructuredQuery = buildDeezerStructuredQuery(candidate.title, candidate.artist);
   let previewError = false;
   const runPlanStep = async (
     plan: TrackQueryStep,
@@ -2038,20 +2052,46 @@ export async function resolveGeneratedCandidate(params: {
       attemptResults = await previewService.search(
         plan.query,
         12,
-        plan.provider ? { provider: plan.provider } : {},
+        plan.provider
+          ? {
+              provider: plan.provider,
+              ...(plan.provider === 'deezer' && deezerStructuredQuery
+                ? { deezerStructuredQuery }
+                : {}),
+            }
+          : {},
       );
     } catch (err) {
       previewError = true;
+      const unavailable = err instanceof PreviewUnavailableError ? err : undefined;
       notify({
         stage: 'preview_search',
         attempt: queryIndex + 1,
         maxAttempts: queryPlan.length,
         status: 'error',
         query: plan.query,
-        provider: plan.provider ?? 'auto',
+        provider: unavailable?.provider ?? plan.provider ?? 'auto',
         code: 'provider_error',
         reason: 'provider_error',
         detail: boundedExcerpt(err instanceof Error ? err.message : String(err), 240),
+        ...(unavailable?.httpStatus !== undefined ? { httpStatus: unavailable.httpStatus } : {}),
+        ...(unavailable?.providerCode !== undefined
+          ? { providerCode: unavailable.providerCode }
+          : {}),
+        ...(unavailable?.retryable !== undefined ? { retryable: unavailable.retryable } : {}),
+        ...(unavailable?.providerErrors?.length
+          ? {
+              providerErrors: unavailable.providerErrors
+                .map((info) => {
+                  const status = info.httpStatus !== undefined ? ` HTTP ${info.httpStatus}` : '';
+                  const code =
+                    info.providerCode !== undefined ? ` (code ${info.providerCode})` : '';
+                  return `${info.provider}${status}: ${info.message ?? 'erreur'}${code}`;
+                })
+                .join(' ; ')
+                .slice(0, 300),
+            }
+          : {}),
       });
       return { matching: [], failed: true };
     }

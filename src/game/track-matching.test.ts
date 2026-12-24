@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   artistMatches,
+  buildDeezerStructuredQuery,
   buildTrackQueryPlan,
   canonicalTrackTitle,
   coversMatchTokens,
@@ -206,5 +207,19 @@ describe('track-matching — plan de requêtes catalogue', () => {
       { query: 'Formidable', provider: 'deezer' },
     ]);
     expect(buildTrackQueryPlan('', '')).toEqual([]);
+  });
+
+  it('construit une requête Deezer structurée de secours à partir du titre canonique et de l’artiste simplifié', () => {
+    expect(
+      buildDeezerStructuredQuery(
+        'To the Hellfire (Radio Edit)',
+        'Lorna Shore feat. Someone',
+      ),
+    ).toBe('track:"To the Hellfire" artist:"Lorna Shore"');
+    expect(buildDeezerStructuredQuery('Titre "guillemets"', 'Artiste')).toBe(
+      'track:"Titre guillemets" artist:"Artiste"',
+    );
+    expect(buildDeezerStructuredQuery('', 'Artiste')).toBeUndefined();
+    expect(buildDeezerStructuredQuery('Titre', '')).toBeUndefined();
   });
 });

@@ -25,6 +25,9 @@ import {
 } from './ai-quiz';
 import { PreviewService } from './previews';
 import { ImageResolver } from './images';
+import lornaItunesFixture from './fixtures/lorna-itunes-search.json';
+import lornaDeezerFixture from './fixtures/lorna-deezer-search.json';
+import deezerQuotaErrorFixture from './fixtures/deezer-quota-error.json';
 import type { YouTubeValidator } from './youtube-availability';
 
 const ACCEPT_YOUTUBE = {
@@ -127,6 +130,9 @@ function makeGenerator(
   const previewService = new PreviewService({
     fetchFn: previewFetch(opts.previews) as unknown as typeof fetch,
     cacheTtlMs: 60_000,
+    retryDelaysMs: [0],
+    quotaRetryDelaysMs: [0, 0],
+    deezerMinIntervalMs: 0,
   });
   return new QuizGenerator({
     youtubeValidator: opts.youtubeValidator ?? ACCEPT_YOUTUBE,
@@ -181,6 +187,9 @@ function makeCatalogueGenerator(
   const previewService = new PreviewService({
     fetchFn: cataloguePreviewFetch(indices) as unknown as typeof fetch,
     cacheTtlMs: 0,
+    retryDelaysMs: [0, 0],
+    quotaRetryDelaysMs: [0, 0],
+    deezerMinIntervalMs: 0,
   });
   return new QuizGenerator({
     youtubeValidator: ACCEPT_YOUTUBE,
@@ -1820,6 +1829,9 @@ function makeCustomPreviewGenerator(
   const previewService = new PreviewService({
     fetchFn: previewFetchFn as unknown as typeof fetch,
     cacheTtlMs: 0,
+    retryDelaysMs: [0, 0],
+    quotaRetryDelaysMs: [0, 0],
+    deezerMinIntervalMs: 0,
   });
   return new QuizGenerator({
     youtubeValidator: ACCEPT_YOUTUBE,
@@ -2554,6 +2566,90 @@ describe('QuizGenerator — résolution tolérante (variantes, contributeurs, di
           entry.status === 'matched' &&
           entry.query === 'Bohemian Rhapsody' &&
           entry.provider === 'deezer',
+      ),
+    ).toBe(true);
+  });
+
+  it('résout To the Hellfire / Lorna Shore via Deezer quand iTunes ne renvoie que des covers', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(envelope([songCandidate('To the Hellfire', 'Lorna Shore')])),
+    );
+    const logs: QuizGenerationLogEntry[] = [];
+    const previewFetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname.includes('itunes.apple.com')) return jsonResponse(lornaItunesFixture);
+      if (url.hostname.includes('api.deezer.com')) return jsonResponse(lornaDeezerFixture);
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn, {
+      logger: (entry) => logs.push(entry),
+    });
+    const result = await generator.generate({ theme: 'Metal', count: 1 });
+    expect(result.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'deezer',
+      previewProviderId: '1378703412',
+      previewTitle: 'To the Hellfire',
+      previewArtist: 'Lorna Shore',
+    });
+    expect(result.rounds[0].previewUrl).toContain('cdnt-preview.dzcdn.net');
+    const resolution = logs[0]?.details?.resolution as Array<Record<string, unknown>>;
+    expect(
+      resolution.some(
+        (entry) =>
+          entry.status === 'matched' &&
+          entry.provider === 'deezer' &&
+          entry.query === 'To the Hellfire Lorna Shore',
+      ),
+    ).toBe(true);
+  });
+
+  it('trace httpStatus, providerCode et providerErrors quand Deezer renvoie un quota en HTTP 200', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const logs: QuizGenerationLogEntry[] = [];
+    const previewFetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname.includes('itunes.apple.com')) {
+        return jsonResponse({ error: 'forbidden' }, 403);
+      }
+      if (url.hostname.includes('api.deezer.com')) {
+        return jsonResponse(deezerQuotaErrorFixture, 200);
+      }
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn, {
+      logger: (entry) => logs.push(entry),
+      maxLlmCalls: 1,
+    });
+    let caught: NoRoundsGeneratedError | undefined;
+    try {
+      await generator.generate({ theme: 'Queen', count: 1 });
+    } catch (err) {
+      caught = err as NoRoundsGeneratedError;
+    }
+    expect(caught?.skipped[0]).toMatchObject({
+      reason: 'no_audio_source',
+      failureCode: 'provider_error',
+    });
+    const resolution = logs[0]?.details?.resolution as Array<Record<string, unknown>>;
+    expect(
+      resolution.some(
+        (entry) =>
+          entry.status === 'error' &&
+          entry.httpStatus === 200 &&
+          entry.providerCode === 4 &&
+          typeof entry.detail === 'string' &&
+          entry.detail.includes('Quota limit exceeded'),
+      ),
+    ).toBe(true);
+    expect(
+      resolution.some(
+        (entry) =>
+          typeof entry.providerErrors === 'string' &&
+          entry.providerErrors.includes('deezer HTTP 200') &&
+          entry.providerErrors.includes('Quota limit exceeded') &&
+          entry.providerErrors.includes('code 4') &&
+          entry.providerErrors.includes('itunes HTTP 403'),
       ),
     ).toBe(true);
   });
