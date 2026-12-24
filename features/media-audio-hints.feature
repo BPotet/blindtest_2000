@@ -31,8 +31,10 @@ Feature: Médias, son sur les téléphones et indices visuels
   Scenario: Indice visuel progressif
     Given une manche avec une image affichée côté hôte, joueur ou écran public
     When le minuteur défile
-    Then l'image démarre très floutée au début de la manche et se défloute progressivement
-    And elle est nette à la fin du temps
+    Then l'image démarre très floutée au début de la manche et se défloute progressivement en deux couches (calque flou statique sous l'image nette dont seule l'opacité progresse)
+    And le filtre flou de l'image nette n'est pas animé pendant la manche
+    And elle est nette à la fin du temps (opacité 1 sans transition à 0 restant)
+    And prefers-reduced-motion supprime la transition d'opacité
     And une image cassée est masquée au lieu d'afficher le texte alternatif
 
   Scenario: Signal visuel des cinq dernières secondes du minuteur

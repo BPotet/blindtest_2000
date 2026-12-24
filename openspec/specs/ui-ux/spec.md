@@ -93,6 +93,33 @@ pied d'écran, hors du rail, avec les mêmes textes et le même bouton
 - **THEN** ni le document ni le constructeur ne présentent de débordement
   horizontal
 
+### Requirement: Indice visuel progressif fluide sur mobile
+Sur les trois vues (hôte, joueur, écran public), l'indice visuel d'une manche
+image SHALL être composé de deux couches superposées : un calque flou statique
+(`filter: blur(20px)`, rasterisé une seule fois) et l'image nette dont seule
+l'opacité progresse linéairement avec le temps restant. Le filtre de l'image
+nette SHALL rester `none` pendant toute la manche (aucune transition animée de
+`filter: blur()`, coûteuse sur mobile à DPR élevé) et le calque flou SHALL
+couvrir exactement l'image dans son cadre (`position: relative`). La couche
+nette SHALL démarrer à opacité 0 sans transition et finir à opacité 1 sans
+transition pile à 0 restant. `prefers-reduced-motion: reduce` SHALL supprimer
+la transition d'opacité. En cas d'échec de chargement, l'indice SHALL être
+masqué sans afficher le texte alternatif.
+
+#### Scenario: Progression fluide à 375×812 et netteté à 0 restant
+- **WHEN** une manche image se déroule sur une vue joueur 375×812
+- **THEN** le calque flou statique `blur(20px)` recouvre exactement l'image,
+  l'opacité de la couche nette part de 0, progresse entre 0 et 1 avec une
+  transition d'opacité (`transitionProperty: opacity`) sans jamais animer le
+  filtre de l'image nette, et à 0 restant les trois vues affichent la couche
+  nette à opacité 1 avec une durée de transition nulle
+
+#### Scenario: Mouvement réduit et image cassée
+- **WHEN** `prefers-reduced-motion: reduce` est actif ou que l'URL de l'image
+  échoue
+- **THEN** aucune transition d'opacité n'est jouée et une image cassée est
+  masquée (cadre, calque flou et image nette retirés) sans alt visible
+
 ### Requirement: Accessibilité et cohérence transverse
 L'application SHALL conserver les cibles tactiles ≥ 44 px, les focus visibles
 avec `--focus-ring`, les contrastes AA/AAA des deux thèmes, les rôles ARIA
