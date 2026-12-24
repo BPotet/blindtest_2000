@@ -483,6 +483,7 @@ describe('Génération IA — serveur configuré', () => {
       artist: 'Artiste Inconnu',
     });
     expect(['no_audio_source', 'duplicate']).toContain(body.skipped[0].reason);
+    expect(body.skipped[0].failureCode).toBe('no_result');
     expect(res.status).not.toBe(200);
     // Le brouillon n'a évidemment produit aucune manche.
     expect(body.rounds).toBeUndefined();
@@ -926,5 +927,110 @@ describe('Génération IA — serveur configuré (mode image)', () => {
       }),
     });
     expect(saved.status).toBe(201);
+  });
+});
+
+describe('Génération IA — variantes de catalogue (Remastered / featuring multi-artiste)', () => {
+  let server: BuiltServer;
+  let port: number;
+  let cookie: string;
+  const llmFetch = vi.fn();
+  const previewFetch = vi.fn();
+
+  beforeAll(async () => {
+    previewFetch.mockImplementation(async (input: string | URL | Request) => {
+      const decoded = decodeURIComponent(String(input));
+      if (decoded.includes('itunes.apple.com/search')) {
+        const lower = decoded.toLowerCase();
+        if (lower.includes('bohemian')) {
+          return jsonResponse({ results: [itunesTrack()] });
+        }
+        if (lower.includes('get lucky')) {
+          return jsonResponse({
+            results: [
+              itunesTrack({
+                trackId: 333,
+                trackName: 'Get Lucky (feat. Pharrell Williams)',
+                artistName: 'Daft Punk, Pharrell Williams & Nile Rodgers',
+                previewUrl: 'https://audio-ssl.itunes.apple.com/get-lucky.m4a',
+              }),
+            ],
+          });
+        }
+        return jsonResponse({ results: [] });
+      }
+      if (decoded.includes('deezer.com/search')) return jsonResponse({ data: [] });
+      throw new Error(`URL de preview inattendue : ${String(input)}`);
+    });
+    llmFetch.mockImplementation(async () =>
+      jsonResponse(
+        llmEnvelope(
+          [
+            candidate({
+              title: 'Bohemian Rhapsody - Remastered 2011',
+              artist: 'Queen',
+              options: ['Bohemian Rhapsody', 'Leurre A', 'Leurre B', 'Leurre C'],
+              answerLabel: 'Queen — Bohemian Rhapsody - Remastered 2011',
+            }),
+            candidate({
+              title: 'Get Lucky',
+              artist: 'Daft Punk feat. Pharrell Williams',
+              options: ['Get Lucky', 'Leurre A', 'Leurre B', 'Leurre C'],
+              answerLabel: 'Daft Punk feat. Pharrell Williams — Get Lucky',
+            }),
+          ],
+          'Variantes catalogue',
+        ),
+      ),
+    );
+    const previewService = new PreviewService({
+      fetchFn: previewFetch as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    server = buildServer({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      authConfig,
+      openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
+      openAiModel: 'gpt-test',
+      openAiBaseUrl: 'https://llm.example/v1',
+      llmFetch: llmFetch as unknown as typeof fetch,
+      previewService,
+    });
+    await server.quizRepo.upsertUser('admin', hashPassword('admin'));
+    await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
+    port = (server.httpServer.address() as AddressInfo).port;
+    cookie = await login(port);
+  });
+
+  afterAll(async () => {
+    server.io.close();
+    await new Promise<void>((resolve) => server.httpServer.close(() => resolve()));
+  });
+
+  it('résout via l’API les variantes Remastered et featuring multi-artiste', async () => {
+    const res = await fetch(`http://localhost:${port}/api/quizzes/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ theme: 'Tubes', count: 2 }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.sources).toEqual({ preview: 2, youtube: 0 });
+    expect(body.skipped).toEqual([]);
+    expect(body.rounds).toHaveLength(2);
+    expect(body.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '111',
+      previewTitle: 'Bohemian Rhapsody',
+      previewArtist: 'Queen',
+    });
+    expect(body.rounds[1]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '333',
+      previewTitle: 'Get Lucky (feat. Pharrell Williams)',
+      previewArtist: 'Daft Punk, Pharrell Williams & Nile Rodgers',
+    });
   });
 });

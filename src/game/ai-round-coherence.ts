@@ -1,20 +1,14 @@
 import { normalizePreviewText } from './previews';
+import { coversMatchTokens } from './track-matching';
 
 // Règles partagées de cohérence d'une manche de quiz (génération, chat IA) :
 // détection de la catégorie de réponse attendue par la question, comparaison
 // tolérante de titres/réponses, et contrôle question ↔ propositions ↔ réponse
 // révélée. Aucune dépendance à l'état du serveur : fonctions pures.
 
-function tokenList(value: string): string[] {
-  return normalizePreviewText(value).split(' ').filter(Boolean);
-}
-
 /** Tous les tokens de `needle` sont présents dans `haystack` (titres tolérants aux mentions d'édition). */
 export function coversTokens(needle: string, haystack: string): boolean {
-  const n = tokenList(needle);
-  if (n.length === 0) return false;
-  const h = new Set(tokenList(haystack));
-  return n.every((token) => h.has(token));
+  return coversMatchTokens(needle, haystack);
 }
 
 export function textsCoherent(a: string, b: string): boolean {

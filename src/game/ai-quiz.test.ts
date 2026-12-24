@@ -5,6 +5,7 @@ import {
   NoRoundsGeneratedError,
   resolveAiGenerationConfig,
   previewMatchesCandidate,
+  resolveGeneratedCandidate,
   parseReferenceSongInput,
   resolveReferenceSong,
   isReferenceSongCandidate,
@@ -2326,6 +2327,356 @@ describe('Mode chanson de référence — génération', () => {
     expect(line).toContain('[ai-quiz]');
     expect(line).not.toContain('sk-super-secret-token');
     spy.mockRestore();
+  });
+});
+
+describe('QuizGenerator — résolution tolérante (variantes, contributeurs, diagnostics)', () => {
+  it('résout un titre suffixé « Remastered » et un featuring multi-artiste', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          songCandidate('Bohemian Rhapsody - Remastered 2011', 'Queen', {
+            options: ['Bohemian Rhapsody', 'Leurre A', 'Leurre B', 'Leurre C'],
+            answerLabel: 'Queen — Bohemian Rhapsody - Remastered 2011',
+          }),
+          songCandidate('Get Lucky', 'Daft Punk feat. Pharrell Williams', {
+            options: ['Get Lucky', 'Leurre A', 'Leurre B', 'Leurre C'],
+            answerLabel: 'Daft Punk feat. Pharrell Williams — Get Lucky',
+          }),
+        ]),
+      ),
+    );
+    const generator = makeGenerator(llmFetch, {
+      previews: {
+        itunes: [
+          itunesTrack({
+            trackId: 501,
+            trackName: 'Bohemian Rhapsody',
+            artistName: 'Queen',
+            previewUrl: 'https://audio.test/bohemian.m4a',
+          }),
+          itunesTrack({
+            trackId: 502,
+            trackName: 'Get Lucky (feat. Pharrell Williams)',
+            artistName: 'Daft Punk, Pharrell Williams & Nile Rodgers',
+            previewUrl: 'https://audio.test/get-lucky.m4a',
+          }),
+        ],
+      },
+      maxLlmCalls: 1,
+    });
+
+    const result = await generator.generate({ theme: 'Tubes', count: 2 });
+    expect(result.rounds).toHaveLength(2);
+    expect(result.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '501',
+      previewTitle: 'Bohemian Rhapsody',
+      previewArtist: 'Queen',
+    });
+    expect(result.rounds[1]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '502',
+      previewTitle: 'Get Lucky (feat. Pharrell Williams)',
+      previewArtist: 'Daft Punk, Pharrell Williams & Nile Rodgers',
+    });
+  });
+
+  it('rapproche les accents et la ponctuation entre le candidat et le catalogue', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([songCandidate('Déjà Vu', 'Beyoncé')])));
+    const previewFetchFn = customPreviewFetch((provider) =>
+      provider === 'itunes'
+        ? [
+            itunesTrack({
+              trackId: 601,
+              trackName: 'Deja Vu',
+              artistName: 'Beyonce',
+              previewUrl: 'https://audio.test/deja-vu.m4a',
+            }),
+          ]
+        : [],
+    );
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn);
+    const result = await generator.generate({ theme: 'R&B', count: 1 });
+    expect(result.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '601',
+      previewTitle: 'Deja Vu',
+      previewArtist: 'Beyonce',
+    });
+  });
+
+  it('ignore des résultats non pertinents en tête et retient un résultat pertinent plus loin', async () => {
+    const search = vi.fn(async () => [
+      {
+        provider: 'itunes' as const,
+        providerId: '1',
+        title: 'Bohemian Rhapsody',
+        artist: 'Karaoke Band',
+        previewUrl: 'https://audio.test/karaoke.m4a',
+      },
+      {
+        provider: 'itunes' as const,
+        providerId: '2',
+        title: 'Autre chanson',
+        artist: 'Queen',
+        previewUrl: 'https://audio.test/autre.m4a',
+      },
+      {
+        provider: 'itunes' as const,
+        providerId: '3',
+        title: 'Bohemian Rhapsody (Remastered 2011)',
+        artist: 'Queen',
+        previewUrl: 'https://audio.test/bohemian.m4a',
+      },
+    ]);
+    const resolved = await resolveGeneratedCandidate({
+      candidate: candidate(),
+      durationSeconds: 20,
+      previewService: { search } as unknown as PreviewService,
+      youtubeSearch: null,
+      youtubeValidator: ACCEPT_YOUTUBE,
+      used: {
+        selectedPreviewIds: new Set<string>(),
+        selectedTrackKeys: new Set<string>(),
+        selectedYoutubeIds: new Set<string>(),
+      },
+    });
+    expect(resolved.skip).toBeUndefined();
+    expect(resolved.round).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '3',
+      previewTitle: 'Bohemian Rhapsody (Remastered 2011)',
+      previewArtist: 'Queen',
+    });
+    expect(search).toHaveBeenCalledWith('Bohemian Rhapsody Queen', 12, {});
+  });
+
+  it('confirme un featuring via les contributeurs Deezer (/track/{id}) quand l’artiste principal diffère', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          songCandidate('Bande organisée', 'Jul', {
+            options: ['Bande organisée', 'Leurre A', 'Leurre B', 'Leurre C'],
+            answerLabel: 'Jul — Bande organisée',
+          }),
+        ]),
+      ),
+    );
+    const bandeTrack = deezerTrack({
+      id: 777,
+      title: 'Bande organisée',
+      artist: { name: 'Kofs' },
+      album: { title: '13 Organisé', cover_medium: 'https://cdn.test/13.jpg' },
+      preview: 'https://cdnt-preview.dzcdn.net/bande.mp3',
+    });
+    const previewFetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname.includes('itunes.apple.com')) {
+        // iTunes renvoie des résultats non pertinents non vides : le repli
+        // automatique Deezer ne suffit pas, les miroirs Deezer explicites priment.
+        return jsonResponse({
+          results: [itunesTrack({ trackId: 99, trackName: 'Autre chanson', artistName: 'Autre' })],
+        });
+      }
+      if (url.hostname.includes('api.deezer.com')) {
+        if (url.pathname.startsWith('/track/')) {
+          expect(url.pathname).toBe('/track/777');
+          return jsonResponse({
+            ...bandeTrack,
+            contributors: [{ name: 'Kofs' }, { name: 'Jul' }, { name: 'Naps' }],
+          });
+        }
+        if (url.pathname.includes('/search')) {
+          const q = url.searchParams.get('q') ?? '';
+          if (q.toLowerCase().includes('bande')) {
+            return jsonResponse({ data: [bandeTrack] });
+          }
+          return jsonResponse({ data: [] });
+        }
+      }
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn);
+    const result = await generator.generate({ theme: 'Rap français', count: 1 });
+    expect(result.rounds).toHaveLength(1);
+    expect(result.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'deezer',
+      previewProviderId: '777',
+      previewTitle: 'Bande organisée',
+      previewArtist: 'Kofs',
+    });
+    expect(
+      previewFetchFn.mock.calls.some(([input]) =>
+        String(input).includes('api.deezer.com/track/777'),
+      ),
+    ).toBe(true);
+  });
+
+  it('poursuit les variantes Deezer même quand la première requête fournisseur échoue', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const logs: QuizGenerationLogEntry[] = [];
+    const previewFetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname.includes('itunes.apple.com')) {
+        return jsonResponse({ error: 'blocked' }, 503);
+      }
+      if (url.hostname.includes('api.deezer.com')) {
+        const q = url.searchParams.get('q') ?? '';
+        if (q === 'Bohemian Rhapsody') {
+          return jsonResponse({ data: [deezerTrack()] });
+        }
+        return jsonResponse({ data: [] });
+      }
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn, {
+      logger: (entry) => logs.push(entry),
+    });
+    const result = await generator.generate({ theme: 'Queen', count: 1 });
+    expect(result.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'deezer',
+      previewProviderId: '4091937401',
+    });
+    const resolution = logs[0]?.details?.resolution as Array<Record<string, unknown>>;
+    expect(resolution.some((entry) => entry.status === 'error' && entry.code === 'provider_error')).toBe(
+      true,
+    );
+    expect(
+      resolution.some(
+        (entry) =>
+          entry.status === 'matched' &&
+          entry.query === 'Bohemian Rhapsody' &&
+          entry.provider === 'deezer',
+      ),
+    ).toBe(true);
+  });
+
+  it('signale failureCode no_result et trace chaque tentative (requête, compteurs, code)', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const logs: QuizGenerationLogEntry[] = [];
+    const generator = makeGenerator(llmFetch, {
+      previews: {},
+      maxLlmCalls: 1,
+      logger: (entry) => logs.push(entry),
+    });
+    let caught: NoRoundsGeneratedError | undefined;
+    try {
+      await generator.generate({ theme: 'Queen', count: 1 });
+    } catch (err) {
+      caught = err as NoRoundsGeneratedError;
+    }
+    expect(caught).toBeInstanceOf(NoRoundsGeneratedError);
+    expect(caught?.skipped[0]).toMatchObject({
+      title: 'Bohemian Rhapsody',
+      reason: 'no_audio_source',
+      failureCode: 'no_result',
+    });
+    const resolution = logs[0]?.details?.resolution as Array<Record<string, unknown>>;
+    expect(Array.isArray(resolution)).toBe(true);
+    expect(resolution).toHaveLength(4);
+    for (const entry of resolution) {
+      expect(entry).toMatchObject({
+        title: 'Bohemian Rhapsody',
+        artist: 'Queen',
+        outcome: 'skipped',
+        skipReason: 'no_audio_source',
+        failureCode: 'no_result',
+        status: 'no_match',
+        code: 'no_result',
+        resultsCount: 0,
+        matchingCount: 0,
+      });
+      expect(typeof entry.query).toBe('string');
+    }
+    expect(resolution.map((entry) => entry.query)).toContain('Bohemian Rhapsody');
+  });
+
+  it('distingue no_match (résultats hors sujet) et ignore une erreur de détail contributeurs', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          songCandidate('Bande organisée', 'Jul', {
+            options: ['Bande organisée', 'Leurre A', 'Leurre B', 'Leurre C'],
+            answerLabel: 'Jul — Bande organisée',
+          }),
+        ]),
+      ),
+    );
+    const bandeTrack = deezerTrack({
+      id: 778,
+      title: 'Bande organisée',
+      artist: { name: 'Kofs' },
+      preview: 'https://cdnt-preview.dzcdn.net/bande.mp3',
+    });
+    const previewFetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname.includes('itunes.apple.com')) {
+        return jsonResponse({
+          results: [itunesTrack({ trackId: 98, trackName: 'Autre chanson', artistName: 'Autre' })],
+        });
+      }
+      if (url.hostname.includes('api.deezer.com')) {
+        if (url.pathname.startsWith('/track/')) {
+          return jsonResponse({ error: 'detail down' }, 503);
+        }
+        return jsonResponse({ data: [bandeTrack] });
+      }
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const logs: QuizGenerationLogEntry[] = [];
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn, {
+      logger: (entry) => logs.push(entry),
+    });
+    const skipped = await generator
+      .generate({ theme: 'Rap français', count: 1 })
+      .then(() => undefined)
+      .catch((err) => (err as NoRoundsGeneratedError).skipped);
+    expect(skipped?.[0]).toMatchObject({
+      title: 'Bande organisée',
+      reason: 'no_audio_source',
+      failureCode: 'no_match',
+    });
+    const resolution = logs[0]?.details?.resolution as Array<Record<string, unknown>>;
+    expect(
+      resolution.some(
+        (entry) => entry.code === 'no_match' && (entry.resultsCount as number) > 0,
+      ),
+    ).toBe(true);
+    expect(
+      previewFetchFn.mock.calls.some(([input]) => String(input).includes('api.deezer.com/track/778')),
+    ).toBe(true);
+  });
+
+  it('distingue provider_error quand iTunes et Deezer échouent sur toutes les variantes', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const logs: QuizGenerationLogEntry[] = [];
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunesStatus: 500, deezerStatus: 500 },
+      maxLlmCalls: 1,
+      logger: (entry) => logs.push(entry),
+    });
+    let caught: NoRoundsGeneratedError | undefined;
+    try {
+      await generator.generate({ theme: 'Queen', count: 1 });
+    } catch (err) {
+      caught = err as NoRoundsGeneratedError;
+    }
+    expect(caught?.skipped[0]).toMatchObject({
+      reason: 'no_audio_source',
+      failureCode: 'provider_error',
+    });
+    const resolution = logs[0]?.details?.resolution as Array<Record<string, unknown>>;
+    expect(resolution).toHaveLength(4);
+    expect(
+      resolution.every((entry) => entry.status === 'error' && entry.code === 'provider_error'),
+    ).toBe(true);
   });
 });
 
