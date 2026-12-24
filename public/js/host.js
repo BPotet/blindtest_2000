@@ -3831,10 +3831,9 @@
     if (imgEl) {
       if (imageUrl) {
         // Image cassée (URL morte) : on la masque plutôt que de montrer l'alt.
-        imgEl.onerror = () => { imgEl.hidden = true; imgEl.removeAttribute('src'); };
-        imgEl.hidden = false; imgEl.style.filter = 'blur(20px)'; imgEl.src = imageUrl;
+        window.App.showClueImage(imgEl, imageUrl);
       } else {
-        imgEl.onerror = null; imgEl.hidden = true; imgEl.removeAttribute('src');
+        window.App.clearClueImage(imgEl);
       }
     }
     // Mode auto : la vidéo est masquée (l'écran de l'hôte est projeté et l'hôte

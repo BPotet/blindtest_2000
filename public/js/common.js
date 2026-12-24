@@ -243,13 +243,104 @@
 
   initMute();
 
-  // Indice progressif : floute l'image au début de la manche, la dé-floute au fil
-  // du minuteur (blur proportionnel au temps restant). L'image démarre nette à 0.
+  // Indice progressif en deux couches : un calque flou statique sous l'image
+  // nette dont l'opacité progresse au fil du minuteur. Animer `filter: blur()`
+  // à chaque frame repeint toute l'image (très coûteux sur mobile, surtout en
+  // DPR élevé) ; l'opacité est animée par le compositeur. Un repli `filter`
+  // reste disponible si le balisage ne porte pas les deux couches.
   const CLUE_MAX_BLUR = 20;
+
+  function clueRatio(remaining, total) {
+    const t = Number(total);
+    const r = Number(remaining);
+    if (!(t > 0) || !Number.isFinite(r)) return 0;
+    return Math.max(0, Math.min(1, r / t));
+  }
+
+  function clueProgress(remaining, total) {
+    const ratio = clueRatio(remaining, total);
+    return { ratio, blurPx: CLUE_MAX_BLUR * ratio, reveal: 1 - ratio };
+  }
+
+  function clueFrame(img) {
+    return img && typeof img.closest === 'function' ? img.closest('.clue-frame') : null;
+  }
+
+  function clueBlurLayer(img) {
+    const frame = clueFrame(img);
+    return frame && typeof frame.querySelector === 'function'
+      ? frame.querySelector('.clue-layer--blur') : null;
+  }
+
+  function prefersReducedMotion() {
+    try {
+      return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function showClueImage(img, url, onError) {
+    if (!img) return;
+    const frame = clueFrame(img);
+    const blur = clueBlurLayer(img);
+    const fail = () => {
+      img.onerror = null;
+      if (blur) blur.onerror = null;
+      img.hidden = true;
+      if (frame) frame.hidden = true;
+      img.removeAttribute('src');
+      if (blur) blur.removeAttribute('src');
+      if (typeof onError === 'function') onError();
+    };
+    img.onerror = fail;
+    if (blur) blur.onerror = fail;
+    if (frame) frame.hidden = false;
+    img.hidden = false;
+    img.style.filter = '';
+    if (frame && blur) {
+      // État initial (flou max) : la couche nette est masquée sans transition.
+      img.style.opacity = '0';
+      img.style.transitionDuration = '0s';
+      blur.src = url;
+    } else {
+      // Repli sans les deux couches : flou direct sur l'image.
+      img.style.opacity = '';
+      img.style.transitionDuration = '';
+      img.style.filter = `blur(${CLUE_MAX_BLUR}px)`;
+    }
+    img.src = url;
+  }
+
+  function clearClueImage(img) {
+    if (!img) return;
+    const frame = clueFrame(img);
+    const blur = clueBlurLayer(img);
+    img.onerror = null;
+    if (blur) {
+      blur.onerror = null;
+      blur.removeAttribute('src');
+    }
+    img.removeAttribute('src');
+    img.hidden = true;
+    if (frame) frame.hidden = true;
+    img.style.opacity = '';
+    img.style.transitionDuration = '';
+    img.style.filter = '';
+  }
+
   function applyClueBlur(img, remaining, total) {
     if (!img || img.hidden) return;
-    const ratio = total > 0 ? Math.max(0, Math.min(1, remaining / total)) : 0;
-    img.style.filter = ratio > 0 ? `blur(${(CLUE_MAX_BLUR * ratio).toFixed(1)}px)` : 'none';
+    const { ratio, blurPx, reveal } = clueProgress(remaining, total);
+    if (clueBlurLayer(img)) {
+      // Aux bornes exactes (début/fin) et en mouvement réduit, on saute la
+      // transition : net pile à 0 restant, aucun fondu à l'apparition.
+      const snap = ratio <= 0 || ratio >= 1 || prefersReducedMotion();
+      img.style.transitionDuration = snap ? '0s' : '';
+      img.style.opacity = reveal.toFixed(3);
+      return;
+    }
+    img.style.filter = blurPx > 0 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
   }
 
   // --- Thème clair / sombre (persisté, partagé par toutes les pages) ------
@@ -282,6 +373,7 @@
 
   window.App = {
     $, $$, show, escapeHtml, OPTION_SHAPES, toast, renderLeaderboard, renderDistribution,
-    Sound, playCountdown, confetti, renderPodium, renderAwards, applyClueBlur, toggleTheme,
+    Sound, playCountdown, confetti, renderPodium, renderAwards, toggleTheme,
+    clueProgress, showClueImage, clearClueImage, applyClueBlur,
   };
 })();

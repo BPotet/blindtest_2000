@@ -314,12 +314,7 @@
       if (barWrap) barWrap.classList.remove('progress--warn');
     }
     const qImg = $('#q-image');
-    if (qImg) {
-      qImg.onerror = null;
-      qImg.hidden = true;
-      qImg.removeAttribute('src');
-      qImg.style.filter = '';
-    }
+    if (qImg) window.App.clearClueImage(qImg);
     stopAudio();
     const audioSection = $('#player-audio-section');
     if (audioSection) audioSection.style.display = 'none';
@@ -473,10 +468,9 @@
     // au lieu d'afficher le placeholder alt « Indice visuel ».
     const qImg = $('#q-image');
     if (pr.imageUrl) {
-      qImg.onerror = () => { qImg.hidden = true; qImg.removeAttribute('src'); };
-      qImg.hidden = false; qImg.style.filter = 'blur(20px)'; qImg.src = pr.imageUrl;
+      window.App.showClueImage(qImg, pr.imageUrl);
     } else {
-      qImg.onerror = null; qImg.hidden = true; qImg.removeAttribute('src');
+      window.App.clearClueImage(qImg);
     }
     $('#q-status').textContent = state.mode === 'teams' ? '🗳️ Votez pour votre équipe !' : 'À toi de jouer !';
     const lockBtn = $('#team-lock-btn');
@@ -767,6 +761,9 @@
   // Révélation manuelle : le serveur a clos les réponses (fin du minuteur).
   socket.on(BT_EVENTS.ROUND_TIME_UP, () => {
     stopTimer();
+    // Le minuteur local peut être stoppé juste avant son tick à 0 : on force
+    // l'indice visuel à son état net (0 restant) pour ne pas le figer flou.
+    window.App.applyClueBlur($('#q-image'), 0, 1);
     $$('#q-options .option').forEach((b) => { b.disabled = true; });
     const lockBtn = $('#team-lock-btn');
     if (lockBtn) lockBtn.disabled = true;

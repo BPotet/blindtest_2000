@@ -153,15 +153,12 @@
       // on la masque et on rebascule sur la scène « à vous de jouer ».
       const pImg = $('#p-round-image');
       if (m.imageUrl) {
-        pImg.onerror = () => {
-          pImg.hidden = true; pImg.removeAttribute('src');
+        window.App.showClueImage(pImg, m.imageUrl, () => {
           $('#p-audio-stage').style.display = '';
-        };
-        pImg.hidden = false; pImg.style.filter = 'blur(20px)'; pImg.src = m.imageUrl;
+        });
         $('#p-audio-stage').style.display = 'none';
       } else {
-        pImg.onerror = null;
-        pImg.hidden = true; pImg.removeAttribute('src');
+        window.App.clearClueImage(pImg);
         $('#p-audio-stage').style.display = '';
       }
       if (m.started) {
