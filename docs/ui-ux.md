@@ -336,12 +336,18 @@ les surfaces).
 - [ ] **Indice visuel / manches image** : le champ Image et l'aperçu
       `.r-img-preview` sont correctement étiquetés (`aria-label`, texte
       alternatif), l'image est affichée en deux couches — calque flou statique
-      `blur(20px)` sous image nette dont seule l'opacité progresse (pas
-      d'animation de `filter` coûteuse sur mobile) — couvre exactement l'image
-      à 375×812 sans débordement, est nette à 0 restant, neutralise les
+      pré-flouté une seule fois dans un `<canvas>` basse résolution (≤ 512 px
+      de bord le plus long, rayon mis à l'échelle pour un `blur(20px)` CSS
+      équivalent, repli `filter` statique) sous image nette dont seule
+      l'opacité progresse (pas d'animation de `filter` coûteuse sur mobile) —
+      couvre exactement l'image à 375×812 et 1920×1080 sans débordement, est
+      nette à 0 restant avec le même rythme mobile/PC, neutralise les
       transitions en `prefers-reduced-motion` et masque une image cassée sans
-      alt visible ; le sélecteur `#ai-media-mode` reste accessible au clavier
-      avec son aide `aria-describedby` aux deux thèmes et à 375×812.
+      alt visible ; les barres de progression hôte/joueur/public sont animées
+      par `transform: scaleX(...)` (`transform-origin: left`, `will-change:
+      transform`) et jamais par `width` pour ne pas repeindre la page à chaque
+      tick ; le sélecteur `#ai-media-mode` reste accessible au clavier avec son
+      aide `aria-describedby` aux deux thèmes et à 375×812.
 - [ ] **Sans spoiler** : les propositions restent masquées tant que l'extrait
       n'a pas réellement démarré (hôte/public), la pochette n'apparaît qu'à la
       révélation.

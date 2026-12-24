@@ -93,26 +93,45 @@ pied d'écran, hors du rail, avec les mêmes textes et le même bouton
 - **THEN** ni le document ni le constructeur ne présentent de débordement
   horizontal
 
-### Requirement: Indice visuel progressif fluide sur mobile
+### Requirement: Indice visuel progressif fluide sur mobile et PC
 Sur les trois vues (hôte, joueur, écran public), l'indice visuel d'une manche
 image SHALL être composé de deux couches superposées : un calque flou statique
-(`filter: blur(20px)`, rasterisé une seule fois) et l'image nette dont seule
-l'opacité progresse linéairement avec le temps restant. Le filtre de l'image
-nette SHALL rester `none` pendant toute la manche (aucune transition animée de
-`filter: blur()`, coûteuse sur mobile à DPR élevé) et le calque flou SHALL
-couvrir exactement l'image dans son cadre (`position: relative`). La couche
-nette SHALL démarrer à opacité 0 sans transition et finir à opacité 1 sans
-transition pile à 0 restant. `prefers-reduced-motion: reduce` SHALL supprimer
-la transition d'opacité. En cas d'échec de chargement, l'indice SHALL être
-masqué sans afficher le texte alternatif.
+pré-flouté une seule fois dans un `<canvas>` basse résolution (bord le plus
+long ≤ 512 px, dessiné avec `ctx.filter: blur(...)` dont le rayon est mis à
+l'échelle pour rendre un `blur(20px)` CSS équivalent ; repli `filter:
+blur(20px)` statique si `ctx.filter` est indisponible) et l'image nette dont
+seule l'opacité progresse linéairement avec le temps restant. Le filtre de
+l'image nette SHALL rester `none` pendant toute la manche (aucune transition
+animée de `filter: blur()`, coûteuse sur mobile à DPR élevé) et le calque flou
+SHALL couvrir exactement l'image dans son cadre (`position: relative`). La
+couche nette SHALL démarrer à opacité 0 sans transition et finir à opacité 1
+sans transition pile à 0 restant. Les barres de progression hôte, joueur et
+écran public SHALL être animées par `transform: scaleX(...)`
+(`transform-origin: left`, `will-change: transform`), jamais par `width`, afin
+que chaque tick du minuteur n'invalide ni ne rastérise la page ou les couches
+de l'indice (en particulier sur grand écran PC à DPR élevé). Le rythme du
+dé-floutage SHALL être identique sur mobile et sur PC.
+`prefers-reduced-motion: reduce` SHALL supprimer la transition d'opacité. En
+cas d'échec de chargement, l'indice SHALL être masqué sans afficher le texte
+alternatif.
 
 #### Scenario: Progression fluide à 375×812 et netteté à 0 restant
 - **WHEN** une manche image se déroule sur une vue joueur 375×812
-- **THEN** le calque flou statique `blur(20px)` recouvre exactement l'image,
-  l'opacité de la couche nette part de 0, progresse entre 0 et 1 avec une
-  transition d'opacité (`transitionProperty: opacity`) sans jamais animer le
-  filtre de l'image nette, et à 0 restant les trois vues affichent la couche
-  nette à opacité 1 avec une durée de transition nulle
+- **THEN** le calque flou canvas pré-flouté (sans `filter: blur` CSS plein
+  format) recouvre exactement l'image, l'opacité de la couche nette part de 0,
+  progresse entre 0 et 1 avec une transition d'opacité (`transitionProperty:
+  opacity`) sans jamais animer le filtre de l'image nette, et à 0 restant les
+  trois vues affichent la couche nette à opacité 1 avec une durée de
+  transition nulle
+
+#### Scenario: Grand écran PC 1920×1080 et barres composites
+- **WHEN** une manche image se déroule sur une vue hôte 1920×1080 avec un
+  joueur mobile 375×812
+- **THEN** le canvas flou reste plafonné à 512 px de bord le plus long (pas de
+  raster de `filter: blur(20px)` 1600×900), les deux vues progressent au même
+  rythme jusqu'à opacité 1 sans transition à 0 restant, et les barres de
+  progression avancent par `transform: scaleX(...)` sans modifier leur largeur
+  CSS de layout
 
 #### Scenario: Mouvement réduit et image cassée
 - **WHEN** `prefers-reduced-motion: reduce` est actif ou que l'URL de l'image
