@@ -119,12 +119,19 @@ non prévu, aucune source audio fournie par le LLM. Les contrôles sémantiques
 (type de réponse attendu par la question, homogénéité de format, doublons
 d'options, cohérence `answerLabel`/titre/bonne réponse, suffixe de morceau) ne
 SHALL PAS rejeter une opération `add`, `replace` ou `update` en édition
-conversationnelle : la manche ou le patch est appliqué tel qu'envoyé par le
-LLM, puis les points à vérifier sont renvoyés comme avertissements non
-bloquants (`warnings` et note « Points à vérifier » dans `reply`). Les options
-et `answerLabel` SHALL être conservés tels qu'envoyés (seuls les espaces de
-bord sont retirés par le schéma), sans normalisation abusive ni réécriture des
-options avec `answerLabel` ; un préfixe artiste n'est plus retiré côté serveur.
+conversationnelle : la manche ou le patch est appliqué avec le contenu envoyé
+par le LLM (seuls les espaces de bord des chaînes sont retirés), puis les
+points à vérifier sont renvoyés comme avertissements non bloquants (`warnings`
+et note « Points à vérifier » dans `reply`). Le contenu des options et
+`answerLabel` SHALL être conservé tel qu'envoyé (seuls les espaces de bord sont
+retirés par le schéma), sans normalisation abusive ni réécriture des options
+avec `answerLabel` ; un préfixe artiste n'est plus retiré côté serveur.
+L'ordre des 4 options SHALL en revanche être mélangé uniformément côté serveur
+(Fisher-Yates, aléa injectable pour les tests déterministes) avec
+`correctIndex` remappé pour que l'option correcte reste exactement la même,
+sur `add`, `replace` et `update` lorsqu'il fournit `options` ; un `update` sans
+`options` SHALL conserver l'ordre et `correctIndex` existants. Le mélange
+n'altère ni `answerLabel` ni les métadonnées audio/preview.
 Les mêmes règles sémantiques restent expliquées dans les prompts système pour
 guider le LLM, et la génération de quiz conserve sa validation stricte propre
 (voir `ai-quiz-generation`). Lorsque le LLM inverse les
@@ -402,16 +409,22 @@ contrôles structurels et de sécurité restent bloquants : schéma (4 options
 présentes et bornées, `correctIndex` valide, chaînes bornées), ownership et
 authentification, champs audio/URL interdits, revalidation preview/YouTube/
 image, image refusée sur manche audio, limites de manches, JSON invalide et
-plafond d'opérations. Les propositions fournies par `update` SHALL être
-appliquées telles qu'envoyées par le LLM (espaces de bord retirés par le
-schéma uniquement), sans normalisation abusive, sans retrait de préfixe
-artiste et sans réécriture avec `answerLabel` ; sans `answerLabel`, la
-proposition correcte reste telle que proposée et `answerLabel` ainsi que les
-métadonnées audio/preview restent inchangés ; si `patch.answerLabel` est
-fourni, il remplace la réponse révélée sans être réinjecté dans les options.
-Pour `add`/`replace`, les mêmes règles sémantiques sont signalées par
-avertissements après résolution ; seule la validation structurelle et la
-résolution effective de la source audio peuvent écarter une manche
+plafond d'opérations. Les propositions fournies par `update` SHALL conserver
+leur contenu tel qu'envoyé par le LLM (espaces de bord retirés par le schéma
+uniquement), sans
+normalisation abusive, sans retrait de préfixe artiste et sans réécriture avec
+`answerLabel` ; leur ordre SHALL être mélangé uniformément côté serveur avec
+`correctIndex` remappé pour que la proposition correcte reste exactement la
+même (un `update` sans `options` ne mélange pas et conserve l'ordre et
+`correctIndex` existants). Sans `answerLabel`, la proposition correcte reste
+telle que proposée et `answerLabel` ainsi que les métadonnées audio/preview
+restent inchangés ; si `patch.answerLabel` est fourni, il remplace la réponse
+révélée sans être réinjecté dans les options. Pour `add`/`replace`, le contenu
+des options et `answerLabel` est conservé selon les mêmes règles, les
+propositions résolues sont mélangées uniformément de la même manière, et les
+écarts sémantiques sont signalés par avertissements après résolution ; seule
+la validation structurelle et la résolution effective de la source audio
+peuvent écarter une manche
 (`preview_*`, `youtube_*`, `duplicate`, `no_audio_source`) ; une image non
 résolue conserve la manche en `imageMissing` (voir la clause images ci-dessus).
 Pour une question d'œuvre (film, série, jeu vidéo, etc.),
@@ -570,11 +583,12 @@ avertissement, sans skip ni image manquante, `reply` SHALL être conservé.
   inchangée, y compris dans un quiz de 40 manches où la manche 2 (index 1) est
   ciblée
 - **THEN** la manche est mise à jour (`changed: true`, `applied.updated`
-  incrémenté), la bonne proposition est le titre complet à l'index correct
-  (jamais réduite à « L'Empire contre-attaque » par la normalisation des
-  préfixes), `answerLabel` et les métadonnées audio/preview restent inchangés,
-  et le constructeur affiche immédiatement les nouvelles options sans
-  sauvegarde automatique
+  incrémenté), la bonne proposition est le titre complet et se trouve à
+  l'index correct remappé après le mélange serveur (jamais réduite à
+  « L'Empire contre-attaque » par la normalisation des préfixes),
+  `answerLabel` et les métadonnées audio/preview restent inchangés, et le
+  constructeur affiche immédiatement les nouvelles options sans sauvegarde
+  automatique
 
 #### Scenario: Succès partiel honnête
 - **WHEN** le LLM annonce avoir harmonisé toutes les propositions mais qu'une
@@ -589,10 +603,20 @@ avertissement, sans skip ni image manquante, `reply` SHALL être conservé.
 - **WHEN** le LLM envoie un `update` avec `options` sans `answerLabel` (par
   exemple la bonne proposition « La vie en rose » au lieu de « Édith Piaf —
   La vie en rose »)
-- **THEN** les 4 options sont appliquées telles quelles, la bonne proposition
-  reste à l'index correct sans être réécrite, `answerLabel`, `question` et les
-  métadonnées audio/preview restent inchangés, et `changed: true` avec
-  `applied.updated` incrémenté
+- **THEN** les 4 options conservent leur contenu (sans artiste) mais sont
+  mélangées uniformément côté serveur, le `correctIndex` est remappé pour que
+  la bonne proposition reste la même sans être réécrite, `answerLabel`,
+  `question` et les métadonnées audio/preview restent inchangés, et
+  `changed: true` avec `applied.updated` incrémenté
+
+#### Scenario: Mélange uniforme des options générées ou éditées par le chat
+- **WHEN** le LLM ajoute, remplace ou met à jour une manche avec 4 options et
+  place toujours la bonne réponse en première position (`correctIndex: 0`)
+- **THEN** le serveur applique une permutation uniforme (les 4 positions sont
+  atteignables sans biais), remappe `correctIndex` pour que l'option correcte
+  reste exactement la même et conserve le contenu des options et `answerLabel` ;
+  un `update` qui ne fournit pas `options` laisse l'ordre et `correctIndex`
+  existants intacts
 
 #### Scenario: Reformulation ou précision des questions
 - **WHEN** l'hôte demande de reformuler ou préciser les questions sans changer
@@ -630,7 +654,8 @@ avertissement, sans skip ni image manquante, `reply` SHALL être conservé.
   `question_options_incoherence` (avec `detail`/`message` explicite) est ajouté
   à `warnings`, et `reply` présente le bilan déterministe des modifications
   suivi de « Points à vérifier : … » ; une demande de même type pour film,
-  artiste ou année suit la même règle et les options restent telles qu'envoyées
+  artiste ou année suit la même règle et les options conservent leur contenu
+  tel qu'envoyé (ordre mélangé et `correctIndex` remappé côté serveur)
 
 #### Scenario: Remplacement cohérent par un thème de film (métadonnées inversées)
 - **WHEN** une réponse LLM contient une opération `replace` (par exemple index
@@ -641,7 +666,9 @@ avertissement, sans skip ni image manquante, `reply` SHALL être conservé.
   accompagnée d'autres opérations valides
 - **THEN** les métadonnées sont normalisées (`title` « The Plan », `artist`
   « Ludwig Göransson ») pour la résolution preview/YouTube, le QCM film et
-  `answerLabel` sont conservés tels qu'envoyés, la manche est remplacée, toutes
+  `answerLabel` conservent leur contenu tel qu'envoyé (les options sont
+  mélangées uniformément et `correctIndex` remappé côté serveur), la manche est
+  remplacée, toutes
   les opérations de la requête sont appliquées et le brouillon est mis à jour ;
   les variantes cohérentes (titre sans compositeur, séparateur `-`/`–`,
   `correctIndex` différent, série ou jeu vidéo) sont également acceptées. Un
@@ -657,21 +684,24 @@ avertissement, sans skip ni image manquante, `reply` SHALL être conservé.
   LLM renvoie 4 propositions non vides, avec une bonne proposition cohérente
   avec `answerLabel` (mis à jour en cohérence si nécessaire), ou un format
   mélangé / une bonne proposition incohérente
-- **THEN** les 4 propositions sont appliquées telles qu'envoyées, la bonne
-  reste à l'index correct et `changed: true` ; un format mélangé produit un
+- **THEN** les 4 propositions conservent leur contenu tel qu'envoyé, sont
+  mélangées uniformément côté serveur avec `correctIndex` remappé (la bonne
+  option reste la même) et `changed: true` ; un format mélangé produit un
   avertissement `option_format` et une incohérence de bonne réponse ou de
   `answerLabel` produit `answer_title_mismatch` / `answer_label_mismatch` /
   `answer_label_title_mismatch`, sans rejet 502 ni modification perdue
 
-#### Scenario: Propositions conservées telles qu'envoyées (aucune normalisation abusive)
+#### Scenario: Contenu des propositions conservé, ordre mélangé (aucune normalisation abusive)
 - **WHEN** le LLM ajoute, remplace ou met à jour une manche avec des options
   telles que « Queen — Bohemian Rhapsody » ou « a-ha - Take On Me » mélangées
   à des titres seuls
-- **THEN** les 4 options du brouillon restent exactement celles envoyées par le
-  LLM (seuls les espaces de bord sont retirés), la bonne reste à l'index
-  correct, `answerLabel` reste « Artiste — Titre » (ou la nouvelle réponse
-  révélée si `patch.answerLabel` est fourni, sans être réinjectée dans les
-  options), et un avertissement `option_format` est émis sans bloquer
+- **THEN** les 4 options du brouillon conservent exactement leur contenu
+  envoyé par le LLM (seuls les espaces de bord sont retirés) mais leur ordre
+  est mélangé uniformément côté serveur avec `correctIndex` remappé (la bonne
+  option reste la même), `answerLabel` reste « Artiste — Titre » (ou la
+  nouvelle réponse révélée si `patch.answerLabel` est fourni, sans être
+  réinjectée dans les options), et un avertissement `option_format` est émis
+  sans bloquer
 
 #### Scenario: Réponse révélée modifiée ou incohérente
 - **WHEN** le LLM fournit `patch.answerLabel` cohérent avec le titre (ou avec
@@ -1096,9 +1126,10 @@ sur desktop avec la sidebar hôte.
 - **WHEN** l'assistant renvoie `changed: true` avec les options sans artiste et
   `answerLabel` inchangé
 - **THEN** les champs de propositions du DOM affichent les options sans
-  artiste, la radio de la bonne réponse reste cochée au même index, la réponse
-  révélée et les métadonnées preview sont conservées, et le statut indique
-  « Brouillon mis à jour »
+  artiste dans l'ordre mélangé renvoyé par le serveur, la radio de la bonne
+  réponse est cochée à l'index remappé qui correspond à la même option
+  correcte, la réponse révélée et les métadonnées preview sont conservées, et
+  le statut indique « Brouillon mis à jour »
 
 #### Scenario: Manche image appliquée dans le constructeur
 - **WHEN** l'assistant renvoie `changed: true` avec une manche image vérifiée
@@ -1140,15 +1171,19 @@ Le prompt système du chat d'édition SHALL imposer que toute manche ajoutée ou
 remplacée reste compatible avec les modes de réponse de la salle : 4
 propositions distinctes et homogènes en QCM, titre complet et exact (`title`),
 artiste fiable (`artist`), `answerLabel` non ambigu cohérent avec ces champs, et
-aucune réponse multiple possible. Les métadonnées `previewTitle`/`previewArtist`
+aucune réponse multiple possible. Le prompt SHALL aussi demander de placer la
+bonne réponse à une position variée (jamais systématiquement la première) et
+indiquer que le serveur mélange ensuite uniformément les 4 propositions et
+remappe `correctIndex`. Les métadonnées `previewTitle`/`previewArtist`
 des manches résolues SHALL être conservées dans le brouillon pour permettre la
 validation en mode écrit.
 
 #### Scenario: Assertions sur le prompt du chat
 - **WHEN** le chat d'édition construit son prompt système
 - **THEN** le prompt contient les consignes explicites de 4 propositions
-  homogènes, de titre complet exact, d'artiste fiable et de `answerLabel` non
-  ambigu compatible avec la saisie écrite
+  homogènes, de titre complet exact, d'artiste fiable, de `answerLabel` non
+  ambigu compatible avec la saisie écrite, ainsi que de position variée de la
+  bonne réponse et de mélange serveur avec remappage de `correctIndex`
 
 #### Scenario: Manches éditées par chat restent compatibles écrit
 - **WHEN** l'hôte demande au chat d'ajouter ou remplacer une manche

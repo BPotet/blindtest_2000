@@ -84,7 +84,18 @@ schéma zod strict ; les manches invalides (options vides ou dupliquées,
 être écartées. Les options QCM finales SHALL être 4 propositions distinctes,
 en **titres seuls et dans un format homogène** (sans nom d'artiste : l'artiste
 n'apparaît que dans `artist` et `answerLabel` au format « Artiste — Titre »),
-et `answerLabel` SHALL rester cohérent avec le titre/artiste résolu. Le prompt
+et `answerLabel` SHALL rester cohérent avec le titre/artiste résolu. Le serveur
+SHALL mélanger uniformément ces 4 propositions (permutation aléatoire uniforme
+de type Fisher-Yates, aléa injectable pour les tests déterministes) et remapper
+`correctIndex` afin que l'option située au nouvel index reste exactement la
+bonne réponse ; le contenu des propositions et `answerLabel` SHALL être
+conservés. Ce mélange SHALL s'appliquer à toutes les manches IA produites
+(preview, repli YouTube, image vérifiée ou `imageMissing`, `skipVerification`
+et tous modes de génération) ; l'ordre mélangé fait foi dans le brouillon,
+l'éditeur et la partie, sans nouveau mélange au lancement. Le prompt système
+SHALL aussi demander une position variée de la bonne réponse (jamais
+systématiquement la première) tout en rappelant que le serveur mélange ensuite
+uniformément les propositions et remappe `correctIndex`. Le prompt
 système SHALL imposer ce format homogène avec un exemple cohérent et SHALL
 conseiller des propositions complètes, précises et reconnaissables (titre
 entier, jamais un sous-titre, un fragment générique ni la partie après « : »,
@@ -122,8 +133,21 @@ sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
   exemple « Édith Piaf — La vie en rose » ou « Édith Piaf - La vie en rose »)
   alors que les leurres sont des titres
 - **THEN** les 4 propositions de la manche sont normalisées en titres seuls
-  homogènes (la bonne reste au même `correctIndex`, `answerLabel` reste
-  « Artiste — Titre ») et les métadonnées de l'extrait résolu sont conservées
+  homogènes, puis mélangées uniformément côté serveur avec `correctIndex`
+  remappé (la proposition correcte reste exactement la même et `answerLabel`
+  reste « Artiste — Titre ») et les métadonnées de l'extrait résolu sont
+  conservées
+
+#### Scenario: Mélange uniforme des propositions sans biais de position
+- **WHEN** le LLM renvoie systématiquement la bonne réponse en première
+  position (`options[0]`, `correctIndex: 0`) sur une série de manches, dans
+  n'importe quel mode (thème, chanson, image, `skipVerification`)
+- **THEN** le serveur mélange uniformément les 4 propositions sur les 4
+  positions possibles (aucune position privilégiée), remappe `correctIndex`
+  pour que l'option correcte reste exactement la même, conserve le contenu des
+  propositions et `answerLabel`, et aucun chemin de génération n'échappe au
+  mélange (preview, repli YouTube, image vérifiée, `imageMissing`,
+  `skipVerification`)
 
 #### Scenario: Demande de 20 à 100 manches
 - **WHEN** l'hôte demande 20, 30, 50, 75 ou 100 manches
@@ -677,7 +701,10 @@ champ `artist` fiable et complet (artiste/compositeur) quand il s'applique ;
 utilisable comme réponse attendue en mode écrit ; (e) aucune réponse multiple
 possible (une seule graphie acceptée, pas de variantes ambiguës) ; (f) pour le
 mode audio, des durées d'extrait et des questions cohérentes avec le
-déroulement automatique. Les morceaux/œuvres générés SHALL rester exploitables
+déroulement automatique ; (g) une position variée de la bonne réponse (jamais
+systématiquement la première) avec la mention que le serveur mélange ensuite
+uniformément les 4 propositions et remappe `correctIndex`. Les
+morceaux/œuvres générés SHALL rester exploitables
 en QCM 4 choix comme en saisie écrite « Artiste + Titre » grâce aux métadonnées
 `previewTitle`/`previewArtist` (ou `title`/`artist`) conservées.
 
@@ -685,7 +712,8 @@ en QCM 4 choix comme en saisie écrite « Artiste + Titre » grâce aux métadon
 - **WHEN** la génération audio ou image construit le prompt système
 - **THEN** le prompt contient les consignes explicites de 4 propositions
   homogènes, de titre complet exact, d'artiste fiable, de `answerLabel` non
-  ambigu et compatible avec la validation écrite
+  ambigu et compatible avec la validation écrite, ainsi que de position variée
+  de la bonne réponse et de mélange serveur avec remappage de `correctIndex`
 
 #### Scenario: Manches générées compatibles avec les deux modes
 - **WHEN** une manche est générée par IA puis enregistrée

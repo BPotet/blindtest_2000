@@ -380,6 +380,16 @@ compléter ».
   les consignes de référence et le prompt utilisateur porte le bloc `reference`
   résolu ; le candidat qui reprend la chanson de référence est écarté avec
   `reason: "reference_excluded"`.
+- **Anti-biais de position des propositions** : le serveur mélange
+  uniformément les 4 options (permutation Fisher-Yates, aléa injectable pour
+  les tests) et remappe `correctIndex` pour que l'option correcte reste
+  exactement la même ; le contenu des options et `answerLabel` sont conservés.
+  Ce mélange s'applique à toutes les générations IA (preview, repli YouTube,
+  image vérifiée ou `imageMissing`, `skipVerification`, modes thème/chanson).
+  Le prompt demande une position variée de la bonne réponse (jamais
+  systématiquement la première) mais le serveur garantit le mélange ; l'ordre
+  mélangé est celui du brouillon, de l'éditeur et de la partie (aucun second
+  mélange au lancement).
 - **Résolution audio (mode audio)** : pour chaque proposition, recherche d'abord
   un **extrait officiel** via le résolveur existant iTunes puis Deezer
   (correspondance titre/artiste exigée, tolérante aux variantes de catalogue :
@@ -606,11 +616,13 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   de question et options, cohérence titre/`answerLabel`/bonne réponse) ne
   bloquent plus : elles restent détaillées dans les prompts système pour guider
   le LLM, mais une opération `add`/`replace`/`update` qui s'en écarte est
-  appliquée telle qu'envoyée (options et `answerLabel` conservés, seuls les
-  espaces de bord retirés, sans normalisation abusive ni réécriture avec
-  `answerLabel`) et les points à vérifier sont renvoyés dans `warnings` et dans
-  `reply`. La génération de quiz conserve de son côté sa validation sémantique
-  stricte (voir la section génération ci-dessus). Pour une manche image, le LLM fournit `imageUrl` (URL
+  appliquée avec le contenu envoyé (options et `answerLabel` conservés, seuls
+  les espaces de bord retirés, sans normalisation abusive ni réécriture avec
+  `answerLabel`) ; l'ordre des options est mélangé uniformément côté serveur
+  avec `correctIndex` remappé pour préserver la bonne réponse, et les points à
+  vérifier sont renvoyés dans `warnings` et dans `reply`. La génération de
+  quiz conserve de son côté sa validation sémantique stricte (voir la section
+  génération ci-dessus). Pour une manche image, le LLM fournit `imageUrl` (URL
   directe http(s) ≤ 500 caractères, alias `image`) ou `imageQuery` (≤ 200
   caractères), `artist` est facultatif, la manche est sans audio (`youtube`
   vide, aucun champ preview) et seuls `imageUrl`/`imageQuery` sont acceptés
@@ -753,18 +765,25 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   authentification et propriété, champ audio ou URL interdit, revalidation
   preview/YouTube/image, image refusée sur manche audio, dépassement de
   100 manches, JSON invalide, plafond d'opérations). Les options fournies par le
-  LLM sont appliquées telles qu'envoyées (espaces de bord retirés uniquement),
-  sans retrait de préfixe artiste ni réécriture avec `answerLabel` ; sans
-  `answerLabel`, `answerLabel` et les métadonnées audio/preview restent
-  inchangés ; si `patch.answerLabel` est fourni, il remplace la réponse révélée
-  sans être réinjecté dans les options. Pour `add`/`replace`, les mêmes écarts
-  sémantiques produisent des avertissements après résolution ; seule la
-  résolution effective de la source (audio ou image) ou un schéma/une image
-  invalide peut écarter une manche. Pour une question d'œuvre, un candidat dont
-  `artist` porte le titre de l'œuvre et `title` le morceau suivi du compositeur
-  entre parenthèses (exemple Tenet / « The Plan (Ludwig Göransson) ») voit ses
-  métadonnées normalisées pour la résolution preview/YouTube, tout en conservant
-  les options et `answerLabel` tels qu'envoyés. Une mise à jour Tardis / Doctor
+  LLM conservent leur contenu tel qu'envoyé (espaces de bord retirés
+  uniquement), sans retrait de préfixe artiste ni réécriture avec
+  `answerLabel` ; leur ordre est en revanche mélangé uniformément côté serveur
+  avec `correctIndex` remappé pour que la bonne option reste la même (sur
+  `add`/`replace` et sur `update` fournissant `options` ; un `update` sans
+  `options` conserve l'ordre et `correctIndex` existants). Le prompt demande
+  une position variée de la bonne réponse et rappelle que le serveur mélange
+  ensuite et remappe l'index. Sans `answerLabel`, `answerLabel` et les
+  métadonnées audio/preview restent inchangés ; si `patch.answerLabel` est
+  fourni, il remplace la réponse révélée sans être réinjecté dans les options.
+  Pour `add`/`replace`, les mêmes écarts sémantiques produisent des
+  avertissements après résolution ; seule la résolution effective de la source
+  (audio ou image) ou un schéma/une image invalide peut écarter une manche.
+  Pour une question d'œuvre, un candidat dont `artist` porte le titre de
+  l'œuvre et `title` le morceau suivi du compositeur entre parenthèses (exemple
+  Tenet / « The Plan (Ludwig Göransson) ») voit ses métadonnées normalisées
+  pour la résolution preview/YouTube, tout en conservant le contenu des options
+  et `answerLabel` tels qu'envoyés (ordre des options mélangé et `correctIndex`
+  remappé côté serveur). Une mise à jour Tardis / Doctor
   Who ou des options dupliquées (`Bloup` ×3) est ainsi appliquée sans
   `invalid_updated_qcm` ni rejet du lot, avec un avertissement non bloquant.
   Quand aucune modification effective n'est appliquée (`changed: false`), la
