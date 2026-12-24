@@ -31,6 +31,8 @@ export interface PreviewSearchResult {
   artworkUrl?: string;
   previewUrl: string;
   duration?: number;
+  /** Interprètes/contributeurs confirmés par le catalogue (Deezer, détail piste). */
+  contributors?: string[];
 }
 
 /** Une manche telle que stockée côté serveur (contient la réponse — jamais envoyée aux joueurs). */

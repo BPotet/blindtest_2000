@@ -47,6 +47,7 @@ interface RawItem {
   artworkUrl?: string;
   previewUrl: string;
   duration?: number;
+  contributors?: string[];
 }
 
 function parseYear(value: unknown): number | undefined {
@@ -152,6 +153,7 @@ function rankItems(query: string, items: RawItem[], maxResults: number): Preview
       artworkUrl: item.artworkUrl,
       previewUrl: item.previewUrl,
       duration: item.duration,
+      ...(item.contributors?.length ? { contributors: item.contributors } : {}),
     });
     if (out.length >= maxResults) break;
   }
@@ -203,6 +205,14 @@ function mapDeezerResult(raw: Record<string, unknown>): RawItem | null {
   const artwork = albumObj && typeof albumObj.cover_medium === 'string' ? albumObj.cover_medium : undefined;
   const duration = typeof raw.duration === 'number' ? raw.duration : undefined;
   const year = parseYear(raw.release_date);
+  const contributorNames: string[] = [];
+  if (Array.isArray(raw.contributors)) {
+    for (const entry of raw.contributors) {
+      if (!entry || typeof entry !== 'object') continue;
+      const name = (entry as Record<string, unknown>).name;
+      if (typeof name === 'string' && name.trim()) contributorNames.push(name.trim());
+    }
+  }
   return {
     provider: 'deezer',
     providerId: String(id),
@@ -213,6 +223,7 @@ function mapDeezerResult(raw: Record<string, unknown>): RawItem | null {
     artworkUrl: artwork,
     previewUrl,
     duration,
+    ...(contributorNames.length > 0 ? { contributors: contributorNames } : {}),
   };
 }
 
@@ -244,6 +255,7 @@ export class PreviewService {
   private readonly maxResults: number;
   private readonly searchCache = new Map<string, CacheEntry>();
   private readonly resolveCache = new Map<string, { expiresAt: number; result: PreviewSearchResult }>();
+  private readonly contributorCache = new Map<string, { expiresAt: number; names: string[] }>();
   private readonly inflight = new Map<string, Promise<PreviewSearchResult[]>>();
 
   constructor(opts: PreviewServiceOptions = {}) {
@@ -277,7 +289,7 @@ export class PreviewService {
   }
 
   private async searchItunes(query: string): Promise<RawItem[]> {
-    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=12&country=${encodeURIComponent(this.country)}`;
+    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&media=music&limit=25&country=${encodeURIComponent(this.country)}`;
     const json = (await this.fetchJson(url, 'itunes')) as { results?: unknown[] };
     if (!Array.isArray(json.results)) return [];
     return json.results
@@ -286,7 +298,7 @@ export class PreviewService {
   }
 
   private async searchDeezer(query: string): Promise<RawItem[]> {
-    const url = `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=12`;
+    const url = `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=25`;
     const json = (await this.fetchJson(url, 'deezer')) as { data?: unknown[] };
     if (!Array.isArray(json.data)) return [];
     return json.data
@@ -350,7 +362,7 @@ export class PreviewService {
   ): Promise<PreviewSearchResult[]> {
     const query = rawQuery.trim().slice(0, 120);
     if (query.length < 2) return [];
-    const max = Math.min(Math.max(limit ?? this.maxResults, 1), 12);
+    const max = Math.min(Math.max(limit ?? this.maxResults, 1), 25);
     const key = `${opts.provider ?? 'auto'}:${normalizePreviewText(query)}:${max}`;
     const cached = this.getCachedSearch(key);
     if (cached) return cached.slice(0, max);
@@ -437,6 +449,7 @@ export class PreviewService {
       artworkUrl: raw.artworkUrl,
       previewUrl: raw.previewUrl,
       duration: raw.duration,
+      ...(raw.contributors?.length ? { contributors: raw.contributors } : {}),
     };
     const expiry = parsePreviewExpiry(result.previewUrl);
     const ttlEnd = this.now() + this.cacheTtlMs;
@@ -445,6 +458,43 @@ export class PreviewService {
       expiresAt: expiry !== null ? Math.min(ttlEnd, expiry) : ttlEnd,
     });
     return { ...result };
+  }
+
+  /**
+   * Récupère les interprètes/contributeurs d'un morceau (Deezer uniquement :
+   * la recherche Deezer ne les renvoie pas, il faut le détail `/track/{id}`).
+   * Sert à confirmer un featuring/collaboration absent du nom d'artiste
+   * principal (ex. « Bande organisée » créditée Kofs avec Jul en contributeur).
+   */
+  async lookupContributors(provider: PreviewProvider, providerId: string): Promise<string[]> {
+    const id = String(providerId ?? '').trim();
+    if (!id || provider !== 'deezer') return [];
+    const key = `${provider}:${id}`;
+    const cached = this.contributorCache.get(key);
+    if (cached && cached.expiresAt > this.now()) return [...cached.names];
+    const json = (await this.fetchJson(
+      `https://api.deezer.com/track/${encodeURIComponent(id)}`,
+      'deezer',
+    )) as Record<string, unknown>;
+    const names = new Set<string>();
+    const artistObj = json.artist as Record<string, unknown> | undefined;
+    if (artistObj && typeof artistObj.name === 'string' && artistObj.name.trim()) {
+      names.add(artistObj.name.trim());
+    }
+    if (Array.isArray(json.contributors)) {
+      for (const entry of json.contributors) {
+        if (!entry || typeof entry !== 'object') continue;
+        const name = (entry as Record<string, unknown>).name;
+        if (typeof name === 'string' && name.trim()) names.add(name.trim());
+      }
+    }
+    const list = [...names].slice(0, 25);
+    if (this.contributorCache.size >= 200) {
+      const oldest = this.contributorCache.keys().next().value;
+      if (oldest !== undefined) this.contributorCache.delete(oldest);
+    }
+    this.contributorCache.set(key, { names: list, expiresAt: this.now() + this.cacheTtlMs });
+    return [...list];
   }
 }
 

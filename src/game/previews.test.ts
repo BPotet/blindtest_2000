@@ -279,6 +279,68 @@ describe('PreviewService.search', () => {
     await expect(service.search('Queen Bohemian Rhapsody', 5, { provider: 'itunes' })).resolves.toEqual([]);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
+
+  it('demande jusqu’à 25 résultats musicaux iTunes (media=music) et plafonne au-delà', async () => {
+    const fetchUrls: string[] = [];
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      fetchUrls.push(url.toString());
+      const idx = fetchUrls.length;
+      return jsonResponse({
+        results: Array.from({ length: 25 }, (_, i) =>
+          itunesTrack({
+            trackId: 1000 * idx + i,
+            trackName: `Titre ${i}`,
+            artistName: 'Artiste',
+            previewUrl: `https://audio.test/${idx}-${i}.m4a`,
+          }),
+        ),
+      });
+    });
+    const service = new PreviewService({ fetchFn: fetchFn as unknown as typeof fetch });
+    const results = await service.search('Titre', 25);
+    expect(results).toHaveLength(25);
+    const firstUrl = new URL(fetchUrls[0]);
+    expect(firstUrl.searchParams.get('entity')).toBe('song');
+    expect(firstUrl.searchParams.get('media')).toBe('music');
+    expect(firstUrl.searchParams.get('limit')).toBe('25');
+    await expect(service.search('Titre 2', 99)).resolves.toHaveLength(25);
+    const secondUrl = new URL(fetchUrls[1]);
+    expect(secondUrl.searchParams.get('limit')).toBe('25');
+
+    // Le défaut public reste 8 résultats.
+    const defaultFetch = vi.fn(async () =>
+      jsonResponse({
+        results: Array.from({ length: 25 }, (_, i) =>
+          itunesTrack({
+            trackId: i,
+            trackName: `Morceau ${i}`,
+            artistName: 'Artiste',
+            previewUrl: `https://audio.test/${i}.m4a`,
+          }),
+        ),
+      }),
+    );
+    const defaultService = new PreviewService({
+      fetchFn: defaultFetch as unknown as typeof fetch,
+    });
+    await expect(defaultService.search('Morceau')).resolves.toHaveLength(8);
+  });
+
+  it('propage les contributeurs Deezer quand la réponse de recherche les fournit', async () => {
+    const fetchFn = vi.fn(async () =>
+      jsonResponse({
+        data: [
+          deezerTrack({
+            contributors: [{ name: 'Kofs' }, { name: 'Jul' }, { name: '' }, null],
+          }),
+        ],
+      }),
+    );
+    const service = new PreviewService({ fetchFn: fetchFn as unknown as typeof fetch });
+    const [first] = await service.search('Bande organisée', 2, { provider: 'deezer' });
+    expect(first.contributors).toEqual(['Kofs', 'Jul']);
+  });
 });
 
 describe('PreviewService.resolve — rafraîchissement Deezer', () => {
@@ -326,6 +388,66 @@ describe('PreviewService.resolve — rafraîchissement Deezer', () => {
     const result = await service.resolve('itunes', '123');
     expect(result.provider).toBe('itunes');
     expect(result.previewUrl).toBe('https://audio-ssl.itunes.apple.com/preview.m4a');
+  });
+});
+
+describe('PreviewService.lookupContributors', () => {
+  it('lit le détail /track/{id}, déduplique artiste + contributeurs et met en cache', async () => {
+    let calls = 0;
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      expect(url).toContain('api.deezer.com/track/777');
+      calls += 1;
+      return jsonResponse({
+        ...deezerTrack({ id: 777, title: 'Bande organisée', artist: { name: 'Kofs' } }),
+        contributors: [
+          { name: 'Kofs' },
+          { name: 'Jul' },
+          { name: '  Jul  ' },
+          { name: 'Naps' },
+          { name: '' },
+          null,
+          'Soprano',
+        ],
+      });
+    });
+    let now = 10_000;
+    const service = new PreviewService({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      now: () => now,
+      cacheTtlMs: 60_000,
+    });
+    await expect(service.lookupContributors('deezer', '777')).resolves.toEqual([
+      'Kofs',
+      'Jul',
+      'Naps',
+    ]);
+    await expect(service.lookupContributors('deezer', '777')).resolves.toEqual([
+      'Kofs',
+      'Jul',
+      'Naps',
+    ]);
+    expect(calls).toBe(1);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    // Expiration du cache : nouvel appel réseau.
+    now += 60_001;
+    await service.lookupContributors('deezer', '777');
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('ne fait aucun appel réseau pour iTunes ou un identifiant vide', async () => {
+    const fetchFn = vi.fn();
+    const service = new PreviewService({ fetchFn: fetchFn as unknown as typeof fetch });
+    await expect(service.lookupContributors('itunes', '123')).resolves.toEqual([]);
+    await expect(service.lookupContributors('deezer', ' ')).resolves.toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('laisse l’erreur du détail remonter (le résolveur l’ignore)', async () => {
+    const fetchFn = vi.fn(async () => jsonResponse({ error: 'down' }, 503));
+    const service = new PreviewService({ fetchFn: fetchFn as unknown as typeof fetch });
+    await expect(service.lookupContributors('deezer', '777')).rejects.toThrow(/deezer/);
   });
 });
 
