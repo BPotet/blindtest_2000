@@ -692,6 +692,14 @@ describe('RoomManager — isolation', () => {
     expect(mgr.pruneStale(1000)).toBe(1);
     expect(mgr.size).toBe(0);
   });
+
+  it('retire immédiatement une salle fermée', () => {
+    const mgr = new RoomManager();
+    const room = mgr.create(makeQuiz());
+    mgr.remove(room.code.toLowerCase());
+    expect(mgr.get(room.code)).toBeUndefined();
+    expect(mgr.size).toBe(0);
+  });
 });
 
 

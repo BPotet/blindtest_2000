@@ -375,6 +375,171 @@ describe('Mode auto — relais du décompte (Socket.IO)', () => {
   }, 12000);
 });
 
+describe('Fermeture de salle et départ du lobby (Socket.IO)', () => {
+  it('ferme la salle : room:closed diffusé, salle supprimée, code/QR invalides, double clic sans effet', async () => {
+    const host = connectHost();
+    await once(host, 'connect');
+    host.emit('host:createRoom', { quizId: 'demo-tubes' });
+    const created = await once<any>(host, 'host:roomCreated');
+    const code = created.code;
+
+    const alice = connect();
+    alice.emit('player:join', { code, pseudo: 'Alice' });
+    const joined = await once<any>(alice, 'player:joined');
+
+    // Un joueur encore sur l'écran de choix d'équipe observe la salle : il est
+    // prévenu lui aussi de la fermeture.
+    const watcher = connect();
+    await once(watcher, 'connect');
+    watcher.emit('player:watchRoom', { code });
+    await once<any>(watcher, 'room:teams');
+
+    const hostClosed = once<any>(host, 'room:closed');
+    const aliceClosed = once<any>(alice, 'room:closed');
+    const watcherClosed = once<any>(watcher, 'room:closed');
+    host.emit('host:closeRoom');
+    const [hc, ac, wc] = await Promise.all([hostClosed, aliceClosed, watcherClosed]);
+    expect(hc).toMatchObject({ code, reason: 'host_closed' });
+    expect(ac.code).toBe(code);
+    expect(ac.message).toMatch(/annulé la partie/i);
+    expect(wc).toMatchObject({ code, reason: 'host_closed' });
+
+    // Le code et le QR sont invalidés.
+    expect((await fetch(`http://localhost:${port}/api/room/${code}`)).status).toBe(404);
+    expect((await fetch(`http://localhost:${port}/api/room/${code}/qr`)).status).toBe(404);
+
+    // Rejoindre ou se reconnecter à une salle fermée échoue clairement.
+    const late = connect();
+    late.emit('player:join', { code, pseudo: 'Bob' });
+    const joinErr = await once<any>(late, 'player:error');
+    expect(joinErr.fatal).toBe(true);
+    expect(joinErr.message).toContain("n'existe pas");
+
+    const reconnect = connect();
+    reconnect.emit('player:reconnect', { code, playerId: joined.playerId });
+    const reconErr = await once<any>(reconnect, 'player:error');
+    expect(reconErr.fatal).toBe(true);
+    expect(reconErr.message).toContain("n'existe plus");
+
+    const hostReconnect = connectHost();
+    hostReconnect.emit('host:reconnect', { code, hostToken: created.hostToken });
+    const hostErr = await once<any>(hostReconnect, 'host:error');
+    expect(hostErr.fatal).toBe(true);
+    expect(hostErr.message).toContain('introuvable');
+
+    // Double clic : le second close est ignoré sans erreur ; l'hôte peut
+    // rouvrir une nouvelle salle.
+    let duplicateError: any = null;
+    host.once('host:error', (p: any) => { duplicateError = p; });
+    host.emit('host:closeRoom');
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(duplicateError).toBeNull();
+    host.emit('host:createRoom', { quizId: 'demo-tubes' });
+    const recreated = await once<any>(host, 'host:roomCreated');
+    expect(recreated.code).not.toBe(code);
+  });
+
+  it('ferme une salle même en pleine manche (minuteur serveur nettoyé)', async () => {
+    const host = connectHost();
+    await once(host, 'connect');
+    host.emit('host:createRoom', { quizId: 'demo-tubes' });
+    const created = await once<any>(host, 'host:roomCreated');
+    const alice = connect();
+    alice.emit('player:join', { code: created.code, pseudo: 'Alice' });
+    await once<any>(alice, 'player:joined');
+
+    host.emit('host:startRound');
+    await once<any>(host, 'host:roundStarted');
+    const closed = once<any>(alice, 'room:closed');
+    host.emit('host:closeRoom');
+    expect((await closed).code).toBe(created.code);
+    expect((await fetch(`http://localhost:${port}/api/room/${created.code}`)).status).toBe(404);
+  });
+
+  it('n\'affecte pas les autres salles ouvertes en parallèle', async () => {
+    const host1 = connectHost();
+    await once(host1, 'connect');
+    host1.emit('host:createRoom', { quizId: 'demo-tubes' });
+    const room1 = await once<any>(host1, 'host:roomCreated');
+    const host2 = connectHost();
+    await once(host2, 'connect');
+    host2.emit('host:createRoom', { quizId: 'demo-tubes' });
+    const room2 = await once<any>(host2, 'host:roomCreated');
+    const bob = connect();
+    bob.emit('player:join', { code: room2.code, pseudo: 'Bob' });
+    await once<any>(bob, 'player:joined');
+
+    const closed1 = once<any>(host1, 'room:closed');
+    host1.emit('host:closeRoom');
+    expect((await closed1).code).toBe(room1.code);
+
+    // La salle 2 reste intacte et fonctionnelle.
+    const api = await fetch(`http://localhost:${port}/api/room/${room2.code}`);
+    expect(api.status).toBe(200);
+    expect(((await api.json()) as any).playerCount).toBe(1);
+    const loading = once<any>(bob, 'player:roundLoading');
+    host2.emit('host:startRound');
+    await once<any>(host2, 'host:roundStarted');
+    expect((await loading).roundIndex).toBe(0);
+  });
+
+  it('un joueur quitte le lobby : player:left, retiré de la salle, hôte mis à jour', async () => {
+    const host = connectHost();
+    await once(host, 'connect');
+    host.emit('host:createRoom', { quizId: 'demo-tubes' });
+    const created = await once<any>(host, 'host:roomCreated');
+    const code = created.code;
+
+    const alice = connect();
+    alice.emit('player:join', { code, pseudo: 'Alice' });
+    await once<any>(alice, 'player:joined');
+
+    const hostUpdate = new Promise<any>((resolve) => {
+      const onPlayers = (p: any) => {
+        if ((p.players || []).length === 0) {
+          host.off('room:players', onPlayers);
+          resolve(p);
+        }
+      };
+      host.on('room:players', onPlayers);
+    });
+    const left = once<any>(alice, 'player:left');
+    alice.emit('player:leave');
+    expect((await left).code).toBe(code);
+    const update = await hostUpdate;
+    expect(update.players).toEqual([]);
+
+    // La salle reste ouverte, sans le joueur parti.
+    const api = await fetch(`http://localhost:${port}/api/room/${code}`);
+    expect(api.status).toBe(200);
+    expect(((await api.json()) as any).playerCount).toBe(0);
+
+    // Le même socket peut rejoindre une autre salle proprement.
+    alice.emit('player:join', { code, pseudo: 'Alice' });
+    expect((await once<any>(alice, 'player:joined')).code).toBe(code);
+  });
+
+  it('refuse de quitter la salle pendant une partie (pas de fuite de score)', async () => {
+    const host = connectHost();
+    await once(host, 'connect');
+    host.emit('host:createRoom', { quizId: 'demo-tubes' });
+    const created = await once<any>(host, 'host:roomCreated');
+    const alice = connect();
+    alice.emit('player:join', { code: created.code, pseudo: 'Alice' });
+    await once<any>(alice, 'player:joined');
+
+    host.emit('host:startRound');
+    await once<any>(host, 'host:roundStarted');
+    alice.emit('player:leave');
+    const err = await once<any>(alice, 'player:error');
+    expect(err.fatal).toBeFalsy();
+    expect(err.message).toMatch(/pendant une partie/i);
+
+    const api = await fetch(`http://localhost:${port}/api/room/${created.code}`);
+    expect(((await api.json()) as any).playerCount).toBe(1);
+  });
+});
+
 describe('Mode de réponse — QCM et écrit (Socket.IO)', () => {
   async function openWriteRoom() {
     const owner = await server.quizRepo.getUserByUsername('admin');
