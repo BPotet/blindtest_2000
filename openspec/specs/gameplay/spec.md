@@ -34,6 +34,69 @@ salle), sans compte, uniquement tant que la salle est au lobby.
 - **WHEN** un joueur tente de rejoindre une salle dont la partie a commencé
 - **THEN** le système refuse
 
+### Requirement: Départ d'un joueur depuis la salle d'attente
+Un joueur présent au lobby SHALL pouvoir quitter volontairement la salle
+d'attente (action confirmée côté client). Le serveur SHALL le retirer de la
+salle, nettoyer sa session socket et prévenir l'hôte (compteur et liste des
+joueurs), sans fermer la salle ni affecter les autres joueurs. Le départ SHALL
+être refusé tant que la partie est en cours (`state !== lobby`), avec une erreur
+non fatale laissant le joueur dans la partie.
+
+#### Scenario: Départ volontaire au lobby
+- **WHEN** un joueur confirme « Quitter la salle d'attente » alors que la salle
+  est au lobby
+- **THEN** il reçoit `player:left`, revient à l'écran de connexion avec un
+  message honnête, sa session locale est nettoyée, l'hôte voit son compteur
+  décrémenter et la salle reste ouverte avec le même code
+
+#### Scenario: Retour possible dans la même salle
+- **WHEN** le joueur qui vient de quitter le lobby ressaisit le code de la salle
+  toujours ouverte
+- **THEN** il peut la rejoindre à nouveau comme n'importe quel joueur
+
+#### Scenario: Départ refusé pendant une partie
+- **WHEN** un joueur tente de quitter la salle alors que la partie a commencé
+- **THEN** le serveur refuse avec une erreur non fatale et le joueur reste dans
+  la partie
+
+### Requirement: Annulation de la partie depuis le lobby
+Depuis le lobby, l'hôte SHALL pouvoir annuler la partie et fermer définitivement
+la salle après une confirmation explicite. La fermeture SHALL supprimer la
+salle, invalider son code et son QR, arrêter les minuteurs et dynamiques en
+cours (manche, partie automatique, décompte), notifier tous les joueurs (y
+compris ceux qui observent les équipes) et l'écran public, puis renvoyer l'hôte
+au menu. L'action SHALL être idempotente (double clic ou événement tardif sans
+effet) et strictement isolée des autres salles. Un joueur qui tente de rejoindre
+ou de se reconnecter à une salle fermée SHALL recevoir un refus explicite.
+
+#### Scenario: Fermeture définitive depuis le lobby
+- **WHEN** l'hôte confirme « Annuler la partie » dans le lobby
+- **THEN** le serveur émet `room:closed` vers la salle et le lobby, supprime la
+  salle, nettoie le minuteur éventuel, invalide le code et le QR (API 404), et
+  l'hôte revient au menu avec son état local (`bt_host`) effacé
+
+#### Scenario: Joueurs et écran public prévenus
+- **WHEN** la salle est fermée par l'hôte
+- **THEN** chaque joueur revient à l'écran de connexion avec le message
+  « L'hôte a annulé la partie. » et sa session locale nettoyée, et l'écran
+  public affiche l'état d'attente annulé avec le même message, sans erreur JS
+
+#### Scenario: Rejoindre ou se reconnecter à une salle annulée refusé
+- **WHEN** un joueur tente de rejoindre, de se reconnecter ou que l'hôte tente de
+  reprendre une salle fermée
+- **THEN** le serveur répond par une erreur fatale explicite (salle inexistante
+  ou introuvable)
+
+#### Scenario: Double clic et fermeture pendant une manche
+- **WHEN** l'hôte émet deux fermetures successives ou ferme une salle en cours
+  de manche
+- **THEN** la seconde fermeture est ignorée sans erreur, le minuteur serveur est
+  nettoyé, et l'hôte peut rouvrir une nouvelle salle avec un nouveau code
+
+#### Scenario: Isolation des autres salles
+- **WHEN** une salle est fermée alors qu'une autre salle tourne en parallèle
+- **THEN** l'autre salle et ses joueurs restent intacts et fonctionnels
+
 ### Requirement: Le minuteur ne démarre qu'au vrai départ de l'extrait
 La fenêtre de réponse d'une manche SHALL ne s'ouvrir que lorsque l'extrait joue
 réellement, pas au clic « démarrer » ni pendant le chargement, pour ne pas voler
@@ -121,7 +184,9 @@ par équipe.
 ### Requirement: Contrôles hôte et annulation
 L'hôte SHALL pouvoir, pendant la partie : rejouer l'extrait, mettre en pause /
 reprendre (chrono gelé équitablement), passer une manche (sans la noter), exclure
-un joueur, et **annuler la partie** (retour au lobby, scores remis à zéro).
+un joueur, et **annuler la partie en cours** (retour au lobby, scores remis à
+zéro). Depuis le lobby, l'annulation ferme définitivement la salle et renvoie
+l'hôte au menu (voir « Annulation de la partie depuis le lobby »).
 
 #### Scenario: Annulation d'une partie lancée
 - **WHEN** l'hôte annule la partie en cours

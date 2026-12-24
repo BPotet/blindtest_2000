@@ -82,6 +82,13 @@ inclus et ce qui viendra ensuite.
   calculés **uniquement à partir d'horodatages serveur** — aucune valeur envoyée
   par le client n'est utilisée.
 - **Salles isolées** : plusieurs parties tournent en parallèle sans jamais se voir.
+- **Annulation propre et départ du lobby** : depuis le lobby, l'hôte peut
+  **annuler la partie** (*Annuler la partie*, confirmation explicite accessible) :
+  la salle est fermée définitivement, le code et le QR code ne fonctionnent plus,
+  les joueurs et l'écran public sont prévenus (« L'hôte a annulé la partie. »)
+  et l'hôte revient au menu. Un joueur encore en salle d'attente peut
+  **quitter la salle** sans casser la partie de l'hôte (bouton masqué une fois la
+  manche lancée).
 - **Nombre de joueurs illimité** : aucune limite artificielle.
 - **Reconnexion** : recharger la page ou perdre le réseau ne fait pas perdre son
   score ni sa place.
@@ -130,8 +137,10 @@ inclus et ce qui viendra ensuite.
   pendant l'attente **les joueurs voient le décompte** avant la chanson suivante
   (« ⏭️ Prochaine chanson dans 5… »). Dès que **tout le monde a répondu**, la
   manche se **révèle après 3 s** sans attendre la fin du minuteur. Une partie peut
-  être **annulée** à tout
-  moment (bouton *Annuler la partie*) pour revenir au lobby (scores remis à zéro).
+  être **annulée** en cours de partie (bouton *Annuler la partie*) pour revenir
+  au lobby (scores remis à zéro) ; depuis le lobby, *Annuler la partie* ferme
+  définitivement la salle et renvoie l'hôte au menu (joueurs et écran public
+  prévenus).
   L'hôte **rejoint sur son téléphone** comme un joueur : il ne
   connaît pas les réponses et **joue à égalité** avec les autres. Un seul clic
   **Démarrer** au début (nécessaire pour l'audio), puis plus rien à toucher.
@@ -1072,7 +1081,9 @@ npm run typecheck # vérification TypeScript
   validation des manches preview et mapping du formulaire.
 - **Intégration** : une partie complète jouée via de vrais clients Socket.IO
   (création de salle, arrivée de 2 joueurs, réponses, scoring serveur, classement,
-  isolation de deux salles simultanées), l'authentification hôte et le CRUD des
+  isolation de deux salles simultanées, fermeture définitive d'une salle depuis le
+  lobby avec invalidation du code/QR et notification des joueurs, départ volontaire
+  d'un joueur au lobby et refus en pleine partie), l'authentification hôte et le CRUD des
   playlists (HTTP), l'endpoint de recherche preview et la persistance/hydratation/
   rafraîchissement des extraits au démarrage et au replay.
   Les tests unitaires du générateur IA (`src/game/ai-quiz.test.ts`) mockent
@@ -1142,7 +1153,11 @@ npm run typecheck # vérification TypeScript
   mobile (`e2e/mobile.spec.ts` : 375×812 et 320×568 sans débordement horizontal,
   cibles ≥ 44 px, champs ≥ 16 px, panneau IA skipVerification + brouillon docké
   + toast au-dessus de la savebar, modale de salle avec CTA collant, chat IA
-  long, partie QCM complète et fin de partie joueur), avec API et médias
+  long, partie QCM complète et fin de partie joueur), ainsi que le parcours
+  d'annulation du lobby et de départ joueur (`e2e/lobby-cancel-leave.spec.ts` :
+  confirmation clavier/Échap/focus, retour menu hôte, joueurs et écran public
+  prévenus, code invalidé, départ d'un joueur sans casser la salle et lancement
+  normal, desktop et mobile 375×812), avec API et médias
   mockés (aucun appel externe). Le serveur est démarré automatiquement et
   YouTube est neutralisé pour un test déterministe.
 

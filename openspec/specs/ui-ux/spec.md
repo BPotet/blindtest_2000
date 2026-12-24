@@ -206,6 +206,53 @@ libellés explicites et rester visibles sur mobile.
   focalisables, avec `aria-pressed` ou libellé explicite, et permettent de
   reprendre le contrôle manuel
 
+### Requirement: Annulation de partie et départ du lobby (confirmation accessible)
+Le lobby hôte SHALL proposer une action visible et explicite « Annuler la
+partie », et l'écran d'attente joueur une action « Quitter la salle d'attente »
+visible uniquement tant que la salle est au lobby (masquée dès qu'une manche
+démarre ou hors lobby). Ces actions destructrices SHALL passer par une modale de
+confirmation partagée (`role="dialog"`, `aria-modal="true"`,
+`aria-labelledby`/`aria-describedby`), avec focus initial sur l'action sûre
+« Rester dans la salle », piège de Tab, fermeture par Échap ou clic sur le fond
+sans effet de bord, focus restitué au déclencheur, cibles ≥ 44 px et bouton de
+confirmation destructif distinct. Les messages de retour SHALL être honnêtes et
+cohérents : hôte renvoyé au menu, joueur renvoyé à la connexion avec
+« L'hôte a annulé la partie. » (fermeture) ou un toast de départ, écran public
+en attente avec statut annulé (`role="status"`, `aria-live="polite"`), code et QR
+invalidés. Le tout SHALL rester sans débordement sur mobile 375×812 (boutons de
+confirmation empilés en pleine largeur) dans les thèmes sombre et clair.
+
+#### Scenario: Modale de confirmation clavier et Échap
+- **WHEN** l'hôte ou un joueur ouvre la confirmation puis appuie sur Tab/Escape,
+  ou clique sur le fond
+- **THEN** le focus reste piégé entre les deux actions, Échap ou le fond ferme
+  sans émettre d'événement serveur, le focus revient sur le bouton déclencheur
+  et la salle reste inchangée
+
+#### Scenario: Annulation confirmée par l'hôte (desktop et mobile)
+- **WHEN** l'hôte confirme « Oui, annuler la partie »
+- **THEN** la salle est fermée, l'hôte revient sur l'accueil avec un toast, son
+  stockage `bt_host` est nettoyé, et le bouton « Annuler la partie » reste
+  accessible (≥ 44 px) à 375×812 sans débordement horizontal
+
+#### Scenario: Joueur après annulation ou départ volontaire
+- **WHEN** la salle est annulée par l'hôte ou que le joueur confirme « Quitter
+  la salle »
+- **THEN** le joueur revient à l'écran de connexion avec le message adapté,
+  `bt_player` est nettoyé, et le bouton « Quitter la salle d'attente » est masqué
+  hors salle d'attente (notamment pendant une manche)
+
+#### Scenario: Écran public annulé
+- **WHEN** l'hôte ferme la salle depuis le lobby
+- **THEN** l'écran public revient sur la scène d'attente et affiche « L'hôte a
+  annulé la partie. » dans un statut accessible annoncé poliment
+
+#### Scenario: Non-régression du lancement normal
+- **WHEN** un joueur rejoint une salle toujours ouverte et que l'hôte démarre
+  la partie
+- **THEN** la manche se lance normalement côté hôte et joueur, sans bouton de
+  départ du lobby résiduel
+
 ### Requirement: Passe mobile transversale (375×812, 320×568 et paysage)
 Tous les écrans hôte, joueur et public SHALL rester utilisables sans
 débordement horizontal ni contrôle tronqué sur mobile portrait (320×568,
