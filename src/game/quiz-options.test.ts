@@ -162,142 +162,133 @@ describe('détection des doublons et quasi-doublons d’options QCM', () => {
 
 
 describe('QuizOptionRegistry — garde-fou anti-doublon inter-manches', () => {
-  it('refuse la réutilisation d’un titre de manche ou d’une bonne réponse, variantes comprises', () => {
+  it('autorise un leurre réutilisé comme bonne réponse (cas Emmenez-moi / La Bohème)', () => {
+    const registry = new QuizOptionRegistry([
+      {
+        roundIndex: 4,
+        title: 'La Bohème',
+        artist: 'Charles Aznavour',
+        options: ['La Bohème', 'Emmenez-moi', 'Hier encore', 'For me formidable'],
+        correctIndex: 0,
+      },
+    ]);
+    const candidate = {
+      title: 'Emmenez-moi',
+      artist: 'Charles Aznavour',
+      options: ['Emmenez-moi', 'La Bohème', 'Sur ma vie', 'À ma fille'],
+      correctIndex: 0,
+    };
+    // Le leurre « Emmenez-moi » de la manche 5 peut devenir la bonne réponse
+    // de la manche 6 : 2 occurrences au total, jamais 3.
+    expect(registry.findRoundConflict(candidate)).toBeNull();
+    registry.addRound(candidate);
+    expect(registry.findConflict('Emmenez-moi (Live)', 'option')).toMatchObject({
+      text: 'Emmenez-moi (Live)',
+      kind: 'option',
+      occurrenceCount: 3,
+      limitExceeded: true,
+      conflictReason: 'option_limit',
+    });
+  });
+
+  it('autorise un leurre réutilisé comme bonne réponse (cas Je te donne / Jean-Jacques Goldman)', () => {
+    const registry = new QuizOptionRegistry([
+      {
+        roundIndex: 0,
+        title: 'Quand on arrive en ville',
+        artist: 'Jean-Jacques Goldman',
+        options: ['Quand on arrive en ville', 'Je te donne', 'Envole-moi', 'Comme toi'],
+        correctIndex: 0,
+      },
+    ]);
+    expect(
+      registry.findRoundConflict({
+        title: 'Je te donne',
+        artist: 'Jean-Jacques Goldman',
+        options: ['Je te donne', 'Quand on arrive en ville', 'Là-bas', 'Tournent les violons'],
+        correctIndex: 0,
+      }),
+    ).toBeNull();
+  });
+
+  it('accepte bonne réponse → leurre puis refuse la 3e occurrence avec occurrenceCount 3', () => {
     const registry = new QuizOptionRegistry([
       {
         roundIndex: 0,
         title: 'Blue Bird',
+        artist: 'Ikimono-gakari',
         options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
         correctIndex: 0,
       },
-      {
-        roundIndex: 1,
-        title: 'Take On Me',
-        options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'],
-        correctIndex: 0,
-      },
     ]);
-
-    const correctConflict = registry.findRoundConflict({
-      title: 'Dance All Night',
-      options: ['Dance All Night', 'Plastic Love', 'Blue Bird', 'Windy Summer'],
-      correctIndex: 0,
-    });
-    expect(correctConflict).toMatchObject({
-      text: 'Blue Bird',
-      kind: 'option',
-      limitExceeded: false,
-      conflictReason: 'reserved_reuse',
-      existing: {
-        roundIndex: 0,
-        roundTitle: 'Blue Bird',
-        text: 'Blue Bird',
-        kind: 'title',
-        role: 'title',
-      },
-    });
-    expect(describeQuizOptionConflict(correctConflict!)).toContain('manche 1 « Blue Bird »');
-
-    const variantConflict = registry.findRoundConflict({
-      title: 'Autre morceau',
-      options: ['Autre morceau', 'Blue Bird (Live)', 'Autre encore', 'Encore un'],
-      correctIndex: 0,
-    });
-    expect(variantConflict).toMatchObject({
-      text: 'Blue Bird (Live)',
-      kind: 'option',
-      existing: { text: 'Blue Bird', kind: 'title', roundTitle: 'Blue Bird' },
-    });
-
-    const titleConflict = registry.findRoundConflict({
-      title: 'Sparkle (Remastered)',
-      options: ['Morceau X', 'Morceau Y', 'Morceau Z', 'Morceau W'],
-      correctIndex: 0,
-    });
-    expect(titleConflict).toMatchObject({
-      text: 'Sparkle (Remastered)',
-      kind: 'title',
-      existing: { text: 'Sparkle', kind: 'option', roundTitle: 'Blue Bird' },
-    });
-  });
-
-  it('accepte 2 occurrences d’une même proposition-leurre puis refuse la 3e avec duplicate_option_limit', () => {
-    const registry = new QuizOptionRegistry([
-      {
-        roundIndex: 0,
-        title: 'Morceau 1',
-        options: ['Morceau 1', 'Leurre partagé', 'Leurre 1B', 'Leurre 1C'],
-        correctIndex: 0,
-      },
-    ]);
+    // Une bonne réponse peut devenir un leurre dans une autre manche (2e occurrence).
     const second = {
-      roundIndex: 1,
-      title: 'Morceau 2',
-      options: ['Morceau 2', 'Leurre partagé', 'Leurre 2B', 'Leurre 2C'],
+      title: 'Take On Me',
+      artist: 'a-ha',
+      options: ['Take On Me', 'Blue Bird', 'Hunting High and Low', 'Stay on These Roads'],
       correctIndex: 0,
     };
     expect(registry.findRoundConflict(second)).toBeNull();
-    registry.addRound(second);
+    registry.addRound({ ...second, roundIndex: 1 });
 
-    const third = {
-      roundIndex: 2,
-      title: 'Morceau 3',
-      options: ['Morceau 3', 'Leurre partagé (Live)', 'Leurre 3B', 'Leurre 3C'],
+    // La 3e occurrence, même en variante d'édition, est refusée.
+    const conflict = registry.findRoundConflict({
+      title: 'Dance All Night',
+      artist: 'Autre artiste',
+      options: ['Dance All Night', 'Plastic Love', 'Blue Bird (Live)', 'Windy Summer'],
       correctIndex: 0,
-    };
-    const conflict = registry.findRoundConflict(third);
+    });
     expect(conflict).toMatchObject({
-      text: 'Leurre partagé (Live)',
+      text: 'Blue Bird (Live)',
       kind: 'option',
-      occurrenceCount: 2,
+      occurrenceCount: 3,
       limitExceeded: true,
       conflictReason: 'option_limit',
-      existing: { roundIndex: 0, text: 'Leurre partagé', kind: 'option', role: 'decoy' },
+      existing: { roundIndex: 0, text: 'Blue Bird', kind: 'option', role: 'correct' },
     });
     expect(conflict?.existingOccurrences).toHaveLength(2);
+    expect(conflict?.existingOccurrenceCount).toBe(2);
     expect(describeQuizOptionConflict(conflict!)).toMatch(/duplicate_option_limit/);
+    expect(describeQuizOptionConflict(conflict!)).toMatch(/3e fois.*2 occurrences/);
     expect(describeQuizOptionConflict(conflict!)).toMatch(/2 fois.*jamais 3 fois/);
   });
 
-  it('refuse une bonne réponse déjà utilisée comme leurre (et inversement) et deux manches sur le même titre', () => {
+  it('refuse deux manches avec le même titre canonique et le même artiste (duplicate_round)', () => {
     const registry = new QuizOptionRegistry([
       {
         roundIndex: 0,
         title: 'Blue Bird',
+        artist: 'Ikimono-gakari',
         options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
         correctIndex: 0,
       },
     ]);
-    // Un leurre ne peut jamais reprendre une bonne réponse existante.
-    expect(
-      registry.findRoundConflict({
-        title: 'Take On Me',
-        options: ['Take On Me', 'Blue Bird', 'Hunting High and Low', 'Stay on These Roads'],
-        correctIndex: 0,
-      }),
-    ).toMatchObject({ conflictReason: 'reserved_reuse', limitExceeded: false });
-
-    // Une nouvelle bonne réponse ne peut pas reprendre un leurre existant, même une seule fois.
-    const decoyAsCorrect = registry.findRoundConflict({
-      title: 'Autre titre',
-      options: ['Ride on Time', 'Autre A', 'Autre B', 'Autre C'],
+    const duplicate = registry.findRoundConflict({
+      title: 'Blue Bird (Remastered)',
+      artist: 'Ikimono-gakari',
+      options: ['Autre A', 'Autre B', 'Autre C', 'Autre D'],
       correctIndex: 0,
     });
-    expect(decoyAsCorrect).toMatchObject({
-      text: 'Ride on Time',
-      kind: 'option',
-      conflictReason: 'reserved_reuse',
+    expect(duplicate).toMatchObject({
+      text: 'Blue Bird (Remastered)',
+      kind: 'title',
+      occurrenceCount: 2,
       limitExceeded: false,
+      conflictReason: 'duplicate_round',
+      existing: { roundIndex: 0, roundTitle: 'Blue Bird', roundArtist: 'Ikimono-gakari' },
     });
+    expect(describeQuizOptionConflict(duplicate!)).toMatch(/duplicate_round/);
+    expect(describeQuizOptionConflict(duplicate!)).toMatch(/même titre canonique et le même artiste/);
 
-    // Deux manches sur le même titre restent interdites.
+    // Même titre mais artiste différent : la manche est autorisée.
     expect(
       registry.findRoundConflict({
         title: 'Blue Bird',
+        artist: 'Autre artiste',
         options: ['Autre A', 'Autre B', 'Autre C', 'Autre D'],
         correctIndex: 0,
       }),
-    ).toMatchObject({ kind: 'title', conflictReason: 'reserved_reuse' });
+    ).toBeNull();
   });
 
   it('ignore la manche elle-même via excludeRoundIndex et reste insensible au clone', () => {
@@ -305,12 +296,14 @@ describe('QuizOptionRegistry — garde-fou anti-doublon inter-manches', () => {
       {
         roundIndex: 0,
         title: 'Blue Bird',
+        artist: 'Ikimono-gakari',
         options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
         correctIndex: 0,
       },
       {
         roundIndex: 1,
         title: 'Take On Me',
+        artist: 'a-ha',
         options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'],
         correctIndex: 0,
       },
@@ -319,6 +312,7 @@ describe('QuizOptionRegistry — garde-fou anti-doublon inter-manches', () => {
       registry.findRoundConflict(
         {
           title: 'Blue Bird',
+          artist: 'Ikimono-gakari',
           options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
           correctIndex: 0,
         },
@@ -330,15 +324,22 @@ describe('QuizOptionRegistry — garde-fou anti-doublon inter-manches', () => {
     clone.addRound({
       roundIndex: 2,
       title: 'Nouveau',
+      artist: 'Nouvel artiste',
       options: ['Nouveau', 'Inédit', 'Autre', 'Encore'],
       correctIndex: 0,
     });
     expect(registry.findConflict('Nouveau', 'title')).toBeNull();
-    expect(clone.findConflict('Nouveau', 'title')).toMatchObject({
+    expect(clone.findConflict('Nouveau', 'title', { artist: 'Nouvel artiste' })).toMatchObject({
       existing: { roundIndex: 2, text: 'Nouveau', kind: 'title' },
+      conflictReason: 'duplicate_round',
     });
     expect(
-      clone.findRoundConflict({ title: 'Take On Me', options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'], correctIndex: 0 }),
+      clone.findRoundConflict({
+        title: 'Take On Me',
+        artist: 'a-ha',
+        options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'],
+        correctIndex: 0,
+      }),
     ).toMatchObject({ existing: { roundIndex: 1, text: 'Take On Me', kind: 'title' } });
   });
 
@@ -384,6 +385,10 @@ describe('QuizOptionRegistry — garde-fou anti-doublon inter-manches', () => {
         },
         { excludeRoundIndex: 2 },
       ),
-    ).toMatchObject({ limitExceeded: true, conflictReason: 'option_limit' });
+    ).toMatchObject({
+      limitExceeded: true,
+      conflictReason: 'option_limit',
+      occurrenceCount: 3,
+    });
   });
 });
