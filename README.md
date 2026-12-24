@@ -368,7 +368,17 @@ compléter ».
   franchise ni un titre et son préfixe/sous-titre : pas « Tron » et « Tron :
   L'héritage », ni « Star Wars » et « Star Wars, épisode V : L'Empire
   contre-attaque » ; si la réponse appartient à une franchise, une seule
-  proposition de cette franchise et 3 œuvres clairement différentes). Les URL audio fournies par le LLM ne sont
+  proposition de cette franchise et 3 œuvres clairement différentes). Les
+  prompts audio et image exigent aussi explicitement « AUCUN DOUBLON NI
+  QUASI-DOUBLON » parmi les 4 propositions (jamais « Blue Bird » deux fois ni
+  « Blue Bird » avec « Blue Bird (Live) » ou « Blue Bird - Remastered 2011 »,
+  la bonne réponse une seule fois, 3 vraies mauvaises réponses distinctes). Côté
+  serveur, un doublon ou quasi-doublon de titre/variante d'édition (après
+  normalisation casse/accents/ponctuation/espaces et suffixes d'édition) est
+  écarté (`invalid_llm_round`) ; si le budget d'appels le permet, un rappel
+  ciblé anti-doublons est ajouté au prompt de la tentative suivante, et le
+  brouillon final ne contient jamais de QCM dupliqué ou ambigu (échec 422 si
+  aucune manche valide). Les URL audio fournies par le LLM ne sont
   **jamais** utilisées : seuls les identifiants résolus par les API musicales
   le sont. En mode image, seules les propositions `imageUrl`/`imageQuery`
   validées par le résolveur d'images sûr sont renseignées dans `image` ; une
@@ -612,17 +622,26 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   utilisée, aucun champ URL supplémentaire non prévu ; normalisation des
   métadonnées `title`/`artist` inversées pour une question d'œuvre lorsque
   l'œuvre correspond à la bonne proposition). En édition conversationnelle, les
-  règles sémantiques (options distinctes, format homogène, cohérence entre type
-  de question et options, cohérence titre/`answerLabel`/bonne réponse) ne
-  bloquent plus : elles restent détaillées dans les prompts système pour guider
-  le LLM, mais une opération `add`/`replace`/`update` qui s'en écarte est
-  appliquée avec le contenu envoyé (options et `answerLabel` conservés, seuls
-  les espaces de bord retirés, sans normalisation abusive ni réécriture avec
-  `answerLabel`) ; l'ordre des options est mélangé uniformément côté serveur
-  avec `correctIndex` remappé pour préserver la bonne réponse, et les points à
-  vérifier sont renvoyés dans `warnings` et dans `reply`. La génération de
-  quiz conserve de son côté sa validation sémantique stricte (voir la section
-  génération ci-dessus). Pour une manche image, le LLM fournit `imageUrl` (URL
+  règles sémantiques (format homogène, cohérence entre type de question et
+  options, cohérence titre/`answerLabel`/bonne réponse) ne bloquent pas : elles
+  restent détaillées dans les prompts système pour guider le LLM, mais une
+  opération `add`/`replace`/`update` qui s'en écarte est appliquée avec le
+  contenu envoyé (options et `answerLabel` conservés, seuls les espaces de bord
+  retirés, sans normalisation abusive ni réécriture avec `answerLabel`) ; l'ordre
+  des options est mélangé uniformément côté serveur avec `correctIndex` remappé
+  pour préserver la bonne réponse, et les points à vérifier sont renvoyés dans
+  `warnings` et dans `reply`. Exception ciblée : les doublons et quasi-doublons
+  d'options (même titre canonique après casse/accents/ponctuation/espaces et
+  suffixes d'édition, par exemple « Blue Bird » répété ou « Blue Bird (Live) »)
+  déclenchent d'abord une tentative de réparation unique auprès du LLM ; si la
+  réponse réparée est valide avec 4 options strictement distinctes et
+  `answerLabel`/`correctIndex` cohérents, elle est adoptée, sinon seule
+  l'opération fautive (`add` concernée, `replace` ou `update` avec `options`) est
+  écartée (`skipped`, raison `invalid_llm_round`, `failureCode:
+  "duplicate_options"`) avec un avertissement `duplicate_options`, les autres
+  opérations valides restant appliquées — aucune manche aux options dupliquées
+  n'est jamais enregistrée. La génération de quiz conserve de son côté sa
+  validation sémantique stricte (voir la section génération ci-dessus). Pour une manche image, le LLM fournit `imageUrl` (URL
   directe http(s) ≤ 500 caractères, alias `image`) ou `imageQuery` (≤ 200
   caractères), `artist` est facultatif, la manche est sans audio (`youtube`
   vide, aucun champ preview) et seuls `imageUrl`/`imageQuery` sont acceptés
@@ -644,9 +663,11 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   `options` (homogènes, de la catégorie demandée, propositions complètes et
   reconnaissables — pas de sous-titre seul type « L'héritage » pour « Tron :
   L'héritage » ou « Aux frontières du réel » pour « X-Files : Aux frontières du
-  réel » —, distinctes et sans ambiguïté (jamais deux déclinaisons d'une même
-  franchise ni un titre et son préfixe/sous-titre comme « Tron » et « Tron :
-  L'héritage » ou « Star Wars » et « Star Wars, épisode V : L'Empire
+  réel » —, strictement distinctes et sans doublon ni quasi-doublon de
+  titre/variante (exemple « Blue Bird » répété ou « Blue Bird (Live) », bonne
+  réponse présente une seule fois) et sans ambiguïté (jamais deux déclinaisons
+  d'une même franchise ni un titre et son préfixe/sous-titre comme « Tron » et
+  « Tron : L'héritage » ou « Star Wars » et « Star Wars, épisode V : L'Empire
   contre-attaque » ; une seule proposition de la franchise de la bonne réponse),
   sans suffixe « Theme »/« Song »/« OST » parasite, sans
   format « Artiste — Titre »), le
@@ -750,21 +771,27 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   `update` qui ne modifie aucun champ QCM (par exemple une reformulation de
   `question`) s'applique toujours sans revalider ni altérer les options
   existantes laissées intactes, même si leur format ne correspond pas au titre
-  du morceau. Les contrôles sémantiques sont non bloquants : lorsqu'une
-  modification touche la question ou le QCM et détecte une incohérence entre le
-  type de réponse demandé par la question et les options / la réponse révélée,
-  des doublons d'options, un format mélangé, une bonne réponse ou un
-  `answerLabel` incohérent avec le titre, ou un `answerLabel` changé, la
-  modification est appliquée intégralement et les points à vérifier sont
-  renvoyés dans `warnings` (codes `question_options_incoherence`,
-  `duplicate_options`, `option_format`, `answer_title_mismatch`,
-  `answer_label_mismatch`, `answer_label_title_mismatch`) et dans `reply` sous
-  la forme « Points à vérifier : … ». Une manche n'est jamais écartée pour ces
-  raisons (`incoherent_round` a été supprimé) ; seuls les contrôles structurels
-  et de sécurité restent bloquants (schéma/4 options/`correctIndex`/bornes,
+  du morceau. Les contrôles sémantiques sont non bloquants hors
+  doublons/quasi-doublons d'options : lorsqu'une modification touche la question
+  ou le QCM et détecte une incohérence entre le type de réponse demandé par la
+  question et les options / la réponse révélée, un format mélangé, une bonne
+  réponse ou un `answerLabel` incohérent avec le titre, ou un `answerLabel`
+  changé, la modification est appliquée intégralement et les points à vérifier
+  sont renvoyés dans `warnings` (codes `question_options_incoherence`,
+  `option_format`, `answer_title_mismatch`, `answer_label_mismatch`,
+  `answer_label_title_mismatch`) et dans `reply` sous la forme « Points à
+  vérifier : … ». Une manche n'est jamais écartée pour ces raisons
+  (`incoherent_round` a été supprimé) ; seuls les contrôles structurels et de
+  sécurité restent bloquants (schéma/4 options/`correctIndex`/bornes,
   authentification et propriété, champ audio ou URL interdit, revalidation
   preview/YouTube/image, image refusée sur manche audio, dépassement de
-  100 manches, JSON invalide, plafond d'opérations). Les options fournies par le
+  100 manches, JSON invalide, plafond d'opérations). Pour un doublon ou
+  quasi-doublon d'options, le serveur tente d'abord une réparation ciblée
+  unique (adoptée si elle renvoie une réponse valide sans doublon) puis, à
+  défaut, écarte uniquement l'opération fautive (`skipped` raison
+  `invalid_llm_round`, `failureCode: "duplicate_options"`) avec un
+  avertissement `duplicate_options`, sans jamais enregistrer de QCM dupliqué ou
+  ambigu. Les options fournies par le
   LLM conservent leur contenu tel qu'envoyé (espaces de bord retirés
   uniquement), sans retrait de préfixe artiste ni réécriture avec
   `answerLabel` ; leur ordre est en revanche mélangé uniformément côté serveur
@@ -783,9 +810,11 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   Tenet / « The Plan (Ludwig Göransson) ») voit ses métadonnées normalisées
   pour la résolution preview/YouTube, tout en conservant le contenu des options
   et `answerLabel` tels qu'envoyés (ordre des options mélangé et `correctIndex`
-  remappé côté serveur). Une mise à jour Tardis / Doctor
-  Who ou des options dupliquées (`Bloup` ×3) est ainsi appliquée sans
-  `invalid_updated_qcm` ni rejet du lot, avec un avertissement non bloquant.
+  remappé côté serveur). Une mise à jour Tardis / Doctor Who est ainsi
+  appliquée sans `invalid_updated_qcm` ni rejet du lot, avec un avertissement
+  non bloquant ; des options dupliquées (`Bloup` ×3, `Blue Bird` ×2) sont en
+  revanche réparées ou l'opération fautive est ignorée comme décrit ci-dessus
+  (jamais appliquées telles quelles).
   Quand aucune modification effective n'est appliquée (`changed: false`), la
   réponse reçoit une note honnête côté serveur et côté UI et toute affirmation
   de modification du LLM est retirée (seuls une explication honnête, les notes

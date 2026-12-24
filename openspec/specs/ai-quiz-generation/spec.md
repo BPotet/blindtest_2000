@@ -79,12 +79,26 @@ défaut jusqu'à 15 manches, puis un appel de réserve par lot de 15 candidats
 (3 appels par défaut jusqu'à 30 manches, 4 jusqu'à 45, 5 jusqu'à 60, 6
 jusqu'à 75, 7 jusqu'à 90 et 8 jusqu'à 100 manches), plafonné à 10 même si un
 réglage explicite est fourni. La sortie SHALL être validée par un
-schéma zod strict ; les manches invalides (options vides ou dupliquées,
-`correctIndex` hors bornes, option correcte incohérente avec le titre) SHALL
-être écartées. Les options QCM finales SHALL être 4 propositions distinctes,
-en **titres seuls et dans un format homogène** (sans nom d'artiste : l'artiste
-n'apparaît que dans `artist` et `answerLabel` au format « Artiste — Titre »),
-et `answerLabel` SHALL rester cohérent avec le titre/artiste résolu. Le serveur
+schéma zod strict ; les manches invalides (options vides, dupliquées ou
+quasi identiques, `correctIndex` hors bornes, option correcte incohérente avec
+le titre) SHALL être écartées. Les options QCM finales SHALL être 4
+propositions strictement distinctes, en **titres seuls et dans un format
+homogène** (sans nom d'artiste : l'artiste n'apparaît que dans `artist` et
+`answerLabel` au format « Artiste — Titre »), et `answerLabel` SHALL rester
+cohérent avec le titre/artiste résolu. Un doublon ou quasi-doublon d'option
+SHALL être détecté côté serveur après normalisation insensible à la casse, aux
+accents, à la ponctuation et aux espaces, ainsi qu'aux suffixes d'édition
+reconnus (`Remastered`, `Live`, `Deluxe`, `Version`, `feat.`, etc.) : deux
+propositions de même titre canonique (par exemple « Blue Bird » et « Blue
+Bird (Live) » ou « Blue Bird » répété) ne SHALL jamais être retenues dans une
+manche finale. Quand un lot LLM est écarté pour ce motif et qu'il reste des
+manches à produire dans le budget d'appels borné, le serveur SHALL effectuer
+une réparation ciblée en rappelant au LLM, dans le prompt utilisateur suivant,
+d'interdire tout doublon ou quasi-doublon d'options (exemple « Blue Bird »
+répété ou ses variantes) et de n'indiquer la bonne réponse qu'une seule fois ;
+si le budget est épuisé ou que les lots suivants restent invalides, la
+génération SHALL échouer sans jamais produire de brouillon avec des options
+dupliquées ou ambiguës. Le serveur
 SHALL mélanger uniformément ces 4 propositions (permutation aléatoire uniforme
 de type Fisher-Yates, aléa injectable pour les tests déterministes) et remapper
 `correctIndex` afin que l'option située au nouvel index reste exactement la
@@ -101,16 +115,27 @@ conseiller des propositions complètes, précises et reconnaissables (titre
 entier, jamais un sous-titre, un fragment générique ni la partie après « : »,
 « — » ou « - » : « Tron : L'héritage », jamais « L'héritage » seul ;
 « X-Files : Aux frontières du réel », jamais « Aux frontières du réel » seul,
-même avec un suffixe ou un artiste dans la réponse révélée), homogènes, distinctes, de longueur comparable et sans
+même avec un suffixe ou un artiste dans la réponse révélée), homogènes, strictement distinctes, de longueur comparable et sans
 ambiguïté pour les questions de catégorie film, jeu vidéo, série, œuvre, album,
-etc. (les titres de morceaux restant complets), et SHALL interdire les
+etc. (les titres de morceaux restant complets). Le prompt système audio et le
+prompt image SHALL explicitement exiger « AUCUN DOUBLON NI QUASI-DOUBLON » parmi
+les 4 propositions : jamais le même titre répété ni deux variantes proches
+d'un même morceau/œuvre (par exemple jamais « Blue Bird » deux fois ni « Blue
+Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou une
+variante de casse/ponctuation), la bonne réponse n'apparaissant qu'une seule
+fois et les 3 autres étant de vraies mauvaises réponses distinctes ; si quatre
+propositions réellement distinctes sont impossibles, le LLM SHALL changer de
+sujet plutôt que répéter une proposition. Les prompts SHALL aussi interdire les
 propositions ambiguës ou trop proches : jamais deux déclinaisons, suites,
 préquelles, épisodes ou variantes d'une même franchise ni un titre et son
 préfixe/sous-titre (par exemple pas « Tron » et « Tron : L'héritage », ni
 « Star Wars » et « Star Wars, épisode V : L'Empire contre-attaque ») ; si la
 réponse appartient à une franchise, une seule proposition de cette franchise
 (la bonne réponse) et les 3 autres issues d'œuvres clairement différentes du
-même type, sans garde-fou serveur ni rejet supplémentaire pour ce point. Le serveur
+même type. Cette proximité de franchise reste guidée par le prompt sans
+garde-fou serveur ni rejet supplémentaire pour ce point précis, tandis que les
+doublons et quasi-doublons exacts de titre/variante sont rejetés côté serveur
+et font l'objet d'une réparation ciblée comme décrit ci-dessus. Le serveur
 SHALL ne jamais réécrire la proposition correcte avec `answerLabel` et SHALL
 retirer un éventuel préfixe « Artiste — » laissé par le LLM dans une
 proposition. Aucune URL audio fournie par le LLM n'est utilisée ; en mode image,
@@ -148,6 +173,17 @@ sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
   propositions et `answerLabel`, et aucun chemin de génération n'échappe au
   mélange (preview, repli YouTube, image vérifiée, `imageMissing`,
   `skipVerification`)
+
+#### Scenario: Options dupliquées ou quasi identiques (Blue Bird ×2)
+- **WHEN** le LLM renvoie une manche dont les propositions contiennent un
+  doublon ou un quasi-doublon (par exemple « Blue Bird », « Blue Bird » ou
+  « Blue Bird (Live) », « Blue Bird - Remastered 2011 »)
+- **THEN** la manche est écartée (`invalid_llm_round`) et, si le budget d'appels
+  le permet, un rappel ciblé interdisant les doublons/quasi-doublons est ajouté
+  au prompt utilisateur de la tentative suivante ; la manche finalement retenue
+  comporte 4 propositions strictement distinctes et `answerLabel`/`correctIndex`
+  cohérents avec une option unique, ou la génération échoue sans jamais
+  retourner de QCM dupliqué ou ambigu
 
 #### Scenario: Demande de 20 à 100 manches
 - **WHEN** l'hôte demande 20, 30, 50, 75 ou 100 manches
@@ -692,28 +728,33 @@ question sans son).
 
 ### Requirement: Prompts compatibles QCM 4 choix homogènes et mode écrit
 Les prompts système de génération audio et image SHALL imposer explicitement :
-(a) exactement 4 propositions distinctes, homogènes et de même format (sans
-mélange titre seul / « Artiste — Titre »), avec une seule bonne réponse et
-`correctIndex` entre 0 et 3 ; (b) un champ `title` égal au titre complet et
-exact du morceau ou de l'œuvre, sans troncature ni sous-titre seul ; (c) un
-champ `artist` fiable et complet (artiste/compositeur) quand il s'applique ;
-(d) un `answerLabel` non ambigu, complet et cohérent avec `title`/`artist`,
-utilisable comme réponse attendue en mode écrit ; (e) aucune réponse multiple
-possible (une seule graphie acceptée, pas de variantes ambiguës) ; (f) pour le
-mode audio, des durées d'extrait et des questions cohérentes avec le
-déroulement automatique ; (g) une position variée de la bonne réponse (jamais
-systématiquement la première) avec la mention que le serveur mélange ensuite
-uniformément les 4 propositions et remappe `correctIndex`. Les
-morceaux/œuvres générés SHALL rester exploitables
+(a) exactement 4 propositions strictement distinctes, sans doublon ni
+quasi-doublon de titre/variante d'édition (par exemple jamais « Blue Bird »
+répété ni « Blue Bird » avec « Blue Bird (Live) » ou « Blue Bird - Remastered
+2011 »), homogènes et de même format (sans mélange titre seul / « Artiste —
+Titre »), avec une seule bonne réponse apparaissant une seule fois parmi les
+propositions et `correctIndex` entre 0 et 3 ; (b) un champ `title` égal au
+titre complet et exact du morceau ou de l'œuvre, sans troncature ni sous-titre
+seul ; (c) un champ `artist` fiable et complet (artiste/compositeur) quand il
+s'applique ; (d) un `answerLabel` non ambigu, complet et cohérent avec
+`title`/`artist`, utilisable comme réponse attendue en mode écrit ; (e) aucune
+réponse multiple possible (une seule graphie acceptée, pas de variantes
+ambiguës) ; (f) pour le mode audio, des durées d'extrait et des questions
+cohérentes avec le déroulement automatique ; (g) une position variée de la
+bonne réponse (jamais systématiquement la première) avec la mention que le
+serveur mélange ensuite uniformément les 4 propositions et remappe
+`correctIndex`. Les morceaux/œuvres générés SHALL rester exploitables
 en QCM 4 choix comme en saisie écrite « Artiste + Titre » grâce aux métadonnées
 `previewTitle`/`previewArtist` (ou `title`/`artist`) conservées.
 
 #### Scenario: Assertions sur les prompts générés
 - **WHEN** la génération audio ou image construit le prompt système
 - **THEN** le prompt contient les consignes explicites de 4 propositions
-  homogènes, de titre complet exact, d'artiste fiable, de `answerLabel` non
-  ambigu et compatible avec la validation écrite, ainsi que de position variée
-  de la bonne réponse et de mélange serveur avec remappage de `correctIndex`
+  homogènes et strictement distinctes (aucun doublon ni quasi-doublon de
+  titre/variante, exemple « Blue Bird », bonne réponse présente une seule fois),
+  de titre complet exact, d'artiste fiable, de `answerLabel` non ambigu et
+  compatible avec la validation écrite, ainsi que de position variée de la
+  bonne réponse et de mélange serveur avec remappage de `correctIndex`
 
 #### Scenario: Manches générées compatibles avec les deux modes
 - **WHEN** une manche est générée par IA puis enregistrée

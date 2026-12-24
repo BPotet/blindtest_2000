@@ -116,13 +116,28 @@ SHALL rester rejetés par le schéma strict ; les champs audio ou inconnus d'un
 respecter un schéma structurel strict : 4 options non vides et bornées,
 `correctIndex` entre 0 et 3, chaînes bornées, aucun champ URL supplémentaire
 non prévu, aucune source audio fournie par le LLM. Les contrôles sémantiques
-(type de réponse attendu par la question, homogénéité de format, doublons
-d'options, cohérence `answerLabel`/titre/bonne réponse, suffixe de morceau) ne
-SHALL PAS rejeter une opération `add`, `replace` ou `update` en édition
-conversationnelle : la manche ou le patch est appliqué avec le contenu envoyé
-par le LLM (seuls les espaces de bord des chaînes sont retirés), puis les
-points à vérifier sont renvoyés comme avertissements non bloquants (`warnings`
-et note « Points à vérifier » dans `reply`). Le contenu des options et
+(type de réponse attendu par la question, homogénéité de format, cohérence
+`answerLabel`/titre/bonne réponse, suffixe de morceau) ne SHALL PAS rejeter une
+opération `add`, `replace` ou `update` en édition conversationnelle : la manche
+ou le patch est appliqué avec le contenu envoyé par le LLM (seuls les espaces de
+bord des chaînes sont retirés), puis les points à vérifier sont renvoyés comme
+avertissements non bloquants (`warnings` et note « Points à vérifier » dans
+`reply`). Exception ciblée pour les doublons et quasi-doublons d'options (même
+titre après normalisation casse/accents/ponctuation/espaces et suffixes
+d'édition reconnus, par exemple « Blue Bird » répété ou « Blue Bird » avec
+« Blue Bird (Live) » ou « Blue Bird - Remastered 2011 ») : après la réponse
+initiale, le serveur SHALL effectuer au plus une tentative de réparation ciblée
+en redemandant au LLM la réponse JSON complète avec 4 propositions strictement
+distinctes, la bonne réponse une seule fois et `answerLabel`/`correctIndex`
+cohérents ; si la réponse réparée est valide et sans doublon, elle est adoptée
+intégralement. Sinon, les opérations fautives (`add` manche concernée, `replace`
+ou `update` fournissant `options`) SHALL être écartées (`skipped`, raison
+`invalid_llm_round`, `failureCode: "duplicate_options"`, détail explicite) avec
+un avertissement `duplicate_options` dans `warnings`/`reply`, sans jamais
+enregistrer de manche aux options dupliquées ou ambiguës ; les autres opérations
+valides restent appliquées. Si la tentative de réparation échoue ou renvoie
+encore un doublon, la réponse initiale sert de repli pour ce traitement par
+opération. Le contenu des options et
 `answerLabel` SHALL être conservé tel qu'envoyé (seuls les espaces de bord sont
 retirés par le schéma), sans normalisation abusive ni réécriture des options
 avec `answerLabel` ; un préfixe artiste n'est plus retiré côté serveur.
@@ -164,7 +179,10 @@ L'héritage », ni « Star Wars » et « Star Wars, épisode V : L'Empire
 contre-attaque ») ; si la réponse appartient à une franchise, une seule
 proposition de cette franchise (la bonne réponse) et les 3 autres issues
 d'œuvres clairement différentes du même type, sans ajouter de garde-fou serveur
-ni de rejet supplémentaire pour ce point, et documenter qu'une manche image est sans audio
+ni de rejet supplémentaire pour ce point précis de proximité de franchise (les
+doublons et quasi-doublons exacts de titre/variante d'édition étant, eux,
+couverts par la réparation ciblée puis l'écart décrits ci-dessus), et documenter
+qu'une manche image est sans audio
 (conversion d'une manche audio via `replace`, ajout d'image sur manche audio
 refusé). Le prompt système SHALL aussi imposer à l'assistant d'appliquer les
 demandes d'édition légitimes avec les opérations adaptées (notamment
@@ -390,22 +408,27 @@ le résultat est un no-op honnête. Un `update` portant
 uniquement sur des champs hors QCM (`question`, image, etc.) SHALL s'appliquer
 même si les options existantes laissées intactes ne sont pas cohérentes avec le
 titre du morceau ou ont un format particulier. Les contrôles sémantiques QCM
-SHALL être non bloquants : lorsqu'une modification touche la question ou le QCM
-et qu'un écart est détecté entre le type de réponse attendu par la question et
-les propositions / la réponse révélée, ou en cas de doublons d'options, de
-format mélangé, de bonne réponse incohérente avec le titre ou `answerLabel`, de
-`answerLabel` incohérent avec le titre ou de réponse révélée changée, la
-modification SHALL être appliquée aux champs fournis et les points à vérifier
-SHALL être renvoyés dans un tableau `warnings` (codes stables :
-`question_options_incoherence`, `duplicate_options`, `option_format`,
+SHALL être non bloquants hors doublons/quasi-doublons d'options : lorsqu'une
+modification touche la question ou le QCM et qu'un écart est détecté entre le
+type de réponse attendu par la question et les propositions / la réponse
+révélée, ou en cas de format mélangé, de bonne réponse incohérente avec le
+titre ou `answerLabel`, de `answerLabel` incohérent avec le titre ou de réponse
+révélée changée, la modification SHALL être appliquée aux champs fournis et les
+points à vérifier SHALL être renvoyés dans un tableau `warnings` (codes
+stables : `question_options_incoherence`, `duplicate_options`, `option_format`,
 `answer_title_mismatch`, `answer_label_mismatch`,
 `answer_label_title_mismatch`, avec `operation`, `operationIndex`, `roundIndex`
 et `title` facultatifs) ainsi que dans `reply` sous forme de note « Points à
 vérifier : … ». Aucune opération `add`, `replace` ou `update` ne SHALL être
-rejetée ou écartée pour ces incohérences sémantiques ; une incohérence
-sémantique n'est jamais un `skipped` (`incoherent_round` est supprimé) et les
-modifications restent appliquées intégralement, sans valeurs parasites. Les
-contrôles structurels et de sécurité restent bloquants : schéma (4 options
+rejetée ou écartée pour ces incohérences sémantiques hors doublons/quasi-doublons
+d'options ; une incohérence sémantique hors doublon n'est jamais un `skipped`
+(`incoherent_round` est supprimé) et les modifications restent appliquées
+intégralement, sans valeurs parasites. Pour les doublons/quasi-doublons
+d'options, le serveur SHALL d'abord tenter la réparation ciblée décrite
+ci-dessus puis, si elle échoue, écarter l'opération fautive avec `skipped`
+(`invalid_llm_round`, `failureCode: "duplicate_options"`) et l'avertissement
+`duplicate_options`, sans jamais appliquer ni enregistrer de QCM dupliqué ou
+ambigu. Les contrôles structurels et de sécurité restent bloquants : schéma (4 options
 présentes et bornées, `correctIndex` valide, chaînes bornées), ownership et
 authentification, champs audio/URL interdits, revalidation preview/YouTube/
 image, image refusée sur manche audio, limites de manches, JSON invalide et
@@ -723,14 +746,18 @@ avertissement, sans skip ni image manquante, `reply` SHALL être conservé.
   (`answer_title_mismatch` / `answer_label_title_mismatch` selon le cas) et une
   note « Points à vérifier » dans `reply`
 
-#### Scenario: Options dupliquées (Bloup ×3) appliquées avec avertissement
-- **WHEN** un `update` fournit 4 options dont trois identiques (« Bloup »,
-  « Bloup », « Bloup », « Blip »), un `correctIndex` valide, une nouvelle
-  question, `answerLabel` et une image vérifiée
-- **THEN** la modification est appliquée intégralement (question, 4 options,
-  `correctIndex`, `answerLabel`, image, `changed: true`) sans valeur parasite,
-  avec un avertissement `duplicate_options` dans `warnings` et dans `reply`
-  (« Points à vérifier : … »), sans rejet du lot ni manche écartée
+#### Scenario: Options dupliquées (Bloup ×3) ou quasi identiques (Blue Bird) réparées ou ignorées
+- **WHEN** un `update`, un `replace` ou une manche d'un `add` fournit 4 options
+  contenant des doublons ou quasi-doublons (par exemple « Bloup », « Bloup »,
+  « Bloup », « Blip » ou « Blue Bird », « Blue Bird (Live) », …)
+- **THEN** le serveur tente une réparation ciblée unique auprès du LLM ; si la
+  réponse réparée est valide avec 4 propositions strictement distinctes et
+  `answerLabel`/`correctIndex` cohérents, elle est adoptée intégralement ; sinon
+  seule l'opération fautive est écartée (`skipped` raison `invalid_llm_round`,
+  `failureCode: "duplicate_options"`, `roundIndex`), avec un avertissement
+  `duplicate_options` dans `warnings` et `reply` (« Points à vérifier : … »),
+  les autres opérations valides restant appliquées et aucune manche aux options
+  dupliquées ou ambiguës n'étant jamais enregistrée dans le brouillon
 
 #### Scenario: Assistant qui applique au lieu de refuser et ne divulgue pas ses règles
 - **WHEN** l'hôte demande une modification légitime du brouillon (reformulation
@@ -1169,21 +1196,33 @@ sur desktop avec la sidebar hôte.
 ### Requirement: Prompts du chat compatibles QCM 4 choix et mode écrit
 Le prompt système du chat d'édition SHALL imposer que toute manche ajoutée ou
 remplacée reste compatible avec les modes de réponse de la salle : 4
-propositions distinctes et homogènes en QCM, titre complet et exact (`title`),
-artiste fiable (`artist`), `answerLabel` non ambigu cohérent avec ces champs, et
-aucune réponse multiple possible. Le prompt SHALL aussi demander de placer la
-bonne réponse à une position variée (jamais systématiquement la première) et
-indiquer que le serveur mélange ensuite uniformément les 4 propositions et
-remappe `correctIndex`. Les métadonnées `previewTitle`/`previewArtist`
-des manches résolues SHALL être conservées dans le brouillon pour permettre la
-validation en mode écrit.
+propositions strictement distinctes et homogènes en QCM, titre complet et exact
+(`title`), artiste fiable (`artist`), `answerLabel` non ambigu cohérent avec ces
+champs, et aucune réponse multiple possible. Le prompt SHALL explicitement
+exiger « AUCUN DOUBLON NI QUASI-DOUBLON » dans les 4 propositions pour `add`,
+`replace` et `update` avec `options` : jamais le même titre répété ni deux
+variantes proches d'un même morceau/œuvre (par exemple jamais « Blue Bird » deux
+fois ni « Blue Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2011 »
+ou une variante de casse/ponctuation), la bonne réponse n'apparaissant qu'une
+seule fois et les 3 autres étant de vraies mauvaises réponses distinctes ; si
+quatre propositions réellement distinctes sont impossibles, le LLM SHALL changer
+de sujet plutôt que répéter une proposition. Le prompt SHALL aussi rappeler les
+règles anti-ambiguïté de franchise (jamais deux déclinaisons proches ni un titre
+et son préfixe/sous-titre, par exemple « Tron » et « Tron : L'héritage ») et
+demander de placer la bonne réponse à une position variée (jamais
+systématiquement la première) et indiquer que le serveur mélange ensuite
+uniformément les 4 propositions et remappe `correctIndex`. Les métadonnées
+`previewTitle`/`previewArtist` des manches résolues SHALL être conservées dans le
+brouillon pour permettre la validation en mode écrit.
 
 #### Scenario: Assertions sur le prompt du chat
 - **WHEN** le chat d'édition construit son prompt système
 - **THEN** le prompt contient les consignes explicites de 4 propositions
-  homogènes, de titre complet exact, d'artiste fiable, de `answerLabel` non
-  ambigu compatible avec la saisie écrite, ainsi que de position variée de la
-  bonne réponse et de mélange serveur avec remappage de `correctIndex`
+  homogènes et strictement distinctes (aucun doublon ni quasi-doublon de
+  titre/variante, exemple « Blue Bird », bonne réponse présente une seule fois),
+  de titre complet exact, d'artiste fiable, de `answerLabel` non ambigu
+  compatible avec la saisie écrite, ainsi que de position variée de la bonne
+  réponse et de mélange serveur avec remappage de `correctIndex`
 
 #### Scenario: Manches éditées par chat restent compatibles écrit
 - **WHEN** l'hôte demande au chat d'ajouter ou remplacer une manche
