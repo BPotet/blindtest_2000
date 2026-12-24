@@ -452,6 +452,21 @@ export class Room {
     return this.paused;
   }
 
+  /**
+   * Temps restant de la manche en cours, en secondes (fractionnaire pour que le
+   * minuteur et l'indice visuel d'un joueur qui rejoint/rafraîchit repartent
+   * exactement au même point que l'hôte). Figé pendant une pause.
+   */
+  remainingSeconds(now = Date.now()): number {
+    if (this.state !== 'playing' || !this.clipStarted) return 0;
+    const round = this.quiz.rounds[this.currentRoundIndex];
+    if (!round) return 0;
+    const durationMs = round.durationSeconds * 1000;
+    const refNow = this.paused ? this.pausedAt : now;
+    const elapsed = Math.max(0, refNow - this.roundStartedAt);
+    return Math.max(0, Math.min(round.durationSeconds, (durationMs - elapsed) / 1000));
+  }
+
   /** Met la manche en pause (gèle la fenêtre de réponse). */
   pause(now = Date.now()): boolean {
     if (this.state !== 'playing' || this.paused) return false;

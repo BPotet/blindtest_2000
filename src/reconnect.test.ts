@@ -110,6 +110,11 @@ describe('Résilience réseau — reconnexion en pleine manche', () => {
     expect(snap.playerId).toBe(aliceId); // même identité
     expect(snap.alreadyAnswered).toBe(true); // sa réponse a survécu
     expect(snap.publicRound).not.toBeNull(); // il peut reprendre la manche en cours
+    // Le snapshot porte le temps restant réel pour que le minuteur et l'indice
+    // visuel reprennent au même point que l'hôte (pas depuis la durée pleine).
+    expect(typeof snap.remainingSeconds).toBe('number');
+    expect(snap.remainingSeconds).toBeGreaterThan(0);
+    expect(snap.remainingSeconds).toBeLessThanOrEqual(snap.publicRound.durationSeconds);
 
     // Re-répondre après le retour -> refusé (pas de double-comptage).
     const rejP = once<any>(alice2, 'player:answerRejected');
@@ -138,6 +143,8 @@ describe('Résilience réseau — reconnexion en pleine manche', () => {
     const snap = await snapP;
     expect(snap.alreadyAnswered).toBe(false);
     expect(snap.publicRound).not.toBeNull();
+    expect(snap.remainingSeconds).toBeGreaterThan(0);
+    expect(snap.remainingSeconds).toBeLessThanOrEqual(snap.publicRound.durationSeconds);
 
     alice2.emit('player:answer', { optionIndex: 0 });
     await once(alice2, 'player:answerAccepted');

@@ -1635,6 +1635,7 @@ function wireSockets(
         alreadyAnswered: room.hasAnswered(view.id),
         publicRound:
           room.getState() === 'playing' && room.isClipStarted() ? toPublicRound(room) : null,
+        remainingSeconds: room.remainingSeconds(),
         loading: room.getState() === 'playing' && !room.isClipStarted(),
         leaderboard: room.leaderboard(),
       });

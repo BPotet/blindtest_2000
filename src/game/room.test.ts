@@ -628,6 +628,39 @@ describe('Room — contrôles hôte', () => {
   });
 });
 
+describe('Room — temps restant (snapshot / reprise)', () => {
+  it('renvoie 0 avant le lancement de l\'extrait ou hors manche', () => {
+    const room = new Room(makeQuiz(), 'ABCDE');
+    expect(room.remainingSeconds(1000)).toBe(0);
+    room.startNextRound();
+    expect(room.remainingSeconds(1000)).toBe(0); // clip pas encore lancé
+  });
+
+  it('décroît en temps réel, fractionnaire, borné à la durée de la manche', () => {
+    const room = new Room(makeQuiz(), 'ABCDE');
+    room.startNextRound();
+    room.markClipStarted(1000);
+    expect(room.remainingSeconds(1000)).toBe(20);
+    expect(room.remainingSeconds(5500)).toBeCloseTo(15.5, 5);
+    expect(room.remainingSeconds(12000)).toBe(9);
+    expect(room.remainingSeconds(21000)).toBe(0);
+    expect(room.remainingSeconds(60000)).toBe(0); // jamais négatif
+  });
+
+  it('fige le temps restant pendant la pause puis reprend sans saut', () => {
+    const room = new Room(makeQuiz(), 'ABCDE');
+    room.startNextRound();
+    room.markClipStarted(1000);
+    expect(room.pause(6000)).toBe(true);
+    // 5 s écoulées -> 15 s restantes, gelées quelle que soit l'horloge.
+    expect(room.remainingSeconds(6000)).toBe(15);
+    expect(room.remainingSeconds(30000)).toBe(15);
+    expect(room.resume(16000)).toBe(true); // 10 s de pause
+    expect(room.remainingSeconds(16000)).toBe(15);
+    expect(room.remainingSeconds(21000)).toBe(10);
+  });
+});
+
 describe('RoomManager — isolation', () => {
   it('crée des salles avec des codes uniques', () => {
     const mgr = new RoomManager();
