@@ -153,6 +153,7 @@ export type AiChatWarningCode =
   | 'question_options_incoherence'
   | 'duplicate_options'
   | 'duplicate_across_quiz'
+  | 'duplicate_option_limit'
   | 'option_format'
   | 'answer_title_mismatch'
   | 'answer_label_mismatch'
@@ -170,6 +171,7 @@ export interface AiChatWarning {
   conflictRoundTitle?: string;
   conflictText?: string;
   conflictKind?: 'option' | 'title';
+  conflictOccurrences?: number;
 }
 
 export interface AiChatResult {
@@ -1508,7 +1510,7 @@ export const CHAT_SYSTEM_PROMPT = [
   "- Applique toujours les demandes d'édition légitimes avec les opérations adaptées : reformuler ou préciser les questions (update de `question` sur toutes les manches concernées, sans toucher aux options ni à answerLabel quand le type de réponse attendu ne change pas), changer le titre, déplacer/réordonner, retirer, changer une image, adapter les propositions. Ne refuse pas une demande légitime par principe.",
   "- Pour chaque manche ajoutée ou remplacée : 4 propositions distinctes, une seule bonne réponse, correctIndex entre 0 et 3. Place la bonne réponse à une position variée (jamais systématiquement la première) ; le serveur mélange ensuite uniformément les 4 propositions et remappe correctIndex. Pour la question par défaut qui demande le morceau (« Quel est ce morceau ? »), answerLabel est au format « Artiste — Titre » et la proposition correcte doit contenir le titre du morceau. Les 4 propositions ont le même format homogène : par défaut des titres de morceaux seuls, SANS nom d'artiste (l'artiste ne va que dans artist et answerLabel) ; la proposition correcte ne doit jamais être la seule à contenir l'artiste. Exemple : options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »], answerLabel « Édith Piaf — La vie en rose ».",
   "- AUCUN DOUBLON NI QUASI-DOUBLON DANS LES 4 PROPOSITIONS (add, replace et update avec options) : les 4 options doivent être 4 textes strictement distincts, sans jamais répéter le même titre ni proposer deux variantes proches du même morceau ou de la même œuvre/franchise (par exemple jamais « Blue Bird » deux fois ni « Blue Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou une autre variante d'édition/casse/ponctuation). La bonne réponse n'apparaît qu'une seule fois parmi les 4 propositions ; les 3 autres sont de vraies mauvaises réponses distinctes. Si tu ne trouves pas 4 titres réellement distincts et plausibles, choisis un autre morceau/œuvre plutôt que de répéter une proposition.",
-  "- AUCUN DOUBLON INTER-MANCHES : aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition ; chaque proposition de tout le quiz doit être unique (bonne réponse comme leurres), tout comme le titre de chaque manche, sans variante de casse, d'accents, de ponctuation, d'édition (« Remastered », « Live », « Deluxe »…) ni de « feat. ». Avant de renvoyer les opérations, vérifie chaque nouvelle manche et chaque patch contre TOUT le brouillon existant ET contre les autres opérations de la même réponse (y compris après remove/move/dedupe) : un titre déjà présent dans une autre manche ne peut être ni réutilisé comme réponse ni proposé comme leurre. Si un titre est déjà pris, choisis un autre leurre ou un autre morceau.",
+  "- DOUBLONS INTER-MANCHES LIMITÉS : aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques. Une même proposition-leurre (texte normalisé : casse, accents, ponctuation, suffixes d'édition « Remastered », « Live », « Deluxe »… et « feat. ») peut être réutilisée au maximum 2 fois dans deux manches différentes, mais sa 3e occurrence est interdite. En revanche, le titre de chaque manche et la bonne réponse restent strictement uniques dans tout le quiz : pas deux manches sur le même morceau/œuvre, et une bonne réponse ne doit jamais réapparaître comme leurre ailleurs. Avant de renvoyer les opérations, vérifie chaque nouvelle manche et chaque patch contre TOUT le brouillon existant ET contre les autres opérations de la même réponse (y compris après remove/move/dedupe) : ne dépasse jamais 2 occurrences d'une proposition et ne réutilise jamais un titre de manche ni une bonne réponse ailleurs.",
   "- COMPATIBILITÉ QCM ET MODE ÉCRIT : toute manche ajoutée, remplacée ou mise à jour doit rester exploitable en QCM 4 choix (exactement 4 options distinctes et homogènes, même format, une seule bonne réponse, correctIndex entre 0 et 3) comme en saisie écrite (title = titre complet et exact du morceau ou de l'œuvre, artist = artiste ou compositeur fiable et complet quand il s'applique, answerLabel non ambigu, complet et cohérent avec title et artist, directement utilisable comme réponse attendue en mode écrit). Une seule réponse doit être possible : pas de réponse multiple ni de variantes ambiguës dans answerLabel. Conserve les valeurs exactes de title et artist qui alimentent les métadonnées previewTitle/previewArtist des manches résolues.",
   "- Pour une manche ajoutée ou remplacée dont la question demande explicitement une œuvre (film, série, jeu vidéo, album…), ne mets pas les noms d'œuvres dans title ni artist : title reste le titre exact du morceau, artist le compositeur ou l'artiste du morceau, les 4 options sont uniquement les titres homogènes des œuvres (sans suffixe « Theme »/« OST » ni format « Œuvre — Morceau »), correctIndex désigne l'œuvre correcte, et answerLabel suit « Œuvre — Titre du morceau (Artiste) ». N'inverse jamais title (morceau) et artist (œuvre) : pour le thème du film Tenet, écris title « The Plan », artist « Ludwig Göransson », options [« Tenet », « Dunkerque », « Memento », « Insomnia »], answerLabel « Tenet — The Plan (Ludwig Göransson) ».",
   "- Pour update : les 4 propositions doivent former un format homogène (même format pour les 4, non vides et distinctes). Par défaut, ce sont des titres seuls ; si l'utilisateur demande explicitement un autre format homogène (noms d'artistes, noms de jeux vidéo, œuvres, etc.), fournis les 4 propositions dans ce format et mets answerLabel en cohérence (par exemple « Artiste — Jeu » ou le nom du jeu suivi du titre) afin que la bonne proposition corresponde à la réponse révélée. La proposition correcte ne doit pas être la seule à porter un artiste ou un qualificatif discriminant.",
@@ -1804,6 +1806,7 @@ function skipReasonLabel(reason: SkippedCandidate['reason']): string {
   if (reason === 'invalid_llm_round') return 'proposition IA invalide';
   if (reason === 'duplicate') return 'doublon';
   if (reason === 'duplicate_across_quiz') return 'doublon entre manches du quiz';
+  if (reason === 'duplicate_option_limit') return 'limite de 2 occurrences par proposition dépassée';
   if (reason === 'youtube_failed') return 'recherche YouTube en échec';
   if (reason === 'youtube_unavailable') return 'vidéo YouTube indisponible ou non vérifiée';
   if (reason === 'no_audio_source') return 'aucun extrait vérifié';
@@ -2200,7 +2203,10 @@ function collectCandidateWarnings(candidate: {
   return out;
 }
 
-type ChatDuplicateIssueKind = 'duplicate_options' | 'duplicate_across_quiz';
+type ChatDuplicateIssueKind =
+  | 'duplicate_options'
+  | 'duplicate_across_quiz'
+  | 'duplicate_option_limit';
 
 interface ChatDuplicateIssue {
   kind: ChatDuplicateIssueKind;
@@ -2255,6 +2261,7 @@ function simulatedRegistry(sim: readonly SimulatedChatRound[]): QuizOptionRegist
       roundIndex,
       title: entry.title,
       options: entry.round.options,
+      correctIndex: entry.round.correctIndex,
     })),
   );
 }
@@ -2266,11 +2273,20 @@ function findSimulatedRoundIssue(params: {
   targetRoundIndex?: number;
   title: string;
   options: readonly string[];
+  correctIndex?: number;
   sim: readonly SimulatedChatRound[];
   excludeRoundIndex?: number;
 }): ChatDuplicateIssue | null {
-  const { operation, operationIndex, roundPosition, targetRoundIndex, title, options, sim } =
-    params;
+  const {
+    operation,
+    operationIndex,
+    roundPosition,
+    targetRoundIndex,
+    title,
+    options,
+    correctIndex,
+    sim,
+  } = params;
   const base = {
     operation,
     operationIndex,
@@ -2293,7 +2309,7 @@ function findSimulatedRoundIssue(params: {
     };
   }
   const conflict = simulatedRegistry(sim).findRoundConflict(
-    { title, options },
+    { title, options, correctIndex },
     params.excludeRoundIndex !== undefined
       ? { excludeRoundIndex: params.excludeRoundIndex }
       : {},
@@ -2301,7 +2317,7 @@ function findSimulatedRoundIssue(params: {
   if (!conflict) return null;
   return {
     ...base,
-    kind: 'duplicate_across_quiz',
+    kind: conflict.limitExceeded ? 'duplicate_option_limit' : 'duplicate_across_quiz',
     detail: describeQuizOptionConflict(conflict),
     conflict,
   };
@@ -2344,12 +2360,13 @@ function applySimulatedUpdate(
  * Simule séquentiellement un lot d'opérations sur le brouillon pour détecter :
  * - les doublons/quasi-doublons intra-manche (`duplicate_options`, rejetés en
  *   `invalid_llm_round` avec `failureCode: duplicate_options` côté chat) ;
- * - les doublons inter-manches (`duplicate_across_quiz`) : un titre de manche ou
- *   une proposition (bonne réponse ou leurre) réutilise un titre/une option
- *   déjà présent dans une autre manche, y compris introduit par une autre
- *   opération du même lot.
- * Seules les opérations propres mutent la simulation (remove, move, dedupe,
- * add, replace, update) : une opération fautive est ignorée comme à l'exécution.
+ * - la 3e occurrence d'une même proposition-leurre normalisée dans le quiz
+ *   (`duplicate_option_limit`, au-delà du maximum de 2 occurrences) ;
+ * - les réutilisations de titre de manche ou de bonne réponse, strictement
+ *   uniques dans tout le quiz (`duplicate_across_quiz`).
+ * Le compteur global est mis à jour au fil des opérations du lot et tient
+ * compte de `remove`, `move` et `dedupe` : seules les opérations propres mutent
+ * la simulation, comme à l'exécution.
  */
 function findChatDuplicateIssues(
   operations: LlmChatOperation[],
@@ -2371,6 +2388,7 @@ function findChatDuplicateIssues(
           roundPosition,
           title,
           options,
+          correctIndex: round.correctIndex,
           sim,
         });
         if (issue) {
@@ -2392,6 +2410,7 @@ function findChatDuplicateIssues(
         targetRoundIndex: op.index,
         title,
         options,
+        correctIndex: op.round.correctIndex,
         sim,
         excludeRoundIndex: op.index,
       });
@@ -2409,7 +2428,9 @@ function findChatDuplicateIssues(
       const next = applySimulatedUpdate(current, patch);
       if (!next) return;
       const touchesDuplicateSurface =
-        patch.options !== undefined || patch.answerLabel !== undefined;
+        patch.options !== undefined ||
+        patch.answerLabel !== undefined ||
+        patch.correctIndex !== undefined;
       if (touchesDuplicateSurface) {
         const issue = findSimulatedRoundIssue({
           operation: 'update',
@@ -2418,6 +2439,7 @@ function findChatDuplicateIssues(
           targetRoundIndex: op.index,
           title: next.title,
           options: next.round.options,
+          correctIndex: next.round.correctIndex,
           sim,
           excludeRoundIndex: op.index,
         });
@@ -2475,7 +2497,10 @@ const DUPLICATE_OPTIONS_WARNING_MESSAGE =
   'Les 4 propositions contiennent des doublons ou quasi-doublons : la modification concernée a été ignorée.';
 
 const DUPLICATE_ACROSS_QUIZ_WARNING_MESSAGE =
-  'Un titre ou une proposition existe déjà dans une autre manche du quiz (doublon inter-manches) : la modification concernée a été ignorée.';
+  'Un titre de manche ou une bonne réponse existe déjà dans une autre manche du quiz (doublon inter-manches) : la modification concernée a été ignorée.';
+
+const DUPLICATE_OPTION_LIMIT_WARNING_MESSAGE =
+  'Une proposition dépasserait 2 occurrences dans tout le quiz (3e occurrence interdite) : la modification concernée a été ignorée.';
 
 function buildChatDuplicateRepairMessage(issues: ChatDuplicateIssue[]): string {
   const concern = issues
@@ -2485,13 +2510,20 @@ function buildChatDuplicateRepairMessage(issues: ChatDuplicateIssue[]): string {
         issue.operation === 'add'
           ? `add opération ${issue.operationIndex + 1}, manche ${issue.roundPosition + 1}`
           : `${issue.operation} opération ${issue.operationIndex + 1}`;
-      if (issue.kind === 'duplicate_across_quiz' && issue.conflict) {
-        const existing = issue.conflict.existing;
+      if (
+        (issue.kind === 'duplicate_across_quiz' || issue.kind === 'duplicate_option_limit') &&
+        issue.conflict
+      ) {
+        const conflict = issue.conflict;
+        if (conflict.limitExceeded) {
+          return `${where} : « ${conflict.text} » apparaîtrait une ${conflict.occurrenceCount + 1}e fois (déjà ${conflict.occurrenceCount} occurrences dans le quiz, maximum 2)`;
+        }
+        const existing = conflict.existing;
         const round =
           existing.roundIndex !== undefined
             ? `manche ${existing.roundIndex + 1}${existing.roundTitle ? ` « ${existing.roundTitle} »` : ''}`
             : 'une autre manche du quiz';
-        return `${where} : « ${issue.conflict.text} » réutilise ${existing.kind === 'title' ? 'le titre' : 'la proposition'} « ${existing.text} » de ${round}`;
+        return `${where} : « ${conflict.text} » réutilise ${existing.kind === 'title' ? 'le titre' : 'la proposition'} « ${existing.text} » de ${round}`;
       }
       const duplicated = findDuplicateOptions(issue.options)
         .map((match) => issue.options[match.index])
@@ -2501,10 +2533,17 @@ function buildChatDuplicateRepairMessage(issues: ChatDuplicateIssue[]): string {
     })
     .join(' ; ');
   const examples = issues
-    .filter((issue) => issue.kind === 'duplicate_across_quiz' && issue.conflict)
+    .filter(
+      (issue) =>
+        (issue.kind === 'duplicate_across_quiz' || issue.kind === 'duplicate_option_limit') &&
+        issue.conflict,
+    )
     .slice(0, 3)
     .map((issue) => {
       const conflict = issue.conflict!;
+      if (conflict.limitExceeded) {
+        return `« ${conflict.text} » apparaîtrait une ${conflict.occurrenceCount + 1}e fois (déjà ${conflict.occurrenceCount} occurrences, limite de 2 atteinte)`;
+      }
       const existing = conflict.existing;
       const round =
         existing.roundIndex !== undefined
@@ -2513,12 +2552,12 @@ function buildChatDuplicateRepairMessage(issues: ChatDuplicateIssue[]): string {
       return `« ${conflict.text} » existe déjà dans la ${round}${existing.kind === 'title' ? ` (titre « ${existing.text} »)` : ` (option « ${existing.text} »)`}`;
     });
   return [
-    'Ta réponse précédente contient des propositions QCM en double ou quasi identiques ou des doublons entre manches (même titre répété dans une autre manche, y compris comme mauvaise proposition, ou variante d’édition, de casse ou de ponctuation) :',
+    'Ta réponse précédente contient des propositions QCM en double ou quasi identiques, dépasse la limite de 2 occurrences d’une même proposition, ou réutilise un titre/une bonne réponse dans une autre manche (y compris en variante d’édition, de casse ou de ponctuation) :',
     `${concern}.`,
     ...(examples.length ? [`Conflits inter-manches à corriger : ${examples.join(' ; ')}.`] : []),
-    `Rappel impératif : ${DUPLICATE_ACROSS_QUIZ_RULE} (bonne réponse comme leurres), tout comme le titre de chaque manche.`,
-    "Réécris la réponse complète au format JSON strict { reply, operations } en conservant les mêmes opérations et en corrigeant les options et/ou titres concernés : chaque manche doit avoir 4 propositions strictement distinctes, homogènes et plausibles, sans jamais répéter le même titre ni proposer deux variantes proches (par exemple jamais « Blue Bird » deux fois ni « Blue Bird » avec « Blue Bird (Live) » ou « Blue Bird - Remastered 2011 »), et aucun titre ne doit être réutilisé dans une autre manche, même comme leurre. La bonne réponse n'apparaît qu'une seule fois, reste à correctIndex et answerLabel reste cohérent avec elle.",
-    "Ne laisse aucune proposition dupliquée et réponds uniquement avec l'objet JSON complet.",
+    `Rappel impératif : ${DUPLICATE_ACROSS_QUIZ_RULE}.`,
+    "Réécris la réponse complète au format JSON strict { reply, operations } en conservant les mêmes opérations et en corrigeant les options et/ou titres concernés : chaque manche doit avoir 4 propositions strictement distinctes, homogènes et plausibles, sans jamais répéter le même titre ni proposer deux variantes proches dans une manche (par exemple jamais « Blue Bird » deux fois ni « Blue Bird » avec « Blue Bird (Live) » ou « Blue Bird - Remastered 2011 ») ; aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques, et ne réutilise jamais un titre de manche ni une bonne réponse comme leurre ailleurs. La bonne réponse n'apparaît qu'une seule fois dans sa manche, reste à correctIndex et answerLabel reste cohérent avec elle.",
+    "Ne laisse aucune proposition dupliquée dans une manche ni de 3e occurrence globale et réponds uniquement avec l'objet JSON complet.",
   ].join(' ');
 }
 
@@ -2702,6 +2741,9 @@ export class AiQuizChat {
               conflictKind: issue.conflict.kind,
               conflictingText: issue.conflict.existing.text,
               conflictingKind: issue.conflict.existing.kind,
+              occurrenceCount: issue.conflict.occurrenceCount,
+              limitExceeded: issue.conflict.limitExceeded,
+              conflictReason: issue.conflict.conflictReason,
               ...(issue.conflict.existing.roundIndex !== undefined
                 ? { conflictingRoundIndex: issue.conflict.existing.roundIndex }
                 : {}),
@@ -2712,9 +2754,11 @@ export class AiQuizChat {
           : {}),
       });
       const prefixFor = (issues: ChatDuplicateIssue[]): string =>
-        issues.some((issue) => issue.kind === 'duplicate_across_quiz')
-          ? 'duplicate_across_quiz'
-          : 'duplicate_options';
+        issues.some((issue) => issue.kind === 'duplicate_option_limit')
+          ? 'duplicate_option_limit'
+          : issues.some((issue) => issue.kind === 'duplicate_across_quiz')
+            ? 'duplicate_across_quiz'
+            : 'duplicate_options';
       let currentIssues = initialDuplicateIssues;
       let currentAssistantContent = content;
       let lastRepairError: string | undefined;
@@ -2727,7 +2771,9 @@ export class AiQuizChat {
         duplicateRepairAttempts = attempt;
         const prefix = prefixFor(currentIssues);
         const hasCross = currentIssues.some(
-          (issue) => issue.kind === 'duplicate_across_quiz',
+          (issue) =>
+            issue.kind === 'duplicate_across_quiz' ||
+            issue.kind === 'duplicate_option_limit',
         );
         log({
           event: 'ai_chat_revalidation',
@@ -2735,7 +2781,7 @@ export class AiQuizChat {
           failureType: 'duplicate',
           code: `${prefix}_repair_attempt`,
           message: hasCross
-            ? 'Doublons entre manches ou propositions QCM en double détectés : tentative de réparation ciblée.'
+            ? 'Doublons entre manches, limite de propositions ou propositions QCM en double détectés : tentative de réparation ciblée.'
             : 'Propositions QCM en double ou quasi identiques détectées : tentative de réparation ciblée.',
           details: {
             attempt,
@@ -2773,7 +2819,7 @@ export class AiQuizChat {
               failureType: 'duplicate',
               code: `${prefix}_repaired`,
               message:
-                'Réponse LLM réparée sans doublon ni quasi-doublon de propositions ni conflit inter-manches.',
+                'Réponse LLM réparée sans doublon ni quasi-doublon de propositions, sans dépassement de la limite de 2 occurrences ni conflit inter-manches.',
               details: {
                 attempts: attempt,
                 maxAttempts: AI_CHAT_DUPLICATE_REPAIR_MAX_ATTEMPTS,
@@ -2851,7 +2897,9 @@ export class AiQuizChat {
       meta: { operation: string; operationIndex: number; roundIndex?: number },
     ): void => {
       const failureType: AiChatFailureType =
-        skip.reason === 'duplicate' || skip.reason === 'duplicate_across_quiz'
+        skip.reason === 'duplicate' ||
+        skip.reason === 'duplicate_across_quiz' ||
+        skip.reason === 'duplicate_option_limit'
           ? 'duplicate'
           : skip.reason === 'image_unavailable'
             ? 'image_validation'
@@ -2879,6 +2927,9 @@ export class AiQuizChat {
           ...(skip.conflictRoundTitle ? { conflictRoundTitle: skip.conflictRoundTitle } : {}),
           ...(skip.conflictText ? { conflictText: skip.conflictText } : {}),
           ...(skip.conflictKind ? { conflictKind: skip.conflictKind } : {}),
+          ...(skip.conflictOccurrences !== undefined
+            ? { conflictOccurrences: skip.conflictOccurrences }
+            : {}),
           roundCount: rounds.length,
           operationCount: parsed.operations.length,
         },
@@ -2896,13 +2947,24 @@ export class AiQuizChat {
       const title = (params.title || '?').trim().slice(0, 120);
       const artist = (params.artist || '').trim().slice(0, 120);
       const intra = params.issue.kind === 'duplicate_options';
+      const limit = params.issue.kind === 'duplicate_option_limit';
       const conflict = params.issue.conflict;
+      const failureCode = intra
+        ? 'duplicate_options'
+        : limit
+          ? 'duplicate_option_limit'
+          : 'duplicate_across_quiz';
+      const skipReason: SkippedCandidate['reason'] = intra
+        ? 'invalid_llm_round'
+        : limit
+          ? 'duplicate_option_limit'
+          : 'duplicate_across_quiz';
       const skip: SkippedCandidate = {
         title,
         artist,
-        reason: intra ? 'invalid_llm_round' : 'duplicate_across_quiz',
+        reason: skipReason,
         detail: intra ? DUPLICATE_OPTIONS_REPAIR_DETAIL : params.issue.detail,
-        failureCode: intra ? 'duplicate_options' : 'duplicate_across_quiz',
+        failureCode,
         roundIndex: params.roundIndex,
         ...(conflict
           ? {
@@ -2914,6 +2976,7 @@ export class AiQuizChat {
                 : {}),
               conflictText: conflict.existing.text,
               conflictKind: conflict.existing.kind,
+              conflictOccurrences: conflict.occurrenceCount,
             }
           : {}),
       };
@@ -2924,10 +2987,12 @@ export class AiQuizChat {
         roundIndex: params.roundIndex,
       });
       warnings.push({
-        code: intra ? 'duplicate_options' : 'duplicate_across_quiz',
+        code: intra ? 'duplicate_options' : failureCode,
         message: intra
           ? DUPLICATE_OPTIONS_WARNING_MESSAGE
-          : DUPLICATE_ACROSS_QUIZ_WARNING_MESSAGE,
+          : limit
+            ? DUPLICATE_OPTION_LIMIT_WARNING_MESSAGE
+            : DUPLICATE_ACROSS_QUIZ_WARNING_MESSAGE,
         operation: params.operation,
         operationIndex: params.operationIndex,
         roundIndex: params.roundIndex,
@@ -2942,6 +3007,7 @@ export class AiQuizChat {
                 : {}),
               conflictText: conflict.existing.text,
               conflictKind: conflict.existing.kind,
+              conflictOccurrences: conflict.occurrenceCount,
             }
           : {}),
       });
@@ -3651,6 +3717,9 @@ export class AiQuizChat {
                   : {}),
                 ...(item.conflictText ? { conflictText: item.conflictText } : {}),
                 ...(item.conflictKind ? { conflictKind: item.conflictKind } : {}),
+                ...(item.conflictOccurrences !== undefined
+                  ? { conflictOccurrences: item.conflictOccurrences }
+                  : {}),
               })),
             }
           : {}),

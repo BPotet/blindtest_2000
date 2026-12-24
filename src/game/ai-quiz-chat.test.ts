@@ -3992,7 +3992,7 @@ describe('AiQuizChat — manches image sans audio', () => {
       );
       const repairMessage = String(repairBody.messages.at(-1).content);
       expect(repairMessage).toContain(
-        'aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition ; chaque proposition de tout le quiz doit être unique',
+        "aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques",
       );
       expect(repairMessage).toMatch(/Blue Bird/);
       expect(repairMessage).toMatch(/manche 1 « Blue Bird »/);
@@ -4396,6 +4396,215 @@ describe('AiQuizChat — manches image sans audio', () => {
     expect(result.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
     expect(imageFetch).not.toHaveBeenCalled();
     expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('accepte 2 occurrences d’un leurre entre opérations puis rejette la 3e avec duplicate_option_limit après 5 réparations', async () => {
+    const logs: AiChatLogEntry[] = [];
+    const existingRound = {
+      youtube: '',
+      image: 'https://images.test/existing.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel est ce morceau ?',
+      options: ['Morceau 1', 'Leurre Partagé', 'Leurre 1B', 'Leurre 1C'],
+      correctIndex: 0,
+      answerLabel: 'Artiste 1 — Morceau 1',
+    };
+    const secondOccurrence = imageCandidate({
+      title: 'Morceau 2',
+      artist: 'Artiste 2',
+      question: 'Quel est ce morceau ?',
+      options: ['Morceau 2', 'Leurre Partagé', 'Leurre 2B', 'Leurre 2C'],
+      correctIndex: 0,
+      answerLabel: 'Artiste 2 — Morceau 2',
+      imageUrl: 'https://images.test/m2.png',
+    });
+    const thirdOccurrence = imageCandidate({
+      title: 'Morceau 3',
+      artist: 'Artiste 3',
+      question: 'Quel est ce morceau ?',
+      options: ['Morceau 3', 'Leurre Partagé (Live)', 'Leurre 3B', 'Leurre 3C'],
+      correctIndex: 0,
+      answerLabel: 'Artiste 3 — Morceau 3',
+      imageUrl: 'https://images.test/m3.png',
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai ajouté deux manches.",
+        operations: [{ op: 'add', rounds: [secondOccurrence, thirdOccurrence] }],
+      }),
+    );
+    const imageFetch = vi.fn(async () => imageResponse());
+    const { chat, previewFetchMock } = makeChat(llmFetch, imageFetch, {
+      logger: (entry) => logs.push(entry),
+    });
+
+    const result = await chat.chat({
+      message: 'Ajoute Morceau 2 et Morceau 3',
+      draft: emptyDraft([existingRound]),
+    });
+
+    expect(llmFetch).toHaveBeenCalledTimes(6);
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ added: 1, operations: 1 });
+    expect(result.rounds.map((round) => round.answerLabel)).toEqual([
+      'Artiste 1 — Morceau 1',
+      'Artiste 2 — Morceau 2',
+    ]);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Morceau 3',
+        reason: 'duplicate_option_limit',
+        failureCode: 'duplicate_option_limit',
+        conflictRoundIndex: 0,
+        conflictRoundTitle: 'Morceau 1',
+        conflictText: 'Leurre Partagé',
+        conflictKind: 'option',
+        conflictOccurrences: 2,
+      }),
+    ]);
+    expect(result.skipped[0]!.detail).toMatch(/duplicate_option_limit/);
+    expect(result.warnings).toEqual([
+      expect.objectContaining({
+        code: 'duplicate_option_limit',
+        operation: 'add',
+        operationIndex: 0,
+        roundIndex: 2,
+        conflictOccurrences: 2,
+      }),
+    ]);
+    const sharedKey = optionDuplicateKey('Leurre Partagé');
+    expect(
+      result.rounds
+        .flatMap((round) => round.options)
+        .filter((option) => optionDuplicateKey(option) === sharedKey),
+    ).toHaveLength(2);
+    expect(previewFetchMock).not.toHaveBeenCalled();
+
+    const repairBody = JSON.parse(
+      String((llmFetch.mock.calls[5] as unknown as [string, RequestInit])[1].body),
+    );
+    const repairMessage = String(repairBody.messages.at(-1).content);
+    expect(repairMessage).toContain(
+      "aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques",
+    );
+    expect(repairMessage).toMatch(/Leurre Partagé \(Live\).*3e fois|3e fois.*Leurre Partagé/);
+    const attemptLogs = logs.filter(
+      (entry) => entry.code === 'duplicate_option_limit_repair_attempt',
+    );
+    expect(attemptLogs).toHaveLength(5);
+    expect(attemptLogs[0]?.details).toMatchObject({
+      attempt: 1,
+      maxAttempts: 5,
+      issues: [
+        expect.objectContaining({
+          kind: 'duplicate_option_limit',
+          conflictText: 'Leurre Partagé (Live)',
+          conflictingText: 'Leurre Partagé',
+          occurrenceCount: 2,
+          limitExceeded: true,
+        }),
+      ],
+    });
+    expect(logs.find((entry) => entry.code === 'duplicate_option_limit_repair_failed')?.details).toMatchObject({
+      attempts: 5,
+      maxAttempts: 5,
+      initialIssueCount: 1,
+    });
+    expect(logs.find((entry) => entry.code === 'skipped_duplicate_option_limit')?.details).toMatchObject({
+      reason: 'duplicate_option_limit',
+      failureCode: 'duplicate_option_limit',
+      conflictOccurrences: 2,
+    });
+    expect(logs.find((entry) => entry.code === 'applied')?.details).toMatchObject({
+      duplicateRepairAttempts: 5,
+      duplicateRepairExhausted: true,
+    });
+  });
+
+  it('adopte la réponse réparée qui remplace la 3e occurrence d’un leurre', async () => {
+    const logs: AiChatLogEntry[] = [];
+    const existingRound = {
+      youtube: '',
+      image: 'https://images.test/existing.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel est ce morceau ?',
+      options: ['Morceau 1', 'Leurre Partagé', 'Leurre 1B', 'Leurre 1C'],
+      correctIndex: 0,
+      answerLabel: 'Artiste 1 — Morceau 1',
+    };
+    const secondRound = {
+      youtube: '',
+      image: 'https://images.test/m2.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel est ce morceau ?',
+      options: ['Morceau 2', 'Leurre Partagé', 'Leurre 2B', 'Leurre 2C'],
+      correctIndex: 0,
+      answerLabel: 'Artiste 2 — Morceau 2',
+    };
+    const badAdd = imageCandidate({
+      title: 'Morceau 3',
+      artist: 'Artiste 3',
+      question: 'Quel est ce morceau ?',
+      options: ['Morceau 3', 'Leurre Partagé (Live)', 'Leurre 3B', 'Leurre 3C'],
+      correctIndex: 0,
+      answerLabel: 'Artiste 3 — Morceau 3',
+      imageUrl: 'https://images.test/m3.png',
+    });
+    const repairedAdd = imageCandidate({
+      ...badAdd,
+      options: ['Morceau 3', 'Leurre A 3', 'Leurre 3B', 'Leurre 3C'],
+    });
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        llmReply({
+          reply: "J'ai ajouté Morceau 3.",
+          operations: [{ op: 'add', rounds: [badAdd] }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        llmReply({
+          reply: "J'ai ajouté Morceau 3 avec un leurre distinct.",
+          operations: [{ op: 'add', rounds: [repairedAdd] }],
+        }),
+      );
+    const imageFetch = vi.fn(async () => imageResponse());
+    const { chat } = makeChat(llmFetch, imageFetch, {
+      logger: (entry) => logs.push(entry),
+    });
+
+    const result = await chat.chat({
+      message: 'Ajoute Morceau 3',
+      draft: emptyDraft([existingRound, secondRound]),
+    });
+
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ added: 1, operations: 1 });
+    expect(result.skipped).toEqual([]);
+    expect(result.warnings).toEqual([]);
+    expect(result.rounds).toHaveLength(3);
+    expect(result.rounds[2]?.options).toEqual([
+      'Morceau 3',
+      'Leurre A 3',
+      'Leurre 3B',
+      'Leurre 3C',
+    ]);
+    const repairBody = JSON.parse(
+      String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body),
+    );
+    expect(String(repairBody.messages.at(-1).content)).toMatch(/Leurre Partagé \(Live\)/);
+    expect(logs.find((entry) => entry.code === 'duplicate_option_limit_repaired')?.details).toMatchObject({
+      attempts: 1,
+      maxAttempts: 5,
+    });
+    expect(logs.find((entry) => entry.code === 'applied')?.details).toMatchObject({
+      duplicateRepairAttempts: 1,
+      duplicateRepairExhausted: false,
+    });
   });
 });
 
@@ -5720,6 +5929,9 @@ describe('Prompt chat IA — compatibilité QCM et mode écrit', () => {
     expect(CHAT_SYSTEM_PROMPT).toMatch(/AUCUN DOUBLON NI QUASI-DOUBLON/i);
     expect(CHAT_SYSTEM_PROMPT).toMatch(/Blue Bird/);
     expect(CHAT_SYSTEM_PROMPT).toMatch(/une seule fois/i);
+    expect(CHAT_SYSTEM_PROMPT).toContain(
+      "aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques",
+    );
   });
 });
 
