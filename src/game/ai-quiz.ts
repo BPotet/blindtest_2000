@@ -6,7 +6,14 @@ import {
 } from './previews';
 import { cleanTitle, type YouTubeSearchResult } from './youtube-import';
 import { ImageResolver } from './images';
-import { hasDuplicateOptions, shuffleOptionsWithAnswer, type RandomFn } from './quiz-options';
+import {
+  QuizOptionRegistry,
+  describeQuizOptionConflict,
+  hasDuplicateOptions,
+  shuffleOptionsWithAnswer,
+  type QuizOptionConflict,
+  type RandomFn,
+} from './quiz-options';
 import type { YouTubeValidator } from './youtube-availability';
 import type { PreviewProvider, PreviewSearchResult } from '../types';
 import {
@@ -54,7 +61,7 @@ export { previewMatchesCandidate };
 
 export const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
 export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
-export const AI_DEFAULT_MAX_RETRIES = 2;
+export const AI_DEFAULT_MAX_RETRIES = 5;
 export const AI_DEFAULT_RETRY_DELAY_MS = 400;
 export const AI_MAX_RETRY_DELAY_MS = 8_000;
 export const AI_MAX_FALLBACK_MODELS = 2;
@@ -70,9 +77,11 @@ export const AI_QUIZ_MAX_DURATION_SECONDS = 30;
 export const AI_QUIZ_DEFAULT_DURATION_SECONDS = 20;
 export const AI_QUIZ_MAX_THEME_LENGTH = 300;
 export const AI_MAX_CANDIDATES = 15;
-export const AI_DEFAULT_MAX_LLM_CALLS = 2;
-export const AI_MAX_LLM_CALLS = 10;
+export const AI_DEFAULT_MAX_LLM_CALLS = AI_DEFAULT_MAX_RETRIES + 1;
+export const AI_MAX_LLM_CALLS = 15;
 export const AI_DEFAULT_TIMEOUT_MS = 45_000;
+/** Garde-fou de durée totale d'une chaîne de tentatives HTTP (retries + replis). */
+export const AI_DEFAULT_TOTAL_TIMEOUT_MS = 120_000;
 /** Budget maximal de résolution de la chanson de référence (au-delà : fallback parsé). */
 export const AI_REFERENCE_RESOLVE_TIMEOUT_MS = 3_500;
 /** Nombre de candidats résolus en parallèle (borné pour la latence et les quotas). */
@@ -132,7 +141,9 @@ export interface QuizGeneratorOptions {
   youtubeValidator: YouTubeValidator;
   /** Timeout d'un appel LLM (ms). Défaut : 45 s (lots bornés). */
   timeoutMs?: number;
-  /** Nombre de retries après le premier essai (429 / 5xx / réseau / réponse vide). Défaut : 2. */
+  /** Durée totale maximale d'une chaîne de tentatives/retries (ms). Défaut : 120 s. */
+  totalTimeoutMs?: number;
+  /** Nombre de retries après le premier essai (429 / 5xx / réseau / réponse vide). Défaut : 5 (6 tentatives HTTP). */
   maxRetries?: number;
   /** Délai de base entre deux tentatives (ms, backoff exponentiel + jitter borné). Défaut : 400 ms. */
   retryDelayMs?: number;
@@ -140,8 +151,9 @@ export interface QuizGeneratorOptions {
   fallbackModels?: string[];
   /**
    * Nombre total d'appels LLM max (lots successifs bornés). Par défaut :
-   * un appel de réserve par lot de 15 candidats au-delà de 2 appels
-   * (3 jusqu'à 30 manches, 8 jusqu'à 100, plafonné à 10).
+   * 6 appels (1 lot initial + 5 retries de validation), augmenté d'un appel
+   * de réserve par lot de 15 manches au-delà (40 manches = 8, 100 = 12,
+   * plafonné à 15), plus 1 en mode chanson de référence.
    */
   maxLlmCalls?: number;
   /** Résolveur d'images (injectable pour les tests). */
@@ -186,6 +198,7 @@ export interface GeneratedRound {
 export type SkipReason =
   | 'invalid_llm_round'
   | 'duplicate'
+  | 'duplicate_across_quiz'
   | 'reference_excluded'
   | 'no_audio_source'
   | 'youtube_failed'
@@ -201,6 +214,12 @@ export interface SkippedCandidate {
   failureCode?: string;
   /** Index 0-based de la manche visée (remplacement/mise à jour), pour un message actionnable. */
   roundIndex?: number;
+  /** Doublon inter-manches : manche déjà propriétaire du titre/texte en conflit. */
+  conflictRoundIndex?: number;
+  conflictRoundTitle?: string;
+  /** Texte déjà présent dans l'autre manche (titre ou option). */
+  conflictText?: string;
+  conflictKind?: 'option' | 'title';
 }
 
 /**
@@ -292,6 +311,7 @@ function buildNoRoundsAudioMessage(
   const labels: Record<SkipReason, string> = {
     invalid_llm_round: 'proposition IA invalide',
     duplicate: 'doublon',
+    duplicate_across_quiz: 'doublon entre manches du quiz',
     reference_excluded: 'chanson de référence exclue',
     no_audio_source: 'aucun extrait officiel ni repli YouTube',
     youtube_failed: 'repli YouTube échoué',
@@ -323,6 +343,8 @@ export interface QuizGenerationLogEntry {
   requestedCount?: number;
   count?: number;
   llmCalls?: number;
+  /** Plafond d'appels LLM effectivement accordé à la demande. */
+  maxLlmCalls?: number;
   durationMs?: number;
   sources?: { preview: number; youtube: number; image?: number; unverified?: number };
   skipVerification?: boolean;
@@ -1199,6 +1221,7 @@ export const SYSTEM_PROMPT = [
   "- Propose des morceaux réels et connus, variés, sans doublon de morceau (même titre/artiste).",
   "- 4 propositions distinctes par manche, une seule bonne réponse, correctIndex entre 0 et 3. Place la bonne réponse à une position variée (jamais systématiquement la première) : le serveur mélange ensuite uniformément les 4 propositions et remappe correctIndex.",
   "- AUCUN DOUBLON NI QUASI-DOUBLON DANS LES 4 PROPOSITIONS : les 4 options doivent être 4 textes strictement distincts, sans jamais répéter le même titre ni proposer deux variantes proches du même morceau ou de la même œuvre (par exemple jamais « Blue Bird » deux fois ni « Blue Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou une autre variante d'édition/casse/ponctuation). La bonne réponse n'apparaît qu'une seule fois parmi les 4 propositions ; les 3 autres sont de vraies mauvaises réponses distinctes. Si tu ne trouves pas 4 titres réellement distincts et plausibles, choisis un autre morceau/œuvre plutôt que de répéter une proposition.",
+  "- DOUBLONS INTER-MANCHES INTERDITS : aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition ; chaque proposition de tout le quiz doit être unique (bonne réponse comme leurres), tout comme le titre de chaque manche, sans variante de casse, d'accents, de ponctuation, d'édition (« Remastered », « Live », « Deluxe »…) ni de « feat. ». Par exemple « Blue Bird » ne peut apparaître que dans une seule manche du quiz : jamais comme réponse ou mauvaise proposition dans une autre manche. Avant de répondre, vérifie que chaque titre de manche et chacune des 4 propositions n'existe nulle part ailleurs dans tout le quiz généré.",
   "- Les 4 propositions doivent être dans le même format homogène : des titres de morceaux seuls, SANS nom d'artiste. L'artiste ne va que dans le champ artist et dans answerLabel au format « Artiste — Titre ».",
   "- Exemple cohérent : pour title « La vie en rose » et artist « Édith Piaf », options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »] (jamais « Édith Piaf — La vie en rose » parmi les options), correctIndex 0, answerLabel « Édith Piaf — La vie en rose ».",
   "- La proposition correcte et answerLabel doivent contenir le titre du morceau ; la proposition correcte ne doit jamais être la seule à contenir le nom de l'artiste.",
@@ -1223,6 +1246,7 @@ export const IMAGE_SYSTEM_PROMPT = [
   "- N'utilise jamais de champ audio (youtube, previewUrl, audioSource, etc.) et ne promets aucun extrait sonore.",
   "- 4 propositions distinctes par manche, une seule bonne réponse, correctIndex entre 0 et 3, question et answerLabel en français cohérents avec la bonne proposition. Place la bonne réponse à une position variée (jamais systématiquement la première) : le serveur mélange ensuite uniformément les 4 propositions et remappe correctIndex.",
   "- AUCUN DOUBLON NI QUASI-DOUBLON DANS LES 4 PROPOSITIONS : les 4 options doivent être 4 textes strictement distincts, sans jamais répéter la même réponse ni proposer deux variantes proches de la même œuvre/franchise (par exemple jamais « Blue Bird » deux fois ni « Blue Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou une autre variante d'édition/casse/ponctuation). La bonne réponse n'apparaît qu'une seule fois parmi les 4 propositions ; les 3 autres sont de vraies mauvaises réponses distinctes. Si tu ne trouves pas 4 réponses réellement distinctes et plausibles, choisis un autre sujet plutôt que de répéter une proposition.",
+  "- DOUBLONS INTER-MANCHES INTERDITS : aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition ; chaque proposition de tout le quiz doit être unique (bonne réponse comme leurres), tout comme le titre de chaque manche, sans variante de casse, d'accents, de ponctuation, d'édition (« Remastered », « Live », « Deluxe »…) ni de « feat. ». Par exemple « Blue Bird » ne peut apparaître que dans une seule manche du quiz : jamais comme réponse ou mauvaise proposition dans une autre manche. Avant de répondre, vérifie que chaque titre de manche et chacune des 4 propositions n'existe nulle part ailleurs dans tout le quiz généré.",
   "- Les 4 propositions doivent rester homogènes (mêmes formats, sans préfixe de catégorie dans une seule option). La bonne proposition et answerLabel doivent contenir le champ title.",
   "- L'image est uniquement un indice visuel : elle ne doit pas contenir le texte de la réponse, le titre ni answerLabel (pas de fuite de la réponse).",
   "- Les leurres doivent être plausibles (même thème, époque, lieu ou catégorie) et différents de la bonne réponse.",
@@ -1313,8 +1337,36 @@ function isDuplicateOptionsFailureDetail(detail: string): boolean {
   );
 }
 
-const DUPLICATE_OPTIONS_RETRY_NOTE =
+export const DUPLICATE_OPTIONS_RETRY_NOTE =
   'La tentative précédente contenait des propositions QCM en double ou quasi identiques (même titre répété, variante d’édition, de casse ou de ponctuation). Pour chaque manche, renvoie 4 propositions strictement distinctes et sans ambiguïté (par exemple ne répète jamais « Blue Bird » ni « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou toute autre variante) et n’indique la bonne réponse qu’une seule fois.';
+
+export const DUPLICATE_ACROSS_QUIZ_RULE =
+  'aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition ; chaque proposition de tout le quiz doit être unique';
+
+function formatConflictExample(conflict: QuizOptionConflict): string {
+  const existing = conflict.existing;
+  const where =
+    existing.roundIndex !== undefined
+      ? `manche ${existing.roundIndex + 1}${existing.roundTitle ? ` « ${existing.roundTitle} »` : ''}`
+      : 'une autre manche du quiz';
+  const existingLabel =
+    existing.kind === 'title'
+      ? `titre « ${existing.text} »`
+      : `proposition « ${existing.text} »`;
+  return `« ${conflict.text} » (${conflict.kind === 'title' ? 'titre de manche' : 'option'}) déjà présent dans ${where} comme ${existingLabel}`;
+}
+
+/** Rappel ciblé avec exemples dynamiques des conflits inter-manches détectés. */
+export function buildDuplicateAcrossQuizRetryNote(
+  conflicts: readonly QuizOptionConflict[],
+): string {
+  const examples = conflicts.slice(0, 4).map(formatConflictExample).join(' ; ');
+  return [
+    `La tentative précédente réutilisait un titre ou une proposition déjà présent(e) dans une autre manche du quiz (doublon inter-manches)${examples ? ` : ${examples}` : ''}.`,
+    `Rappel impératif : ${DUPLICATE_ACROSS_QUIZ_RULE} (bonne réponse comme leurres), ainsi que le titre de chaque manche, sans variante de casse, d’accents, de ponctuation, d’édition ou de « feat. ».`,
+    'Choisis des leurres et des manches réellement différents de tout ce qui existe déjà dans le quiz ; ne réutilise jamais un titre déjà présent, même comme mauvaise proposition.',
+  ].join(' ');
+}
 
 function clampInt(v: number | undefined, min: number, max: number, fallback: number): number {
   const n = v === undefined ? fallback : Math.round(Number(v));
@@ -1337,6 +1389,8 @@ export interface OpenAiCompatibleClientOptions {
   baseUrl?: string;
   fetchFn?: typeof fetch;
   timeoutMs?: number;
+  /** Durée totale maximale de la chaîne de tentatives (ms). */
+  totalTimeoutMs?: number;
   maxRetries?: number;
   retryDelayMs?: number;
   fallbackModels?: string[];
@@ -1465,6 +1519,7 @@ export class OpenAiCompatibleClient {
   private readonly baseUrl: string;
   private readonly fetchFn: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly totalTimeoutMs: number;
   private readonly maxRetries: number;
   private readonly retryDelayMs: number;
 
@@ -1479,6 +1534,7 @@ export class OpenAiCompatibleClient {
     this.baseUrl = (opts.baseUrl?.trim() || DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, '');
     this.fetchFn = opts.fetchFn ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? AI_DEFAULT_TIMEOUT_MS;
+    this.totalTimeoutMs = Math.max(1, opts.totalTimeoutMs ?? AI_DEFAULT_TOTAL_TIMEOUT_MS);
     this.maxRetries = Math.max(0, opts.maxRetries ?? AI_DEFAULT_MAX_RETRIES);
     this.retryDelayMs = Math.max(0, opts.retryDelayMs ?? AI_DEFAULT_RETRY_DELAY_MS);
   }
@@ -1578,6 +1634,12 @@ export class OpenAiCompatibleClient {
     messages: Array<{ role: string; content: string }>,
     temperature = 0.7,
   ): Promise<LlmGenerationResult> {
+    const startedAt = Date.now();
+    const deadline = startedAt + this.totalTimeoutMs;
+    const sleepForRetry = async (retryIndex: number): Promise<void> => {
+      const remaining = Math.max(0, deadline - Date.now());
+      await this.sleep(Math.min(this.retryDelay(retryIndex), remaining));
+    };
     const url = `${this.baseUrl}/chat/completions`;
     const primaryAttempts = 1 + this.maxRetries;
     const attemptsPlan: Array<{ model: string; localAttempt: number }> = [];
@@ -1595,8 +1657,28 @@ export class OpenAiCompatibleClient {
       const { model: currentModel, localAttempt } = attemptsPlan[planIndex];
       const attempt = planIndex + 1;
       const isFallback = currentModel !== this.model;
+      const remainingBeforeAttempt = deadline - Date.now();
+      if (remainingBeforeAttempt <= 0) {
+        const timeoutMessage = "Le service d'IA n'a pas répondu à temps.";
+        throw new LLMGenerationError(timeoutMessage, undefined, {
+          failureType: 'llm_timeout',
+          code: 'timeout',
+          userReason: timeoutMessage,
+          details: {
+            attempt,
+            maxAttempts,
+            model: currentModel,
+            ...(isFallback ? { primaryModel: this.model, fallback: true } : {}),
+            timeoutMs: this.timeoutMs,
+            totalTimeoutMs: this.totalTimeoutMs,
+            elapsedMs: Date.now() - startedAt,
+            reason: 'total_timeout_exceeded',
+          },
+        });
+      }
+      const attemptTimeoutMs = Math.max(1, Math.min(this.timeoutMs, remainingBeforeAttempt));
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      const timer = setTimeout(() => controller.abort(), attemptTimeoutMs);
       timer.unref?.();
       const requestMessages =
         localAttempt > 0 ? appendRetryReminder(messages, localAttempt) : messages;
@@ -1662,7 +1744,7 @@ export class OpenAiCompatibleClient {
           });
           if (isRetryableHttpStatus(response.status) && attempt < maxAttempts) {
             lastError = mapped;
-            await this.sleep(this.retryDelay(attempt - 1));
+            await sleepForRetry(attempt - 1);
             continue;
           }
           throw mapped;
@@ -1694,7 +1776,7 @@ export class OpenAiCompatibleClient {
             // La réponse vide peut venir d'un JSON mode mal supporté : on
             // varie la requête au lieu de renvoyer exactement le même payload.
             useResponseFormat = false;
-            await this.sleep(this.retryDelay(attempt - 1));
+            await sleepForRetry(attempt - 1);
             continue;
           }
           throw emptyErr;
@@ -1740,7 +1822,7 @@ export class OpenAiCompatibleClient {
           lastError = invalidErr;
           if (attempt < maxAttempts) {
             useResponseFormat = false;
-            await this.sleep(this.retryDelay(attempt - 1));
+            await sleepForRetry(attempt - 1);
             continue;
           }
           throw invalidErr;
@@ -1798,7 +1880,7 @@ export class OpenAiCompatibleClient {
           lastError = providerErr;
           if (attempt < maxAttempts) {
             useResponseFormat = false;
-            await this.sleep(this.retryDelay(attempt - 1));
+            await sleepForRetry(attempt - 1);
             continue;
           }
           throw providerErr;
@@ -1889,7 +1971,7 @@ export class OpenAiCompatibleClient {
           lastError = emptyErr;
           if (attempt < maxAttempts) {
             useResponseFormat = false;
-            await this.sleep(this.retryDelay(attempt - 1));
+            await sleepForRetry(attempt - 1);
             continue;
           }
           throw emptyErr;
@@ -1922,14 +2004,20 @@ export class OpenAiCompatibleClient {
             model: currentModel,
             ...(isFallback ? { primaryModel: this.model, fallback: true } : {}),
             requestLength,
-            ...(aborted ? { timeoutMs: this.timeoutMs } : {}),
+            ...(aborted
+              ? {
+                  timeoutMs: attemptTimeoutMs,
+                  totalTimeoutMs: this.totalTimeoutMs,
+                  elapsedMs: Date.now() - startedAt,
+                }
+              : {}),
             errorName: err instanceof Error ? err.name : typeof err,
             errorMessage: boundedExcerpt(err instanceof Error ? err.message : String(err), 240),
           },
         });
         lastError = networkErr;
         if (attempt < maxAttempts) {
-          await this.sleep(this.retryDelay(attempt - 1));
+          await sleepForRetry(attempt - 1);
           continue;
         }
         throw networkErr;
@@ -2672,6 +2760,7 @@ export class QuizGenerator {
       baseUrl: opts.baseUrl,
       fetchFn: opts.fetchFn,
       timeoutMs: opts.timeoutMs,
+      totalTimeoutMs: opts.totalTimeoutMs,
       maxRetries: opts.maxRetries,
       retryDelayMs: opts.retryDelayMs,
       fallbackModels: opts.fallbackModels,
@@ -2683,17 +2772,20 @@ export class QuizGenerator {
   }
 
   /**
-   * Plafond d'appels LLM pour une demande : 2 appels par défaut jusqu'à 15
-   * manches, puis un appel de réserve par lot de 15 candidats (3 pour 30,
-   * 4 pour 45, 5 pour 60, 6 pour 75, 7 pour 90, 8 pour 100), plafonné à
-   * AI_MAX_LLM_CALLS. En mode « chanson de référence », un appel de réserve
-   * supplémentaire est accordé (le serveur exclut la référence et rejette
-   * davantage de candidats). Un réglage explicite reste prioritaire.
+   * Plafond d'appels LLM pour une demande : 6 appels par défaut (1 lot initial
+   * + 5 retries de validation), augmenté d'un appel de réserve par lot de 15
+   * manches au-delà de ce socle (20 manches = 7, 40 = 8, 100 = 12), plafonné à
+   * AI_MAX_LLM_CALLS (15). En mode « chanson de référence », un appel de
+   * réserve supplémentaire est accordé (le serveur exclut la référence et
+   * rejette davantage de candidats). Un réglage explicite reste prioritaire.
    */
   private resolveMaxLlmCalls(requestedCount: number, mode: GenerationMode = 'theme'): number {
     if (this.configuredMaxLlmCalls !== undefined) return this.configuredMaxLlmCalls;
-    const proportional = Math.ceil(requestedCount / AI_MAX_CANDIDATES) + 1;
-    const base = Math.max(AI_DEFAULT_MAX_LLM_CALLS, proportional);
+    const productiveBatches = Math.ceil(requestedCount / AI_MAX_CANDIDATES);
+    const base = Math.max(
+      AI_DEFAULT_MAX_LLM_CALLS,
+      productiveBatches + AI_DEFAULT_MAX_RETRIES,
+    );
     const withSongReserve = mode === 'song' ? base + 1 : base;
     return Math.min(AI_MAX_LLM_CALLS, withSongReserve);
   }
@@ -2811,6 +2903,12 @@ export class QuizGenerator {
       selectedTrackKeys: new Set<string>(),
       selectedYoutubeIds: new Set<string>(),
     };
+    // Registre global (titres de manches + toutes les propositions retenues) :
+    // aucun titre/option ne peut réapparaître dans une autre manche du quiz.
+    const quizOptions = new QuizOptionRegistry();
+    let duplicateOptionsRejectedCount = 0;
+    let duplicateAcrossQuizRejectedCount = 0;
+    const duplicateAcrossQuizConflicts: QuizOptionConflict[] = [];
     const avoid: string[] = [];
     let title = (input.title ?? '').trim().slice(0, 120);
     let llmCalls = 0;
@@ -2862,6 +2960,7 @@ export class QuizGenerator {
             requestedCount,
             count: rounds.length,
             llmCalls,
+            maxLlmCalls,
             durationMs: Date.now() - startedAt,
             skippedCount: skipped.length,
             skippedReasons: skipReasonCounts(),
@@ -2886,9 +2985,14 @@ export class QuizGenerator {
       // doublons évidents, et garde l'ordre exact des entrées/skips.
       const plan: GenerationPlanEntry[] = [];
       let duplicateOptionsRejected = false;
+      const batchDuplicateAcrossConflicts: QuizOptionConflict[] = [];
       for (const entry of parsed.entries) {
         if (entry.kind === 'invalid') {
-          if (isDuplicateOptionsFailureDetail(entry.detail)) duplicateOptionsRejected = true;
+          const duplicateOptions = isDuplicateOptionsFailureDetail(entry.detail);
+          if (duplicateOptions) {
+            duplicateOptionsRejected = true;
+            duplicateOptionsRejectedCount += 1;
+          }
           plan.push({
             kind: 'skip',
             skip: {
@@ -2896,6 +3000,7 @@ export class QuizGenerator {
               artist: entry.artist,
               reason: 'invalid_llm_round',
               detail: entry.detail,
+              ...(duplicateOptions ? { failureCode: 'duplicate_options' } : {}),
             },
           });
           if (entry.title !== '?' || entry.artist !== '?') {
@@ -2942,6 +3047,51 @@ export class QuizGenerator {
                 mediaMode === 'image'
                   ? 'Sujet déjà proposé ou déjà dans le quiz.'
                   : 'Morceau déjà proposé ou déjà dans le quiz.',
+            },
+          });
+          continue;
+        }
+        // Pré-filtre global avant résolution : titre de manche et 4 options
+        // (bonne réponse + leurres) ne doivent exister dans aucune manche déjà
+        // retenue. Le post-résolution revérifie les options effectivement
+        // retenues (normalisées et mélangées) contre tout le quiz retenu.
+        const prefilterConflict = quizOptions.findRoundConflict({
+          title: candidate.title,
+          options: candidate.options,
+        });
+        if (prefilterConflict) {
+          // Si seul un leurre/une option est en conflit, le morceau lui-même
+          // reste retentable avec d'autres propositions : on ne le marque pas
+          // comme déjà tenté. Seul un titre de manche déjà pris est définitif.
+          const titleConflict = quizOptions.findConflict(candidate.title, 'title');
+          if (titleConflict) {
+            triedCandidateKeys.add(candidateKey);
+            avoid.push(
+              (candidate.artist
+                ? `${candidate.artist} — ${candidate.title}`
+                : candidate.title
+              ).slice(0, 100),
+            );
+          }
+          duplicateAcrossQuizRejectedCount += 1;
+          duplicateAcrossQuizConflicts.push(prefilterConflict);
+          batchDuplicateAcrossConflicts.push(prefilterConflict);
+          plan.push({
+            kind: 'skip',
+            skip: {
+              title: candidate.title,
+              artist: candidate.artist,
+              reason: 'duplicate_across_quiz',
+              failureCode: 'duplicate_across_quiz',
+              detail: describeQuizOptionConflict(prefilterConflict),
+              ...(prefilterConflict.existing.roundIndex !== undefined
+                ? { conflictRoundIndex: prefilterConflict.existing.roundIndex }
+                : {}),
+              ...(prefilterConflict.existing.roundTitle
+                ? { conflictRoundTitle: prefilterConflict.existing.roundTitle }
+                : {}),
+              conflictText: prefilterConflict.existing.text,
+              conflictKind: prefilterConflict.existing.kind,
             },
           });
           continue;
@@ -3052,11 +3202,17 @@ export class QuizGenerator {
           const resolved = windowResults.get(planIndex);
           if (!resolved) continue;
           if (resolved.skip) {
-            if (isDuplicateOptionsFailureDetail(resolved.skip.detail)) {
+            const duplicateOptions = isDuplicateOptionsFailureDetail(resolved.skip.detail);
+            if (duplicateOptions) {
               duplicateOptionsRejected = true;
+              duplicateOptionsRejectedCount += 1;
             }
-            skipped.push(resolved.skip);
-            recordResolutionDiagnostic(item.candidate, resolved, 'skipped', resolved.skip);
+            const skipWithCode: SkippedCandidate =
+              duplicateOptions && !resolved.skip.failureCode
+                ? { ...resolved.skip, failureCode: 'duplicate_options' }
+                : resolved.skip;
+            skipped.push(skipWithCode);
+            recordResolutionDiagnostic(item.candidate, resolved, 'skipped', skipWithCode);
             continue;
           }
           if (resolved.round) {
@@ -3076,7 +3232,46 @@ export class QuizGenerator {
               recordResolutionDiagnostic(item.candidate, resolved, 'skipped', dupSkip);
               continue;
             }
+            // Post-résolution : contrôle les options réellement retenues
+            // (correcte + leurres après normalisation/mélange) et le titre de
+            // la manche contre tout le quiz déjà retenu.
+            const resolvedConflict = quizOptions.findRoundConflict({
+              title: item.candidate.title,
+              options: resolved.round.options,
+            });
+            if (resolvedConflict) {
+              const conflictSkip: SkippedCandidate = {
+                title: item.candidate.title,
+                artist: item.candidate.artist,
+                reason: 'duplicate_across_quiz',
+                failureCode: 'duplicate_across_quiz',
+                detail: describeQuizOptionConflict(resolvedConflict),
+                ...(resolvedConflict.existing.roundIndex !== undefined
+                  ? { conflictRoundIndex: resolvedConflict.existing.roundIndex }
+                  : {}),
+                ...(resolvedConflict.existing.roundTitle
+                  ? { conflictRoundTitle: resolvedConflict.existing.roundTitle }
+                  : {}),
+                conflictText: resolvedConflict.existing.text,
+                conflictKind: resolvedConflict.existing.kind,
+              };
+              skipped.push(conflictSkip);
+              // Conflit détecté après résolution (options normalisées) : le
+              // morceau peut être retenté avec d'autres propositions.
+              const conflictCandidateKey = candidateTrackKey(item.candidate);
+              if (conflictCandidateKey) triedCandidateKeys.delete(conflictCandidateKey);
+              duplicateAcrossQuizRejectedCount += 1;
+              duplicateAcrossQuizConflicts.push(resolvedConflict);
+              batchDuplicateAcrossConflicts.push(resolvedConflict);
+              recordResolutionDiagnostic(item.candidate, resolved, 'skipped', conflictSkip);
+              continue;
+            }
             recordResolvedRoundUsage(resolved.round, item.candidate, used);
+            quizOptions.addRound({
+              roundIndex: rounds.length,
+              title: item.candidate.title,
+              options: resolved.round.options,
+            });
             rounds.push(resolved.round);
             recordResolutionDiagnostic(item.candidate, resolved, 'resolved');
             if (resolved.imageFailure) {
@@ -3088,14 +3283,44 @@ export class QuizGenerator {
           }
         }
       }
-      // Réparation ciblée : si des propositions en double/quasi identiques ont
-      // été écartées et qu'il manque encore des manches, le prochain appel
-      // rappelle explicitement la contrainte (budget d'appels existant).
-      if (duplicateOptionsRejected && rounds.length < requestedCount && llmCalls < maxLlmCalls) {
-        retryNote = DUPLICATE_OPTIONS_RETRY_NOTE;
+      // Réparation ciblée : si des propositions en double/quasi identiques ou
+      // des doublons inter-manches ont été écartés et qu'il manque encore des
+      // manches, le prochain appel rappelle explicitement la contrainte avec
+      // les conflits dynamiques (budget d'appels borné : 5 retries par défaut).
+      if (rounds.length < requestedCount && llmCalls < maxLlmCalls) {
+        const retryNotes: string[] = [];
+        if (duplicateOptionsRejected) retryNotes.push(DUPLICATE_OPTIONS_RETRY_NOTE);
+        if (batchDuplicateAcrossConflicts.length > 0) {
+          retryNotes.push(buildDuplicateAcrossQuizRetryNote(batchDuplicateAcrossConflicts));
+        }
+        if (retryNotes.length > 0) retryNote = retryNotes.join(' ');
       }
     }
 
+    const duplicateGuardDetails = {
+      llmCalls,
+      maxLlmCalls,
+      maxValidationRetries: AI_DEFAULT_MAX_RETRIES,
+      maxHttpRetries: AI_DEFAULT_MAX_RETRIES,
+      intraRoundRejected: duplicateOptionsRejectedCount,
+      acrossQuizRejected: duplicateAcrossQuizRejectedCount,
+      ...(duplicateAcrossQuizConflicts.length > 0
+        ? {
+            conflicts: duplicateAcrossQuizConflicts.slice(0, 20).map((conflict) => ({
+              text: conflict.text,
+              kind: conflict.kind,
+              conflictingText: conflict.existing.text,
+              conflictingKind: conflict.existing.kind,
+              ...(conflict.existing.roundIndex !== undefined
+                ? { conflictingRoundIndex: conflict.existing.roundIndex }
+                : {}),
+              ...(conflict.existing.roundTitle
+                ? { conflictingRoundTitle: conflict.existing.roundTitle }
+                : {}),
+            })),
+          }
+        : {}),
+    };
     const diagnosticDetails = {
       ...(resolutionDiagnostics.length > 0 ? { resolution: resolutionDiagnostics } : {}),
       ...(skipped.length > 0
@@ -3106,9 +3331,18 @@ export class QuizGenerator {
               reason: item.reason,
               ...(item.failureCode ? { failureCode: item.failureCode } : {}),
               detail: item.detail,
+              ...(item.conflictRoundIndex !== undefined
+                ? { conflictRoundIndex: item.conflictRoundIndex }
+                : {}),
+              ...(item.conflictRoundTitle
+                ? { conflictRoundTitle: item.conflictRoundTitle }
+                : {}),
+              ...(item.conflictText ? { conflictText: item.conflictText } : {}),
+              ...(item.conflictKind ? { conflictKind: item.conflictKind } : {}),
             })),
           }
         : {}),
+      duplicateGuard: duplicateGuardDetails,
     };
     if (rounds.length === 0) {
       const message =
@@ -3123,6 +3357,7 @@ export class QuizGenerator {
         requestedCount,
         count: 0,
         llmCalls,
+        maxLlmCalls,
         durationMs: Date.now() - startedAt,
         skippedCount: skipped.length,
         skippedReasons: skipReasonCounts(),
@@ -3154,6 +3389,7 @@ export class QuizGenerator {
       requestedCount,
       count: rounds.length,
       llmCalls,
+      maxLlmCalls,
       durationMs: Date.now() - startedAt,
       sources,
       ...(skipVerification ? { skipVerification: true } : {}),

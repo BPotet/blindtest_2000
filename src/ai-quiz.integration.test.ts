@@ -362,24 +362,24 @@ describe('Génération IA — serveur configuré', () => {
     expect(llmFetch).not.toHaveBeenCalled();
   });
 
-  it('accepte count=30 et borne les lots LLM à 3 appels par défaut', async () => {
+  it('accepte count=30 et borne les lots LLM à 7 appels par défaut', async () => {
     const res = await generate({ theme: 'Tubes pop', count: 30 });
     expect(res.status).toBe(200);
     const body = (await res.json()) as any;
     expect(body.requestedCount).toBe(30);
     expect(body.count).toBe(2);
     expect(body.rounds).toHaveLength(2);
-    expect(llmFetch).toHaveBeenCalledTimes(3);
+    expect(llmFetch).toHaveBeenCalledTimes(7);
   });
 
-  it('accepte count=100 et borne les lots LLM à 8 appels par défaut', async () => {
+  it('accepte count=100 et borne les lots LLM à 12 appels par défaut', async () => {
     const res = await generate({ theme: 'Tubes pop', count: 100 });
     expect(res.status).toBe(200);
     const body = (await res.json()) as any;
     expect(body.requestedCount).toBe(100);
     expect(body.count).toBe(2);
     expect(body.rounds).toHaveLength(2);
-    expect(llmFetch).toHaveBeenCalledTimes(8);
+    expect(llmFetch).toHaveBeenCalledTimes(12);
   });
 
   it('renvoie un brouillon preview + repli YouTube, puis persiste via /api/quizzes', async () => {
@@ -673,7 +673,7 @@ describe('Génération IA — mode chanson de référence', () => {
     expect(String(songBody.message)).toContain('Bilan des candidats écartés');
     expect(String(songBody.message)).toContain('chanson de référence exclue');
     expect(songBody.skipped.every((s: any) => s.reason === 'reference_excluded')).toBe(true);
-    expect(llmFetch).toHaveBeenCalledTimes(3);
+    expect(llmFetch).toHaveBeenCalledTimes(7);
 
     llmFetch.mockClear();
     llmMode = 'no_rounds';
@@ -681,7 +681,7 @@ describe('Génération IA — mode chanson de référence', () => {
     expect(themeRes.status).toBe(422);
     const themeBody = (await themeRes.json()) as any;
     expect(String(themeBody.message)).toContain('Bilan des candidats écartés');
-    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(llmFetch).toHaveBeenCalledTimes(6);
   });
 
   it('répond 422 avec l indice de format quand la référence n est pas identifiable', async () => {
@@ -1009,7 +1009,7 @@ describe('Génération IA — variantes de catalogue (Remastered / featuring mul
             candidate({
               title: 'Get Lucky',
               artist: 'Daft Punk feat. Pharrell Williams',
-              options: ['Get Lucky', 'Leurre A', 'Leurre B', 'Leurre C'],
+              options: ['Get Lucky', 'Leurre D', 'Leurre E', 'Leurre F'],
               answerLabel: 'Daft Punk feat. Pharrell Williams — Get Lucky',
             }),
           ],

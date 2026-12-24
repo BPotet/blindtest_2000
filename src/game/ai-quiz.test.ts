@@ -24,6 +24,7 @@ import {
   type QuizGenerationLogEntry,
 } from './ai-quiz';
 import { PreviewService } from './previews';
+import { optionDuplicateKey } from './quiz-options';
 import { ImageResolver } from './images';
 import lornaItunesFixture from './fixtures/lorna-itunes-search.json';
 import lornaDeezerFixture from './fixtures/lorna-deezer-search.json';
@@ -157,7 +158,7 @@ function batchCandidate(i: number) {
   return candidate({
     title: `Titre ${i}`,
     artist: `Artiste ${i}`,
-    options: [`Titre ${i}`, 'Leurre A', 'Leurre B', 'Leurre C'],
+    options: [`Titre ${i}`, `Leurre A ${i}`, `Leurre B ${i}`, `Leurre C ${i}`],
     answerLabel: `Artiste ${i} — Titre ${i}`,
   });
 }
@@ -184,7 +185,12 @@ function cataloguePreviewFetch(indices: number[]) {
 function makeCatalogueGenerator(
   llmFetch: ReturnType<typeof vi.fn>,
   indices: number[],
-  opts: { maxLlmCalls?: number; timeoutMs?: number; rng?: () => number } = {},
+  opts: {
+    maxLlmCalls?: number;
+    timeoutMs?: number;
+    rng?: () => number;
+    logger?: (entry: QuizGenerationLogEntry) => void;
+  } = {},
 ) {
   const previewService = new PreviewService({
     fetchFn: cataloguePreviewFetch(indices) as unknown as typeof fetch,
@@ -205,6 +211,7 @@ function makeCatalogueGenerator(
     maxRetries: 0,
     retryDelayMs: 0,
     timeoutMs: opts.timeoutMs ?? 5000,
+    logger: opts.logger,
   });
 }
 
@@ -878,13 +885,13 @@ describe('QuizGenerator — génération de 20 à 100 manches par lots', () => {
       candidate({
         title: 'Inconnu 14',
         artist: 'Artiste 14',
-        options: ['Inconnu 14', 'A', 'B', 'C'],
+        options: ['Inconnu 14', 'Leurre 14 A', 'Leurre 14 B', 'Leurre 14 C'],
         answerLabel: 'Artiste 14 — Inconnu 14',
       }),
       candidate({
         title: 'Inconnu 15',
         artist: 'Artiste 15',
-        options: ['Inconnu 15', 'A', 'B', 'C'],
+        options: ['Inconnu 15', 'Leurre 15 A', 'Leurre 15 B', 'Leurre 15 C'],
         answerLabel: 'Artiste 15 — Inconnu 15',
       }),
     ];
@@ -1056,17 +1063,17 @@ describe('QuizGenerator — génération de 20 à 100 manches par lots', () => {
       answerLabel: 'Nobody — Inconnu',
     });
     for (const [count, expectedCalls] of [
-      [10, 2],
-      [15, 2],
-      [20, 3],
-      [30, 3],
-      [40, 4],
-      [45, 4],
-      [50, 5],
-      [60, 5],
-      [75, 6],
-      [90, 7],
-      [100, 8],
+      [10, 6],
+      [15, 6],
+      [20, 7],
+      [30, 7],
+      [40, 8],
+      [45, 8],
+      [50, 9],
+      [60, 9],
+      [75, 10],
+      [90, 11],
+      [100, 12],
     ] as const) {
       const llmFetch = vi.fn(async () => llmReply(envelope([unknown])));
       const generator = makeGenerator(llmFetch, { previews: {}, maxLlmCalls: undefined });
@@ -1247,7 +1254,7 @@ describe('QuizGenerator — génération audio sans vérification des extraits',
       startSeconds: 0,
       durationSeconds: 12,
       question: 'Quel est ce morceau ?',
-      options: ['Titre 1', 'Leurre A', 'Leurre B', 'Leurre C'],
+      options: ['Titre 1', 'Leurre A 1', 'Leurre B 1', 'Leurre C 1'],
       correctIndex: 0,
       answerLabel: 'Artiste 1 — Titre 1',
     });
@@ -1656,14 +1663,14 @@ describe('QuizGenerator — manches image sans audio', () => {
           imageCandidate({
             title: 'Louvre',
             imageUrl: 'https://images.test/missing.png',
-            options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+            options: ['Louvre', 'Orsay', 'Pompidou', 'Grande Arche'],
             answerLabel: 'Paris — Louvre',
           }),
           // URL bloquée par l'anti-SSRF : QCM valide conservé sans image.
           imageCandidate({
             title: 'Versailles',
             imageUrl: 'http://127.0.0.1/secret.png',
-            options: ['Versailles', 'Louvre', 'Orsay', 'Pompidou'],
+            options: ['Versailles', 'Trianon', 'Petit Trianon', 'Hameau'],
             answerLabel: 'Versailles — Versailles',
           }),
           // QCM incohérent (options dupliquées) : écarté avant toute résolution réseau.
@@ -1714,7 +1721,7 @@ describe('QuizGenerator — manches image sans audio', () => {
       youtube: '',
       imageMissing: true,
       question: 'Quel monument est représenté ?',
-      options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+      options: ['Louvre', 'Orsay', 'Pompidou', 'Grande Arche'],
       correctIndex: 0,
       answerLabel: 'Paris — Louvre',
     });
@@ -1722,7 +1729,7 @@ describe('QuizGenerator — manches image sans audio', () => {
     expect(result.rounds[1]).toMatchObject({
       youtube: '',
       imageMissing: true,
-      options: ['Versailles', 'Louvre', 'Orsay', 'Pompidou'],
+      options: ['Versailles', 'Trianon', 'Petit Trianon', 'Hameau'],
       answerLabel: 'Versailles — Versailles',
     });
     expect(result.rounds[1].image).toBeUndefined();
@@ -2300,7 +2307,7 @@ describe('Mode chanson de référence — génération', () => {
     await expect(
       songGenerator.generate({ theme: 'Bohemian Rhapsody — Queen', mode: 'song', count: 1 }),
     ).rejects.toBeInstanceOf(NoRoundsGeneratedError);
-    expect(themeCalls).toBe(2);
+    expect(themeCalls).toBe(6);
     expect(songFetch).toHaveBeenCalledTimes(themeCalls + 1);
   });
 
@@ -2460,7 +2467,7 @@ describe('QuizGenerator — résolution tolérante (variantes, contributeurs, di
             answerLabel: 'Queen — Bohemian Rhapsody - Remastered 2011',
           }),
           songCandidate('Get Lucky', 'Daft Punk feat. Pharrell Williams', {
-            options: ['Get Lucky', 'Leurre A', 'Leurre B', 'Leurre C'],
+            options: ['Get Lucky', 'Leurre D', 'Leurre E', 'Leurre F'],
             answerLabel: 'Daft Punk feat. Pharrell Williams — Get Lucky',
           }),
         ]),
@@ -3093,5 +3100,246 @@ describe('QuizGenerator — mélange serveur des propositions QCM', () => {
       positions.push(round.correctIndex);
     }
     expect(new Set(positions)).toEqual(new Set([0, 1, 2, 3]));
+  });
+});
+
+
+describe('QuizGenerator — garde-fou global anti-doublon inter-manches', () => {
+  const blueBird = candidate({
+    title: 'Blue Bird',
+    artist: 'Toshiki Kadomatsu',
+    options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+    correctIndex: 0,
+    answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+  });
+  const takeOnMeWithBlueBirdDecoy = candidate({
+    title: 'Take On Me',
+    artist: 'a-ha',
+    options: ['Take On Me', 'Blue Bird', 'The Sun Always Shines on T.V.', 'Hunting High and Low'],
+    correctIndex: 0,
+    answerLabel: 'a-ha — Take On Me',
+  });
+  const takeOnMeClean = candidate({
+    title: 'Take On Me',
+    artist: 'a-ha',
+    options: ['Take On Me', 'The Sun Always Shines on T.V.', 'Hunting High and Low', 'Stay on These Roads'],
+    correctIndex: 0,
+    answerLabel: 'a-ha — Take On Me',
+  });
+
+  it('écarte un doublon Blue Bird entre deux manches, journalise le conflit et retente avec un rappel ciblé', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(llmReply(envelope([blueBird, takeOnMeWithBlueBirdDecoy], 'Tubes 80')))
+      .mockResolvedValueOnce(llmReply(envelope([takeOnMeClean], 'Tubes 80')));
+    const generator = makeGenerator(llmFetch, {
+      previews: {
+        itunes: [
+          itunesTrack({
+            trackId: 701,
+            trackName: 'Blue Bird',
+            artistName: 'Toshiki Kadomatsu',
+            previewUrl: 'https://audio.test/blue-bird.m4a',
+          }),
+          itunesTrack({
+            trackId: 702,
+            trackName: 'Take On Me',
+            artistName: 'a-ha',
+            previewUrl: 'https://audio.test/take-on-me.m4a',
+          }),
+        ],
+      },
+      logger: (entry) => logs.push(entry),
+    });
+
+    const result = await generator.generate({ theme: 'Tubes 80', count: 2 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(result.count).toBe(2);
+    expect(result.rounds.map((round) => round.answerLabel)).toEqual([
+      'Toshiki Kadomatsu — Blue Bird',
+      'a-ha — Take On Me',
+    ]);
+    const allOptions = result.rounds.flatMap((round) => round.options);
+    expect(new Set(allOptions.map(optionDuplicateKey)).size).toBe(allOptions.length);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Take On Me',
+        reason: 'duplicate_across_quiz',
+        failureCode: 'duplicate_across_quiz',
+        conflictRoundIndex: 0,
+        conflictRoundTitle: 'Blue Bird',
+        conflictText: 'Blue Bird',
+        conflictKind: 'title',
+      }),
+    ]);
+    expect(result.skipped[0]!.detail).toMatch(/Blue Bird.*manche 1 « Blue Bird »/);
+
+    const secondPrompt = String(
+      JSON.parse(String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body))
+        .messages[1].content,
+    );
+    expect(secondPrompt).toContain(
+      'aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition ; chaque proposition de tout le quiz doit être unique',
+    );
+    expect(secondPrompt).toMatch(/« Blue Bird ».+manche 1 « Blue Bird »/);
+
+    const finalLog = logs.at(-1)!;
+    expect(finalLog).toMatchObject({ requestedCount: 2, count: 2, llmCalls: 2, maxLlmCalls: 6 });
+    expect(finalLog.details?.duplicateGuard).toMatchObject({
+      llmCalls: 2,
+      maxLlmCalls: 6,
+      maxValidationRetries: 5,
+      maxHttpRetries: 5,
+      intraRoundRejected: 0,
+      acrossQuizRejected: 1,
+    });
+    expect((finalLog.details?.duplicateGuard as { conflicts: unknown[] }).conflicts).toEqual([
+      expect.objectContaining({
+        text: 'Blue Bird',
+        kind: 'option',
+        conflictingText: 'Blue Bird',
+        conflictingKind: 'title',
+        conflictingRoundIndex: 0,
+        conflictingRoundTitle: 'Blue Bird',
+      }),
+    ]);
+  });
+
+  it('détecte un doublon entre lots successifs et transmet les conflits dans avoid et le retryNote', async () => {
+    const first = batchCandidate(1);
+    const badSecond = candidate({
+      title: 'Titre 2',
+      artist: 'Artiste 2',
+      options: ['Titre 2', 'Titre 1', 'Leurre B 2', 'Leurre C 2'],
+      correctIndex: 0,
+      answerLabel: 'Artiste 2 — Titre 2',
+    });
+    const cleanSecond = batchCandidate(2);
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(llmReply(envelope([first], 'Mix')))
+      .mockResolvedValueOnce(llmReply(envelope([badSecond], 'Mix')))
+      .mockResolvedValueOnce(llmReply(envelope([cleanSecond], 'Mix')));
+    const generator = makeCatalogueGenerator(llmFetch, [1, 2], { maxLlmCalls: 3 });
+
+    const result = await generator.generate({ theme: 'Mix', count: 2 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(3);
+    expect(result.rounds.map((round) => round.answerLabel)).toEqual([
+      'Artiste 1 — Titre 1',
+      'Artiste 2 — Titre 2',
+    ]);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Titre 2',
+        reason: 'duplicate_across_quiz',
+        failureCode: 'duplicate_across_quiz',
+        conflictRoundIndex: 0,
+        conflictRoundTitle: 'Titre 1',
+        conflictText: 'Titre 1',
+        conflictKind: 'title',
+      }),
+    ]);
+    const thirdPrompt = String(
+      JSON.parse(String((llmFetch.mock.calls[2] as unknown as [string, RequestInit])[1].body))
+        .messages[1].content,
+    );
+    expect(thirdPrompt).toMatch(/« Titre 1 ».+manche 1 « Titre 1 »/);
+    expect(thirdPrompt).toContain(
+      'aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition',
+    );
+  });
+
+  it('retente jusqu’à 5 réponses rejetées puis réussit au 6e appel LLM', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    const duplicatedRound = candidate({
+      title: 'Blue Bird',
+      artist: 'Toshiki Kadomatsu',
+      options: ['Blue Bird', 'Blue Bird (Live)', 'Sparkle', 'Plastic Love'],
+      correctIndex: 0,
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+    });
+    const llmFetch = vi.fn();
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      llmFetch.mockResolvedValueOnce(llmReply(envelope([duplicatedRound], 'Tubes 80')));
+    }
+    llmFetch.mockResolvedValueOnce(llmReply(envelope([blueBird], 'Tubes 80')));
+    const generator = makeGenerator(llmFetch, {
+      previews: {
+        itunes: [
+          itunesTrack({
+            trackId: 701,
+            trackName: 'Blue Bird',
+            artistName: 'Toshiki Kadomatsu',
+            previewUrl: 'https://audio.test/blue-bird.m4a',
+          }),
+        ],
+      },
+      logger: (entry) => logs.push(entry),
+    });
+
+    const result = await generator.generate({ theme: 'Tubes 80', count: 1 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(6);
+    expect(result.count).toBe(1);
+    expect(result.rounds[0]).toMatchObject({
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+      options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+    });
+    const finalLog = logs.at(-1)!;
+    expect(finalLog).toMatchObject({ llmCalls: 6, maxLlmCalls: 6, count: 1 });
+    expect(finalLog.details?.duplicateGuard).toMatchObject({
+      llmCalls: 6,
+      maxLlmCalls: 6,
+      maxValidationRetries: 5,
+      intraRoundRejected: 5,
+    });
+    const retryPrompt = String(
+      JSON.parse(String((llmFetch.mock.calls[5] as unknown as [string, RequestInit])[1].body))
+        .messages[1].content,
+    );
+    expect(retryPrompt).toMatch(/Blue Bird/);
+    expect(retryPrompt).toMatch(/quasi identiques/i);
+  });
+
+  it('génère 40 manches uniques sans dépasser le budget LLM adapté', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        llmReply(envelope(Array.from({ length: 15 }, (_, idx) => batchCandidate(idx + 1)), 'Mix 40')),
+      )
+      .mockResolvedValueOnce(
+        llmReply(envelope(Array.from({ length: 15 }, (_, idx) => batchCandidate(idx + 16)), 'Mix 40')),
+      )
+      .mockResolvedValueOnce(
+        llmReply(envelope(Array.from({ length: 12 }, (_, idx) => batchCandidate(idx + 31)), 'Mix 40')),
+      );
+    const generator = makeCatalogueGenerator(
+      llmFetch,
+      Array.from({ length: 42 }, (_, idx) => idx + 1),
+      { logger: (entry) => logs.push(entry) },
+    );
+
+    const result = await generator.generate({ theme: 'Mix 40', count: 40 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(3);
+    expect(result.count).toBe(40);
+    expect(result.rounds).toHaveLength(40);
+    expect(result.skipped).toEqual([]);
+    const allOptions = result.rounds.flatMap((round) => round.options);
+    expect(allOptions).toHaveLength(160);
+    expect(new Set(allOptions.map(optionDuplicateKey)).size).toBe(160);
+    expect(new Set(result.rounds.map((round) => round.answerLabel)).size).toBe(40);
+    const finalLog = logs.at(-1)!;
+    expect(finalLog).toMatchObject({ requestedCount: 40, count: 40, llmCalls: 3, maxLlmCalls: 8 });
+    expect(finalLog.details?.duplicateGuard).toMatchObject({
+      llmCalls: 3,
+      maxLlmCalls: 8,
+      acrossQuizRejected: 0,
+      intraRoundRejected: 0,
+    });
   });
 });
