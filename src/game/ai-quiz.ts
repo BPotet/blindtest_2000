@@ -7,6 +7,7 @@ import {
 import { cleanTitle, type YouTubeSearchResult } from './youtube-import';
 import { ImageResolver } from './images';
 import {
+  MAX_QUIZ_OPTION_OCCURRENCES,
   QuizOptionRegistry,
   describeQuizOptionConflict,
   hasDuplicateOptions,
@@ -199,6 +200,7 @@ export type SkipReason =
   | 'invalid_llm_round'
   | 'duplicate'
   | 'duplicate_across_quiz'
+  | 'duplicate_option_limit'
   | 'reference_excluded'
   | 'no_audio_source'
   | 'youtube_failed'
@@ -220,6 +222,8 @@ export interface SkippedCandidate {
   /** Texte déjà présent dans l'autre manche (titre ou option). */
   conflictText?: string;
   conflictKind?: 'option' | 'title';
+  /** Nombre d'occurrences existantes du texte en conflit (2 pour une limite atteinte). */
+  conflictOccurrences?: number;
 }
 
 /**
@@ -312,6 +316,7 @@ function buildNoRoundsAudioMessage(
     invalid_llm_round: 'proposition IA invalide',
     duplicate: 'doublon',
     duplicate_across_quiz: 'doublon entre manches du quiz',
+    duplicate_option_limit: 'limite de 2 occurrences par proposition dépassée',
     reference_excluded: 'chanson de référence exclue',
     no_audio_source: 'aucun extrait officiel ni repli YouTube',
     youtube_failed: 'repli YouTube échoué',
@@ -1221,7 +1226,7 @@ export const SYSTEM_PROMPT = [
   "- Propose des morceaux réels et connus, variés, sans doublon de morceau (même titre/artiste).",
   "- 4 propositions distinctes par manche, une seule bonne réponse, correctIndex entre 0 et 3. Place la bonne réponse à une position variée (jamais systématiquement la première) : le serveur mélange ensuite uniformément les 4 propositions et remappe correctIndex.",
   "- AUCUN DOUBLON NI QUASI-DOUBLON DANS LES 4 PROPOSITIONS : les 4 options doivent être 4 textes strictement distincts, sans jamais répéter le même titre ni proposer deux variantes proches du même morceau ou de la même œuvre (par exemple jamais « Blue Bird » deux fois ni « Blue Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou une autre variante d'édition/casse/ponctuation). La bonne réponse n'apparaît qu'une seule fois parmi les 4 propositions ; les 3 autres sont de vraies mauvaises réponses distinctes. Si tu ne trouves pas 4 titres réellement distincts et plausibles, choisis un autre morceau/œuvre plutôt que de répéter une proposition.",
-  "- DOUBLONS INTER-MANCHES INTERDITS : aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition ; chaque proposition de tout le quiz doit être unique (bonne réponse comme leurres), tout comme le titre de chaque manche, sans variante de casse, d'accents, de ponctuation, d'édition (« Remastered », « Live », « Deluxe »…) ni de « feat. ». Par exemple « Blue Bird » ne peut apparaître que dans une seule manche du quiz : jamais comme réponse ou mauvaise proposition dans une autre manche. Avant de répondre, vérifie que chaque titre de manche et chacune des 4 propositions n'existe nulle part ailleurs dans tout le quiz généré.",
+  "- DOUBLONS INTER-MANCHES LIMITÉS : aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques. Une même proposition-leurre (texte normalisé : casse, accents, ponctuation, suffixes d'édition « Remastered », « Live », « Deluxe »… et « feat. ») peut donc être réutilisée au maximum 2 fois dans deux manches différentes, mais sa 3e occurrence est interdite. En revanche, le titre de chaque manche et la bonne réponse restent strictement uniques dans tout le quiz : pas deux manches sur le même morceau/œuvre, et une bonne réponse ne doit jamais réapparaître comme leurre dans une autre manche. Avant de répondre, vérifie que chaque titre de manche et la bonne réponse sont uniques, et qu'aucune proposition n'apparaît plus de 2 fois dans tout le quiz généré.",
   "- Les 4 propositions doivent être dans le même format homogène : des titres de morceaux seuls, SANS nom d'artiste. L'artiste ne va que dans le champ artist et dans answerLabel au format « Artiste — Titre ».",
   "- Exemple cohérent : pour title « La vie en rose » et artist « Édith Piaf », options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »] (jamais « Édith Piaf — La vie en rose » parmi les options), correctIndex 0, answerLabel « Édith Piaf — La vie en rose ».",
   "- La proposition correcte et answerLabel doivent contenir le titre du morceau ; la proposition correcte ne doit jamais être la seule à contenir le nom de l'artiste.",
@@ -1246,7 +1251,7 @@ export const IMAGE_SYSTEM_PROMPT = [
   "- N'utilise jamais de champ audio (youtube, previewUrl, audioSource, etc.) et ne promets aucun extrait sonore.",
   "- 4 propositions distinctes par manche, une seule bonne réponse, correctIndex entre 0 et 3, question et answerLabel en français cohérents avec la bonne proposition. Place la bonne réponse à une position variée (jamais systématiquement la première) : le serveur mélange ensuite uniformément les 4 propositions et remappe correctIndex.",
   "- AUCUN DOUBLON NI QUASI-DOUBLON DANS LES 4 PROPOSITIONS : les 4 options doivent être 4 textes strictement distincts, sans jamais répéter la même réponse ni proposer deux variantes proches de la même œuvre/franchise (par exemple jamais « Blue Bird » deux fois ni « Blue Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou une autre variante d'édition/casse/ponctuation). La bonne réponse n'apparaît qu'une seule fois parmi les 4 propositions ; les 3 autres sont de vraies mauvaises réponses distinctes. Si tu ne trouves pas 4 réponses réellement distinctes et plausibles, choisis un autre sujet plutôt que de répéter une proposition.",
-  "- DOUBLONS INTER-MANCHES INTERDITS : aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition ; chaque proposition de tout le quiz doit être unique (bonne réponse comme leurres), tout comme le titre de chaque manche, sans variante de casse, d'accents, de ponctuation, d'édition (« Remastered », « Live », « Deluxe »…) ni de « feat. ». Par exemple « Blue Bird » ne peut apparaître que dans une seule manche du quiz : jamais comme réponse ou mauvaise proposition dans une autre manche. Avant de répondre, vérifie que chaque titre de manche et chacune des 4 propositions n'existe nulle part ailleurs dans tout le quiz généré.",
+  "- DOUBLONS INTER-MANCHES LIMITÉS : aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques. Une même proposition-leurre (texte normalisé : casse, accents, ponctuation, suffixes d'édition « Remastered », « Live », « Deluxe »… et « feat. ») peut donc être réutilisée au maximum 2 fois dans deux manches différentes, mais sa 3e occurrence est interdite. En revanche, le titre de chaque manche et la bonne réponse restent strictement uniques dans tout le quiz : pas deux manches sur le même morceau/œuvre, et une bonne réponse ne doit jamais réapparaître comme leurre dans une autre manche. Avant de répondre, vérifie que chaque titre de manche et la bonne réponse sont uniques, et qu'aucune proposition n'apparaît plus de 2 fois dans tout le quiz généré.",
   "- Les 4 propositions doivent rester homogènes (mêmes formats, sans préfixe de catégorie dans une seule option). La bonne proposition et answerLabel doivent contenir le champ title.",
   "- L'image est uniquement un indice visuel : elle ne doit pas contenir le texte de la réponse, le titre ni answerLabel (pas de fuite de la réponse).",
   "- Les leurres doivent être plausibles (même thème, époque, lieu ou catégorie) et différents de la bonne réponse.",
@@ -1341,7 +1346,7 @@ export const DUPLICATE_OPTIONS_RETRY_NOTE =
   'La tentative précédente contenait des propositions QCM en double ou quasi identiques (même titre répété, variante d’édition, de casse ou de ponctuation). Pour chaque manche, renvoie 4 propositions strictement distinctes et sans ambiguïté (par exemple ne répète jamais « Blue Bird » ni « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou toute autre variante) et n’indique la bonne réponse qu’une seule fois.';
 
 export const DUPLICATE_ACROSS_QUIZ_RULE =
-  'aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition ; chaque proposition de tout le quiz doit être unique';
+  "aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques (le titre de chaque manche et la bonne réponse restent strictement uniques : pas deux manches sur le même morceau, et une bonne réponse ne doit jamais réapparaître comme leurre ailleurs)";
 
 function formatConflictExample(conflict: QuizOptionConflict): string {
   const existing = conflict.existing;
@@ -1349,6 +1354,16 @@ function formatConflictExample(conflict: QuizOptionConflict): string {
     existing.roundIndex !== undefined
       ? `manche ${existing.roundIndex + 1}${existing.roundTitle ? ` « ${existing.roundTitle} »` : ''}`
       : 'une autre manche du quiz';
+  if (conflict.limitExceeded) {
+    const occurrences = conflict.existingOccurrences
+      .map((owner) =>
+        owner.roundIndex !== undefined
+          ? `manche ${owner.roundIndex + 1}${owner.roundTitle ? ` « ${owner.roundTitle} »` : ''}`
+          : 'autre manche',
+      )
+      .join(', ');
+    return `« ${conflict.text} » (option) apparaîtrait une ${conflict.occurrenceCount + 1}e fois (déjà ${conflict.occurrenceCount} occurrences : ${occurrences})`;
+  }
   const existingLabel =
     existing.kind === 'title'
       ? `titre « ${existing.text} »`
@@ -1361,11 +1376,42 @@ export function buildDuplicateAcrossQuizRetryNote(
   conflicts: readonly QuizOptionConflict[],
 ): string {
   const examples = conflicts.slice(0, 4).map(formatConflictExample).join(' ; ');
+  const hasLimit = conflicts.some((conflict) => conflict.limitExceeded);
   return [
-    `La tentative précédente réutilisait un titre ou une proposition déjà présent(e) dans une autre manche du quiz (doublon inter-manches)${examples ? ` : ${examples}` : ''}.`,
-    `Rappel impératif : ${DUPLICATE_ACROSS_QUIZ_RULE} (bonne réponse comme leurres), ainsi que le titre de chaque manche, sans variante de casse, d’accents, de ponctuation, d’édition ou de « feat. ».`,
-    'Choisis des leurres et des manches réellement différents de tout ce qui existe déjà dans le quiz ; ne réutilise jamais un titre déjà présent, même comme mauvaise proposition.',
+    `La tentative précédente dépassait la limite de doublons ou réutilisait un titre/une bonne réponse dans une autre manche du quiz${examples ? ` : ${examples}` : ''}.`,
+    `Rappel impératif : ${DUPLICATE_ACROSS_QUIZ_RULE}, sans variante de casse, d’accents, de ponctuation, d’édition ou de « feat. ».`,
+    hasLimit
+      ? 'Remplace toute 3e occurrence d’une même proposition par un leurre réellement différent ; ne réutilise jamais un titre de manche ni une bonne réponse ailleurs dans le quiz.'
+      : 'Choisis des leurres et des manches réellement différents de tout ce qui existe déjà dans le quiz ; ne réutilise jamais un titre de manche ni une bonne réponse ailleurs, même comme mauvaise proposition.',
   ].join(' ');
+}
+
+function quizConflictSkipFields(conflict: QuizOptionConflict): Pick<
+  SkippedCandidate,
+  | 'reason'
+  | 'failureCode'
+  | 'detail'
+  | 'conflictRoundIndex'
+  | 'conflictRoundTitle'
+  | 'conflictText'
+  | 'conflictKind'
+  | 'conflictOccurrences'
+> {
+  const limit = conflict.limitExceeded;
+  return {
+    reason: limit ? 'duplicate_option_limit' : 'duplicate_across_quiz',
+    failureCode: limit ? 'duplicate_option_limit' : 'duplicate_across_quiz',
+    detail: describeQuizOptionConflict(conflict),
+    ...(conflict.existing.roundIndex !== undefined
+      ? { conflictRoundIndex: conflict.existing.roundIndex }
+      : {}),
+    ...(conflict.existing.roundTitle
+      ? { conflictRoundTitle: conflict.existing.roundTitle }
+      : {}),
+    conflictText: conflict.existing.text,
+    conflictKind: conflict.existing.kind,
+    conflictOccurrences: conflict.occurrenceCount,
+  };
 }
 
 function clampInt(v: number | undefined, min: number, max: number, fallback: number): number {
@@ -2904,10 +2950,13 @@ export class QuizGenerator {
       selectedYoutubeIds: new Set<string>(),
     };
     // Registre global (titres de manches + toutes les propositions retenues) :
-    // aucun titre/option ne peut réapparaître dans une autre manche du quiz.
+    // une proposition-leurre apparaît au maximum 2 fois dans tout le quiz
+    // (jamais 3), tandis que titres de manches et bonnes réponses restent
+    // strictement uniques.
     const quizOptions = new QuizOptionRegistry();
     let duplicateOptionsRejectedCount = 0;
     let duplicateAcrossQuizRejectedCount = 0;
+    let duplicateOptionLimitRejectedCount = 0;
     const duplicateAcrossQuizConflicts: QuizOptionConflict[] = [];
     const avoid: string[] = [];
     let title = (input.title ?? '').trim().slice(0, 120);
@@ -3058,6 +3107,7 @@ export class QuizGenerator {
         const prefilterConflict = quizOptions.findRoundConflict({
           title: candidate.title,
           options: candidate.options,
+          correctIndex: candidate.correctIndex,
         });
         if (prefilterConflict) {
           // Si seul un leurre/une option est en conflit, le morceau lui-même
@@ -3074,6 +3124,7 @@ export class QuizGenerator {
             );
           }
           duplicateAcrossQuizRejectedCount += 1;
+          if (prefilterConflict.limitExceeded) duplicateOptionLimitRejectedCount += 1;
           duplicateAcrossQuizConflicts.push(prefilterConflict);
           batchDuplicateAcrossConflicts.push(prefilterConflict);
           plan.push({
@@ -3081,17 +3132,7 @@ export class QuizGenerator {
             skip: {
               title: candidate.title,
               artist: candidate.artist,
-              reason: 'duplicate_across_quiz',
-              failureCode: 'duplicate_across_quiz',
-              detail: describeQuizOptionConflict(prefilterConflict),
-              ...(prefilterConflict.existing.roundIndex !== undefined
-                ? { conflictRoundIndex: prefilterConflict.existing.roundIndex }
-                : {}),
-              ...(prefilterConflict.existing.roundTitle
-                ? { conflictRoundTitle: prefilterConflict.existing.roundTitle }
-                : {}),
-              conflictText: prefilterConflict.existing.text,
-              conflictKind: prefilterConflict.existing.kind,
+              ...quizConflictSkipFields(prefilterConflict),
             },
           });
           continue;
@@ -3238,22 +3279,13 @@ export class QuizGenerator {
             const resolvedConflict = quizOptions.findRoundConflict({
               title: item.candidate.title,
               options: resolved.round.options,
+              correctIndex: resolved.round.correctIndex,
             });
             if (resolvedConflict) {
               const conflictSkip: SkippedCandidate = {
                 title: item.candidate.title,
                 artist: item.candidate.artist,
-                reason: 'duplicate_across_quiz',
-                failureCode: 'duplicate_across_quiz',
-                detail: describeQuizOptionConflict(resolvedConflict),
-                ...(resolvedConflict.existing.roundIndex !== undefined
-                  ? { conflictRoundIndex: resolvedConflict.existing.roundIndex }
-                  : {}),
-                ...(resolvedConflict.existing.roundTitle
-                  ? { conflictRoundTitle: resolvedConflict.existing.roundTitle }
-                  : {}),
-                conflictText: resolvedConflict.existing.text,
-                conflictKind: resolvedConflict.existing.kind,
+                ...quizConflictSkipFields(resolvedConflict),
               };
               skipped.push(conflictSkip);
               // Conflit détecté après résolution (options normalisées) : le
@@ -3261,6 +3293,7 @@ export class QuizGenerator {
               const conflictCandidateKey = candidateTrackKey(item.candidate);
               if (conflictCandidateKey) triedCandidateKeys.delete(conflictCandidateKey);
               duplicateAcrossQuizRejectedCount += 1;
+              if (resolvedConflict.limitExceeded) duplicateOptionLimitRejectedCount += 1;
               duplicateAcrossQuizConflicts.push(resolvedConflict);
               batchDuplicateAcrossConflicts.push(resolvedConflict);
               recordResolutionDiagnostic(item.candidate, resolved, 'skipped', conflictSkip);
@@ -3271,6 +3304,7 @@ export class QuizGenerator {
               roundIndex: rounds.length,
               title: item.candidate.title,
               options: resolved.round.options,
+              correctIndex: resolved.round.correctIndex,
             });
             rounds.push(resolved.round);
             recordResolutionDiagnostic(item.candidate, resolved, 'resolved');
@@ -3304,6 +3338,8 @@ export class QuizGenerator {
       maxHttpRetries: AI_DEFAULT_MAX_RETRIES,
       intraRoundRejected: duplicateOptionsRejectedCount,
       acrossQuizRejected: duplicateAcrossQuizRejectedCount,
+      duplicateOptionLimitRejected: duplicateOptionLimitRejectedCount,
+      maxOptionOccurrences: MAX_QUIZ_OPTION_OCCURRENCES,
       ...(duplicateAcrossQuizConflicts.length > 0
         ? {
             conflicts: duplicateAcrossQuizConflicts.slice(0, 20).map((conflict) => ({
@@ -3311,6 +3347,9 @@ export class QuizGenerator {
               kind: conflict.kind,
               conflictingText: conflict.existing.text,
               conflictingKind: conflict.existing.kind,
+              occurrenceCount: conflict.occurrenceCount,
+              limitExceeded: conflict.limitExceeded,
+              conflictReason: conflict.conflictReason,
               ...(conflict.existing.roundIndex !== undefined
                 ? { conflictingRoundIndex: conflict.existing.roundIndex }
                 : {}),
@@ -3339,6 +3378,9 @@ export class QuizGenerator {
                 : {}),
               ...(item.conflictText ? { conflictText: item.conflictText } : {}),
               ...(item.conflictKind ? { conflictKind: item.conflictKind } : {}),
+              ...(item.conflictOccurrences !== undefined
+                ? { conflictOccurrences: item.conflictOccurrences }
+                : {}),
             })),
           }
         : {}),

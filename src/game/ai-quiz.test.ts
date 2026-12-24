@@ -3181,7 +3181,7 @@ describe('QuizGenerator — garde-fou global anti-doublon inter-manches', () => 
         .messages[1].content,
     );
     expect(secondPrompt).toContain(
-      'aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition ; chaque proposition de tout le quiz doit être unique',
+      "aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques",
     );
     expect(secondPrompt).toMatch(/« Blue Bird ».+manche 1 « Blue Bird »/);
 
@@ -3248,7 +3248,7 @@ describe('QuizGenerator — garde-fou global anti-doublon inter-manches', () => 
     );
     expect(thirdPrompt).toMatch(/« Titre 1 ».+manche 1 « Titre 1 »/);
     expect(thirdPrompt).toContain(
-      'aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition',
+      "aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques",
     );
   });
 
@@ -3341,5 +3341,141 @@ describe('QuizGenerator — garde-fou global anti-doublon inter-manches', () => 
       acrossQuizRejected: 0,
       intraRoundRejected: 0,
     });
+  });
+
+  it('accepte 2 occurrences du même leurre puis rejette la 3e avec duplicate_option_limit et retente', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    const sharedDecoyRound = (i: number, decoy: string) =>
+      candidate({
+        title: `Titre ${i}`,
+        artist: `Artiste ${i}`,
+        options: [`Titre ${i}`, decoy, `Leurre B ${i}`, `Leurre C ${i}`],
+        correctIndex: 0,
+        answerLabel: `Artiste ${i} — Titre ${i}`,
+      });
+    const round1 = sharedDecoyRound(1, 'Leurre Partagé');
+    const round2 = sharedDecoyRound(2, 'Leurre Partagé (Live)');
+    const round3 = sharedDecoyRound(3, 'Leurre Partagé - Remastered 2011');
+    const cleanRound4 = sharedDecoyRound(4, 'Leurre A 4');
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(llmReply(envelope([round1, round2, round3], 'Mix')))
+      .mockResolvedValueOnce(llmReply(envelope([cleanRound4], 'Mix')));
+    const generator = makeCatalogueGenerator(llmFetch, [1, 2, 3, 4], {
+      logger: (entry) => logs.push(entry),
+    });
+
+    const result = await generator.generate({ theme: 'Mix', count: 3 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(result.rounds.map((round) => round.answerLabel)).toEqual([
+      'Artiste 1 — Titre 1',
+      'Artiste 2 — Titre 2',
+      'Artiste 4 — Titre 4',
+    ]);
+    const sharedKey = optionDuplicateKey('Leurre Partagé');
+    const occurrences = result.rounds
+      .flatMap((round) => round.options)
+      .filter((option) => optionDuplicateKey(option) === sharedKey);
+    expect(occurrences).toHaveLength(2);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Titre 3',
+        reason: 'duplicate_option_limit',
+        failureCode: 'duplicate_option_limit',
+        conflictRoundIndex: 0,
+        conflictRoundTitle: 'Titre 1',
+        conflictText: 'Leurre Partagé',
+        conflictKind: 'option',
+        conflictOccurrences: 2,
+      }),
+    ]);
+    expect(result.skipped[0]!.detail).toMatch(/duplicate_option_limit/);
+    expect(result.skipped[0]!.detail).toMatch(/2 occurrences/);
+    expect(result.skipped[0]!.detail).toMatch(/jamais 3 fois/);
+
+    const secondPrompt = String(
+      JSON.parse(String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body))
+        .messages[1].content,
+    );
+    expect(secondPrompt).toContain(
+      "aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques",
+    );
+    expect(secondPrompt).toMatch(/Leurre Partagé - Remastered 2011/);
+    expect(secondPrompt).toMatch(/3e fois/);
+
+    const finalLog = logs.at(-1)!;
+    expect(finalLog.details?.duplicateGuard).toMatchObject({
+      acrossQuizRejected: 1,
+      duplicateOptionLimitRejected: 1,
+      maxOptionOccurrences: 2,
+      conflicts: [
+        expect.objectContaining({
+          text: 'Leurre Partagé - Remastered 2011',
+          kind: 'option',
+          conflictingText: 'Leurre Partagé',
+          occurrenceCount: 2,
+          limitExceeded: true,
+          conflictReason: 'option_limit',
+        }),
+      ],
+    });
+  });
+
+  it('met à jour le compteur global du leurre entre deux lots successifs (2e acceptée, 3e rejetée)', async () => {
+    const sharedDecoyRound = (i: number, decoy: string) =>
+      candidate({
+        title: `Titre ${i}`,
+        artist: `Artiste ${i}`,
+        options: [`Titre ${i}`, decoy, `Leurre B ${i}`, `Leurre C ${i}`],
+        correctIndex: 0,
+        answerLabel: `Artiste ${i} — Titre ${i}`,
+      });
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(llmReply(envelope([sharedDecoyRound(1, 'Leurre Partagé')], 'Mix 3')))
+      .mockResolvedValueOnce(
+        llmReply(
+          envelope(
+            [
+              sharedDecoyRound(2, 'Leurre Partagé'),
+              sharedDecoyRound(3, 'Leurre Partagé (Remastered)'),
+              sharedDecoyRound(4, 'Leurre A 4'),
+            ],
+            'Mix 3',
+          ),
+        ),
+      );
+    const generator = makeCatalogueGenerator(llmFetch, [1, 2, 3, 4], { maxLlmCalls: 2 });
+
+    const result = await generator.generate({ theme: 'Mix 3', count: 3 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(result.rounds.map((round) => round.answerLabel)).toEqual([
+      'Artiste 1 — Titre 1',
+      'Artiste 2 — Titre 2',
+      'Artiste 4 — Titre 4',
+    ]);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Titre 3',
+        reason: 'duplicate_option_limit',
+        failureCode: 'duplicate_option_limit',
+        conflictOccurrences: 2,
+      }),
+    ]);
+    const sharedKey = optionDuplicateKey('Leurre Partagé');
+    expect(
+      result.rounds
+        .flatMap((round) => round.options)
+        .filter((option) => optionDuplicateKey(option) === sharedKey),
+    ).toHaveLength(2);
+  });
+
+  it('expose la règle de 2 occurrences maximum dans les prompts audio et image', () => {
+    const rule =
+      "aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques";
+    expect(SYSTEM_PROMPT).toContain(rule);
+    expect(IMAGE_SYSTEM_PROMPT).toContain(rule);
   });
 });
