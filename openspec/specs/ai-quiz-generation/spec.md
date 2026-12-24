@@ -70,19 +70,23 @@ et `/api/register` sans jamais exposer la clé.
 ### Requirement: Appel LLM OpenAI-compatible borné et validé
 Le serveur SHALL appeler une API OpenAI-compatible via `fetch` natif
 (`OPENAI_API_KEY`, `OPENAI_MODEL` défaut `gpt-4o-mini`, `OPENAI_BASE_URL`
-défaut `https://api.openai.com/v1`), par lots bornés de candidats (au plus 15
-candidats par appel LLM) afin de tenir dans la limite de sortie du modèle et
-dans un timeout adapté (45 s par tentative par défaut), avec 5 retries par
-défaut (1 tentative initiale + 5 retries, soit 6 tentatives HTTP au plus) sur
-erreurs réseau/429/5xx, timeout, réponses vides/inexploitables ou JSON/schéma
-invalide, avec backoff/délais bornés et un garde-fou de durée totale (120 s par
-défaut) pour la chaîne complète des tentatives et replis. Le nombre total
-d'appels LLM SHALL être borné et proportionné au nombre demandé :
+défaut `https://api.openai.com/v1`), par lots bornés de candidats (au plus 30
+candidats par appel LLM, afin qu'une génération de 25 manches tienne en un seul
+appel tout en restant bornée pour la limite de sortie du modèle) et dans un
+timeout adapté (60 s par tentative de génération par défaut ; l'édition
+conversationnelle conserve 45 s par défaut), avec 5 retries par défaut
+(1 tentative initiale + 5 retries, soit 6 tentatives HTTP au plus) sur erreurs
+réseau/429/5xx, timeout, réponses vides/inexploitables ou JSON/schéma invalide,
+avec backoff/délais bornés et un garde-fou de durée totale (120 s par défaut)
+pour la chaîne complète des tentatives et replis. Le nombre total d'appels LLM
+SHALL être borné et proportionné au nombre demandé, en indexant le budget sur
+des lots historiques de 15 manches pour préserver la marge de réparation :
 `max(6, ceil(count/15) + 5)` (6 appels par défaut jusqu'à 15 manches, puis 7
 jusqu'à 30, 8 jusqu'à 45, 9 jusqu'à 60, 10 jusqu'à 75, 11 jusqu'à 90 et 12
 jusqu'à 100 manches), plafonné à 15 même si un réglage explicite est fourni ;
 en mode chanson de référence, un appel de réserve supplémentaire est accordé
-(+1 plafonné à 15). La validation d'un lot SHALL disposer de 5 tentatives
+(+1 plafonné à 15). Un appel de génération demande `min(30, manquantes + 4)`
+candidats au premier lot puis `min(30, manquantes + 2)` aux lots suivants. La validation d'un lot SHALL disposer de 5 tentatives
 supplémentaires après la réponse initiale (6 appels au total), dans la limite
 du budget d'appels et du timeout total. La sortie SHALL être validée par un
 schéma zod strict ; les manches invalides (options vides, dupliquées ou
@@ -99,26 +103,37 @@ propositions de même titre canonique (par exemple « Blue Bird » et « Blue
 Bird (Live) » ou « Blue Bird » répété) ne SHALL jamais être retenues dans une
 manche finale. À l'échelle de tout le quiz, la même détection normalisée SHALL s'appliquer via
 un registre partagé avec l'édition conversationnelle : une même
-proposition-leurre (texte normalisé : casse, accents, ponctuation, espaces,
-suffixes d'édition reconnus, `feat.`, etc.) ne SHALL apparaître qu'au maximum
-2 fois sur l'ensemble du quiz, jamais 3 fois (deux manches différentes peuvent
-donc partager un leurre, jamais trois). En revanche, le titre de chaque manche
-et la bonne réponse restent strictement uniques dans tout le quiz : aucun titre
-ne SHALL réapparaître dans une autre manche, aucune bonne réponse ne SHALL être
-réutilisée comme leurre ailleurs (et une nouvelle bonne réponse ne SHALL pas
-réutiliser un leurre ou titre existant). Le contrôle SHALL couvrir le titre de
-la manche et les 4 options (correcte et leurres) contre toutes les manches déjà
-retenues et entre elles, avant et après résolution, en tenant compte du rôle
-(titre, bonne réponse, leurre). Un candidat dont la 3e occurrence (ou plus) d'une
-même proposition-leurre est détectée SHALL être écarté avec le diagnostic
-`duplicate_option_limit` et des métadonnées de conflit nommant les occurrences
-existantes (`occurrenceCount`, `conflictOccurrences`, `limitExceeded: true`,
-`conflictReason: 'option_limit'`) ; un candidat réutilisant un titre de manche
-ou une bonne réponse (ou utilisant un titre/une bonne réponse comme leurre)
-SHALL être écarté avec le diagnostic `duplicate_across_quiz` (`limitExceeded:
-false`, `conflictReason: 'reserved_reuse'`), distinct du rejet intra-manche
+proposition normalisée (casse, accents, ponctuation, espaces, suffixes
+d'édition reconnus, `feat.`, etc.) — qu'elle soit bonne réponse ou leurre —
+ne SHALL apparaître qu'au maximum 2 fois au total sur l'ensemble du quiz,
+toutes options confondues, jamais 3 fois. Une proposition peut donc être
+réutilisée jusqu'à 2 fois au total dans deux manches différentes, y compris
+comme leurre puis comme bonne réponse ou comme bonne réponse puis comme
+leurre (par exemple « Emmenez-moi » en leurre dans une manche « La Bohème »
+puis en bonne réponse dans une manche « Emmenez-moi », ou « Je te donne » dans
+les deux sens), mais une 3e occurrence est interdite. En revanche, deux manches
+ne SHALL jamais porter le même morceau/œuvre : l'identité de manche est le
+couple titre canonique (même normalisation) + artiste normalisé/simplifié, et
+deux manches partageant ce couple sont refusées même si leurs options
+diffèrent. Le registre SHALL stocker séparément les identités de manches et les
+options : le titre d'une manche n'est pas compté comme une option, de sorte
+qu'une proposition peut apparaître jusqu'à 2 fois comme option sans être
+bloquée par un titre de manche. Le contrôle SHALL couvrir les 4 options
+(correcte et leurres) et l'identité de la manche contre toutes les manches déjà
+retenues et entre elles, avant et après résolution. Un candidat dont la 3e
+occurrence (ou plus) d'une même proposition est détectée SHALL être écarté avec
+le diagnostic `duplicate_option_limit` (`reason`/`failureCode:
+"duplicate_option_limit"`) et des métadonnées de conflit nommant les
+occurrences existantes (`occurrenceCount: 3` et `conflictOccurrences: 3` pour le
+nombre total d'occurrences en comptant l'occurrence refusée,
+`existingOccurrenceCount`/`existingOccurrences` décrivant les 2 occurrences
+déjà présentes, `limitExceeded: true`, `conflictReason: 'option_limit'`) ; un
+candidat formant une manche déjà présente (même titre canonique et même
+artiste) SHALL être écarté avec `reason: "duplicate"`, `failureCode:
+"duplicate_round"`, `conflictOccurrences: 2`, `limitExceeded: false` et
+`conflictReason: 'duplicate_round'`, distinct du rejet intra-manche
 `invalid_llm_round`/`duplicate_options`, tout en conservant les autres manches
-valides du lot ; aucun dépassement de 2 occurrences ni réutilisation réservée ne
+valides du lot ; aucun dépassement de 2 occurrences ni doublon de manche ne
 SHALL jamais figurer dans un brouillon final. Le compteur d'occurrences par
 texte normalisé SHALL être mis à jour progressivement après chaque manche
 retenue et couvrir les lots successifs ainsi que les opérations du chat. Quand
@@ -130,11 +145,12 @@ répété ou ses variantes), de respecter la règle « aucune proposition ne doi
 apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie
 des propositions uniques » et, pour un conflit global, de ne pas réutiliser le
 titre, la bonne réponse ou la proposition en conflit avec des exemples
-dynamiques du titre, de la manche et des occurrences concernées, et de
-n'indiquer la bonne réponse qu'une seule fois ; si le budget est épuisé ou que
-les lots suivants restent invalides, la génération SHALL échouer sans jamais
-produire de brouillon avec des options dupliquées (3 occurrences ou plus),
-ambiguës ou réutilisant une bonne réponse ou un titre. Le serveur
+dynamiques du titre, de la manche et des occurrences concernées (et, pour un
+doublon de manche, du couple titre/artiste déjà présent), et de n'indiquer la
+bonne réponse qu'une seule fois ; si le budget est épuisé ou que les lots
+suivants restent invalides, la génération SHALL échouer sans jamais produire de
+brouillon avec des options dupliquées (3 occurrences ou plus), ambiguës ou deux
+manches identiques. Le serveur
 SHALL mélanger uniformément ces 4 propositions (permutation aléatoire uniforme
 de type Fisher-Yates, aléa injectable pour les tests déterministes) et remapper
 `correctIndex` afin que l'option située au nouvel index reste exactement la
@@ -164,9 +180,12 @@ propositions réellement distinctes sont impossibles, le LLM SHALL changer de
 sujet plutôt que répéter une proposition. Les prompts audio et image SHALL
 aussi énoncer explicitement la règle inter-manches : « aucune proposition ne
 doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ;
-privilégie des propositions uniques », en précisant que seuls les leurres
-peuvent être réutilisés jusqu'à 2 fois tandis que le titre de chaque manche et
-la bonne réponse restent strictement uniques. Les prompts SHALL aussi interdire les
+privilégie des propositions uniques », en précisant que toutes les options
+(bonnes réponses et leurres) comptent dans la limite de 2 occurrences totales,
+qu'une proposition peut être réutilisée jusqu'à 2 fois au total dans un sens
+comme dans l'autre (leurre → bonne réponse ou bonne réponse → leurre, jamais
+3 fois), et que deux manches ne doivent jamais porter le même morceau/œuvre
+(même titre canonique avec le même artiste). Les prompts SHALL aussi interdire les
 propositions ambiguës ou trop proches : jamais deux déclinaisons, suites,
 préquelles, épisodes ou variantes d'une même franchise ni un titre et son
 préfixe/sous-titre (par exemple pas « Tron » et « Tron : L'héritage », ni
@@ -226,42 +245,51 @@ sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
   cohérents avec une option unique, ou la génération échoue sans jamais
   retourner de QCM dupliqué ou ambigu
 
-#### Scenario: Limite globale de 2 occurrences d'un leurre (Blue Bird ×2 puis ×3)
-- **WHEN** un leurre normalisé (par exemple « Blue Bird », « Blue Bird (Live) »
-  ou une variante de casse/ponctuation d'édition) apparaît dans une manche déjà
-  retenue, puis une 2e fois dans une autre manche, puis qu'un LLM en propose une
-  3e occurrence dans une manche supplémentaire
+#### Scenario: Limite globale de 2 occurrences d'une proposition (Blue Bird ×2 puis ×3)
+- **WHEN** une proposition normalisée (bonne réponse ou leurre ; par exemple
+  « Blue Bird », « Blue Bird (Live) » ou une variante de casse/ponctuation
+  d'édition) apparaît dans une manche déjà retenue, puis une 2e fois dans une
+  autre manche, puis qu'un LLM en propose une 3e occurrence dans une manche
+  supplémentaire
 - **THEN** les 2 premières occurrences sont conservées dans deux manches
   différentes, la 3e est écartée avec le diagnostic `duplicate_option_limit`
-  (`failureCode: "duplicate_option_limit"`, `conflictOccurrences: 2`,
-  `conflictReason: "option_limit"`, `limitExceeded: true`) et des métadonnées
-  nommant les manches et le texte en conflit, les autres manches valides sont
-  conservées, un rappel ciblé avec des exemples dynamiques du conflit et la
-  règle des 2 occurrences maximum est ajouté à la tentative suivante, et le
-  brouillon final ne contient jamais 3 occurrences d'une même proposition
+  (`failureCode: "duplicate_option_limit"`, `conflictOccurrences: 3`,
+  `occurrenceCount: 3`, `conflictReason: "option_limit"`, `limitExceeded: true`,
+  `existingOccurrenceCount: 2`) et des métadonnées nommant les manches et le
+  texte en conflit, les autres manches valides sont conservées, un rappel ciblé
+  avec des exemples dynamiques du conflit et la règle des 2 occurrences maximum
+  est ajouté à la tentative suivante, et le brouillon final ne contient jamais
+  3 occurrences d'une même proposition
 
-#### Scenario: Réutilisation réservée d'un titre ou d'une bonne réponse
-- **WHEN** un LLM propose comme titre de manche, comme bonne réponse ou comme
-  leurre un texte déjà utilisé comme titre de manche ou bonne réponse dans une
-  autre manche retenue, dans le même lot ou un lot précédent, y compris en
-  variante proche
-- **THEN** le candidat est écarté avec le diagnostic `duplicate_across_quiz`
-  (`limitExceeded: false`, `conflictReason: "reserved_reuse"`) et des métadonnées
-  nommant la manche, le titre et l'option en conflit, les autres manches valides
-  sont conservées, un rappel ciblé avec des exemples dynamiques du conflit est
-  ajouté à la tentative suivante, et le brouillon final ne contient jamais deux
-  manches sur le même titre ni de bonne réponse réutilisée comme leurre
+#### Scenario: Réutilisation leurre ↔ bonne réponse acceptée puis doublon de manche rejeté
+- **WHEN** un leurre normalisé d'une manche retenue (par exemple
+  « Emmenez-moi » dans une manche « La Bohème » de Charles Aznavour, ou
+  « Je te donne » dans une manche de Jean-Jacques Goldman) est proposé comme
+  bonne réponse d'une nouvelle manche, dans le même lot ou un lot précédent
+- **THEN** la nouvelle manche est acceptée (2 occurrences au total, jamais 3) ;
+  inversement une bonne réponse peut être réutilisée comme leurre dans une
+  autre manche tant que le total reste ≤ 2. En revanche, si un LLM propose une
+  manche avec le même titre canonique et le même artiste qu'une manche déjà
+  retenue (y compris en variante d'édition), le candidat est écarté avec
+  `reason: "duplicate"`, `failureCode: "duplicate_round"`,
+  `conflictOccurrences: 2`, `limitExceeded: false` et
+  `conflictReason: "duplicate_round"`, avec des métadonnées nommant la manche
+  et le titre en conflit ; les autres manches valides sont conservées, un
+  rappel ciblé est ajouté à la tentative suivante, et le brouillon final ne
+  contient jamais deux manches identiques (même titre canonique et même
+  artiste)
 
-#### Scenario: Limite de 2 occurrences comptée entre lots successifs
+#### Scenario: Limite de 2 occurrences et doublon de manche comptés entre lots successifs
 - **WHEN** une génération multi-lots (par exemple 40 manches) reçoit dans un
-  lot ultérieur une 2e occurrence d'un leurre déjà retenu dans un lot précédent
-  puis une 3e occurrence dans un autre lot, ou réutilise un titre/bonne réponse
+  lot ultérieur une 2e occurrence d'une proposition déjà retenue dans un lot
+  précédent puis une 3e occurrence dans un autre lot, ou propose une manche
+  déjà présente (même titre canonique et même artiste)
 - **THEN** le compteur global par texte normalisé est mis à jour progressivement
-  entre les lots : la 2e occurrence du leurre est acceptée, la 3e est rejetée
-  avec `duplicate_option_limit` et toute réutilisation réservée avec
-  `duplicate_across_quiz`, sans supprimer les manches déjà valides ; la
-  génération continue dans le budget d'appels borné et aucune manche ni option
-  ne dépasse la limite de 2 occurrences
+  entre les lots : la 2e occurrence est acceptée, la 3e est rejetée avec
+  `duplicate_option_limit` et un doublon de manche avec
+  `failureCode: "duplicate_round"`, sans supprimer les manches déjà valides ;
+  la génération continue dans le budget d'appels borné et aucune manche ni
+  option ne dépasse la limite de 2 occurrences (ou n'est dupliquée)
 
 #### Scenario: Retry jusqu'à la 6e réponse valide
 - **WHEN** le LLM renvoie 5 réponses successives invalides (JSON/schéma ou
@@ -280,7 +308,8 @@ sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
 #### Scenario: Demande de 20 à 100 manches
 - **WHEN** l'hôte demande 20, 30, 50, 75 ou 100 manches
 - **THEN** le générateur découpe la demande en lots successifs bornés (au plus
-  15 candidats par appel), transmet à chaque lot la liste complète des morceaux
+  30 candidats par appel ; 25 manches peuvent être demandées en un seul appel),
+  transmet à chaque lot la liste complète des morceaux
   déjà tentés/évités, déduplique entre les lots et exécute au plus le nombre
   d'appels borné proportionné à la demande, sans jamais dépasser 100 manches
 
@@ -385,11 +414,15 @@ format « Titre — Artiste » lorsque la référence n'a pas pu être identifi�
 
 Chaque génération SHALL émettre un log diagnostique structuré préfixé
 `[ai-quiz]` (succès, succès partiel ou échec) contenant le mode, `mediaMode`, le
-nombre demandé/obtenu, le nombre d'appels LLM, la durée, les sources, le
-décompte des raisons d'écart, la référence bornée et le code d'erreur éventuel ;
-en génération sans vérification il SHALL inclure `skipVerification: true` et
-`missingAudioCount`, sans jamais exposer la clé API ni de secret (valeurs
-bornées/expurgées). Le détail diagnostique `details.resolution` SHALL lister,
+nombre demandé/obtenu, le nombre d'appels LLM, la durée, les temps par phase
+`timings` (`referenceMs` pour la résolution de la chanson de référence, `llmMs`
+cumulé des appels LLM, `resolutionMs` cumulé de la résolution des candidats,
+`totalMs` et `batches` listant pour chaque lot `{ index, candidateCount,
+missing, llmMs, resolutionMs, produced }`), les sources, le décompte des raisons
+d'écart, la référence bornée et le code d'erreur éventuel ; `timings` SHALL être
+présent sur les logs de succès comme d'erreur ; en génération sans vérification
+il SHALL inclure `skipVerification: true` et `missingAudioCount`, sans jamais
+exposer la clé API ni de secret (valeurs bornées/expurgées). Le détail diagnostique `details.resolution` SHALL lister,
 à plat et dans la limite de 100 entrées, une entrée par tentative avec
 l'identité du candidat (`title`, `artist`, `outcome`, `skipReason` et
 `failureCode` éventuel) et les champs de tentative (`stage`, `attempt`,
@@ -400,14 +433,16 @@ d'erreur fournisseur `httpStatus`, `providerCode`, `retryable`,
 exacte d'un échec. Le détail `details.duplicateGuard` SHALL exposer `llmCalls`,
 `maxLlmCalls`, `maxValidationRetries: 5`, `maxHttpRetries: 5`,
 `intraRoundRejected`, `acrossQuizRejected`, `duplicateOptionLimitRejected`,
-`maxOptionOccurrences: 2` et, en cas de conflit global, `conflicts` (texte/type
-en conflit, texte/type existant, manche/titre existants, `occurrenceCount`,
-`limitExceeded`, `conflictReason` `option_limit`/`reserved_reuse`, borné à
-20 entrées) ; les entrées `skipped` de dépassement de limite portent
-`reason`/`failureCode: "duplicate_option_limit"` et `conflictOccurrences` (2),
-tandis que les entrées `skipped` de réutilisation réservée portent
-`failureCode: "duplicate_across_quiz"` avec `conflictRoundIndex`,
-`conflictRoundTitle`, `conflictText`, `conflictKind` et `conflictOccurrences`. Dans l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
+`duplicateRoundRejected`, `maxOptionOccurrences: 2` et, en cas de conflit
+global, `conflicts` (texte/type en conflit, texte/type existant, manche/titre
+existants, `occurrenceCount`, `limitExceeded`, `conflictReason`
+`option_limit`/`duplicate_round`, borné à 20 entrées) ; les entrées `skipped`
+de dépassement de limite portent `reason`/`failureCode:
+"duplicate_option_limit"` et `conflictOccurrences: 3` (total en comptant
+l'occurrence refusée), tandis que les entrées `skipped` de doublon de manche
+portent `reason: "duplicate"`, `failureCode: "duplicate_round"`,
+`conflictOccurrences: 2` avec `conflictRoundIndex`, `conflictRoundTitle`,
+`conflictText` et `conflictKind`. Dans l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
 de référence exclue » et l'aide du mode chanson SHALL indiquer le format
 conseillé « Titre — Artiste » ainsi que la résolution catalogue et l'exclusion
 de la référence.
@@ -610,21 +645,24 @@ preview/YouTube) n'est jamais déclenchée.
   le nombre demandé, sans dépasser les appels LLM bornés
 
 ### Requirement: Dédoublonnage et remplacement borné
-La génération SHALL demander au LLM des candidats de réserve par lots bornés,
-ignorer les doublons (titre/artiste normalisés ou fournisseur+id déjà retenus)
-y compris entre les lots, et si le nombre demandé n'est pas atteint, effectuer
-d'autres lots tant que le plafond d'appels proportionné à la demande n'est pas
-atteint (6 appels par défaut jusqu'à 15 manches, puis 7 jusqu'à 30, 8 jusqu'à
-45, 9 jusqu'à 60, 10 jusqu'à 75, 11 jusqu'à 90, 12 jusqu'à 100, plafond
-explicite 15 ; formule `max(6, ceil(count/15) + 5)`, +1 en mode chanson
-plafonné à 15). Chaque lot SHALL recevoir en `avoid` tous les morceaux déjà
-proposés ou écartés (sans troncature à 25) afin de couvrir 100 manches. Le
-dédoublonnage SHALL aussi appliquer la règle globale sur l'ensemble du quiz, y
-compris entre lots successifs et via le registre partagé : une proposition-leurre
-normalisée peut apparaître au maximum 2 fois (jamais 3, compteur mis à jour
-progressivement), tandis que les titres de manche et les bonnes réponses restent
-strictement uniques et ne peuvent jamais être réutilisés ailleurs (ni comme
-leurre ni comme nouvelle bonne réponse). Une
+La génération SHALL demander au LLM des candidats de réserve par lots bornés
+(au plus 30 candidats par appel), ignorer les doublons (titre/artiste
+normalisés ou fournisseur+id déjà retenus) y compris entre les lots, et si le
+nombre demandé n'est pas atteint, effectuer d'autres lots tant que le plafond
+d'appels proportionné à la demande n'est pas atteint (6 appels par défaut
+jusqu'à 15 manches, puis 7 jusqu'à 30, 8 jusqu'à 45, 9 jusqu'à 60, 10 jusqu'à
+75, 11 jusqu'à 90, 12 jusqu'à 100, plafond explicite 15 ; formule
+`max(6, ceil(count/15) + 5)`, budget indexé sur des lots historiques de 15
+manches, +1 en mode chanson plafonné à 15). Chaque lot SHALL recevoir en
+`avoid` tous les morceaux déjà proposés ou écartés (sans troncature à 25) afin
+de couvrir 100 manches. Le dédoublonnage SHALL aussi appliquer la règle globale
+sur l'ensemble du quiz, y compris entre lots successifs et via le registre
+partagé : une proposition normalisée (bonne réponse ou leurre, toutes options
+confondues) peut apparaître au maximum 2 fois au total (jamais 3, compteur mis à
+jour progressivement), la réutilisation leurre ↔ bonne réponse dans un sens
+comme dans l'autre étant autorisée tant que le total reste ≤ 2 ; deux manches ne
+peuvent jamais partager le même titre canonique et le même artiste
+(`duplicate_round`). Une
 manche résolue SHALL porter titre/artiste (artiste facultatif pour une manche
 image), question, 4 options distinctes cohérentes et homogènes (titres seuls en
 mode audio), `correctIndex` valide, `answerLabel` cohérent et une durée ≤ 30 s.
@@ -854,10 +892,12 @@ bonne réponse (jamais systématiquement la première) avec la mention que le
 serveur mélange ensuite uniformément les 4 propositions et remappe
 `correctIndex` ; (h) la règle inter-manches explicite « aucune proposition ne doit
 apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie
-des propositions uniques », en précisant que seuls les leurres peuvent être
-réutilisés jusqu'à 2 fois dans deux manches différentes tandis que le titre de
-chaque manche et la bonne réponse restent strictement uniques et ne peuvent
-jamais être réutilisés ailleurs. Les morceaux/œuvres générés SHALL rester exploitables
+des propositions uniques », en précisant que toutes les options (bonnes
+réponses et leurres) comptent dans la limite de 2 occurrences totales, qu'une
+proposition peut être réutilisée jusqu'à 2 fois au total comme leurre → bonne
+réponse ou bonne réponse → leurre mais jamais 3 fois, et que deux manches ne
+doivent jamais porter le même morceau/œuvre (même titre canonique et même
+artiste). Les morceaux/œuvres générés SHALL rester exploitables
 en QCM 4 choix comme en saisie écrite « Artiste + Titre » grâce aux métadonnées
 `previewTitle`/`previewArtist` (ou `title`/`artist`) conservées.
 
@@ -871,8 +911,10 @@ en QCM 4 choix comme en saisie écrite « Artiste + Titre » grâce aux métadon
   et de mélange serveur avec remappage de `correctIndex`, ainsi que de la règle
   inter-manches « aucune proposition ne doit apparaître plus de 2 fois sur
   l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques »
-  (seuls les leurres peuvent apparaître 2 fois, titres de manche et bonnes
-  réponses restant strictement uniques)
+  (toutes options confondues, bonnes réponses et leurres, réutilisation
+  autorisée jusqu'à 2 occurrences totales dans un sens comme dans l'autre, et
+  interdiction de deux manches avec le même titre canonique et le même
+  artiste)
 
 #### Scenario: Manches générées compatibles avec les deux modes
 - **WHEN** une manche est générée par IA puis enregistrée
