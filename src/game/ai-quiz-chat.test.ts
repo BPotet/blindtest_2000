@@ -6,6 +6,7 @@ import {
   AI_CHAT_MAX_HISTORY_MESSAGES,
   AI_CHAT_MAX_MESSAGE_LENGTH,
   AI_CHAT_MAX_OPERATIONS,
+  CHAT_SYSTEM_PROMPT,
 } from './ai-quiz-chat';
 import { LLMGenerationError } from './ai-quiz';
 import type { AiChatLogEntry } from './ai-chat-diagnostics';
@@ -4969,5 +4970,17 @@ describe('AiQuizChat — fiabilité des réponses LLM (200 vides, reasoning, rep
     expect(
       logs.find((entry) => entry.event === 'ai_chat_result' && entry.code === 'applied')?.details,
     ).toMatchObject({ provider: 'FallbackProvider' });
+  });
+});
+
+
+describe('Prompt chat IA — compatibilité QCM et mode écrit', () => {
+  it('exige des manches cohérentes pour les deux modes de réponse', () => {
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/COMPATIBILITÉ QCM ET MODE ÉCRIT/);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/exactement 4 options distinctes/i);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/homogènes/i);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/answerLabel/);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/Une seule réponse doit être possible/i);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/previewTitle\/previewArtist/);
   });
 });

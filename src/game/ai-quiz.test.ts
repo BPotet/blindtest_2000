@@ -12,6 +12,8 @@ import {
   DEFAULT_OPENAI_BASE_URL,
   AI_QUIZ_MAX_ROUNDS,
   AI_MAX_CANDIDATES,
+  SYSTEM_PROMPT,
+  IMAGE_SYSTEM_PROMPT,
 } from './ai-quiz';
 import { PreviewService } from './previews';
 import { ImageResolver } from './images';
@@ -1450,5 +1452,26 @@ describe('QuizGenerator — manches image sans audio', () => {
       }),
     ]);
     expect(imageFetch).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('Prompts IA — compatibilité QCM, mode écrit et déroulement auto', () => {
+  it('le prompt audio impose 4 choix homogènes et une réponse écrite non ambiguë', () => {
+    expect(SYSTEM_PROMPT).toMatch(/COMPATIBILITÉ QCM ET MODE ÉCRIT/);
+    expect(SYSTEM_PROMPT).toMatch(/exactement 4 propositions distinctes/i);
+    expect(SYSTEM_PROMPT).toMatch(/homogènes/i);
+    expect(SYSTEM_PROMPT).toMatch(/answerLabel/);
+    expect(SYSTEM_PROMPT).toMatch(/Une seule réponse doit être possible/i);
+    expect(SYSTEM_PROMPT).toMatch(/DÉROULEMENT AUTOMATIQUE/);
+    expect(SYSTEM_PROMPT).toMatch(/5 à 30 secondes/);
+  });
+
+  it('le prompt image impose 4 choix homogènes et une réponse écrite non ambiguë', () => {
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/COMPATIBILITÉ QCM ET MODE ÉCRIT/);
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/exactement 4 propositions distinctes/i);
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/homogènes/i);
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/answerLabel/);
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/Une seule réponse doit être possible/i);
   });
 });
