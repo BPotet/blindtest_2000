@@ -2,6 +2,7 @@ import type {
   Quiz,
   RoomState,
   RoomMode,
+  AnswerMode,
   PlayerView,
   TeamView,
   LeaderboardEntry,
@@ -12,6 +13,12 @@ import type {
 import { computeScore, rankPlayers, streakBonus } from './scoring';
 import { generateRoomCode, generateId } from './codes';
 import { isPreviewRound } from './previews';
+import {
+  checkWrittenAnswer,
+  describeWriteExpectation,
+  normalizeAnswer,
+  type WrittenAnswer,
+} from './write-answer';
 
 export const MAX_PSEUDO_LENGTH = 24;
 
@@ -35,12 +42,25 @@ interface Team {
   streak: number;
 }
 
-interface RecordedAnswer {
+interface WriteableChoice {
   optionIndex: number;
+  /** Réponse écrite (mode `write`) ; absent en QCM. */
+  written?: WrittenAnswer;
+}
+
+interface RecordedAnswer extends WriteableChoice {
   /** Temps de réponse mesuré côté serveur (ms depuis le début de la manche). */
   elapsedMs: number;
   /** Joueur ayant réellement répondu (pour l'équipe, le premier à voter). */
   byPlayerId: string;
+}
+
+interface TeamVoteChoice extends WriteableChoice {
+  atMs: number;
+}
+
+interface TeamLockChoice extends WriteableChoice {
+  elapsedMs: number;
 }
 
 /** Stats cumulées d'une unité (joueur/équipe) sur toute la partie, pour le palmarès. */
@@ -71,22 +91,44 @@ export interface Award {
  * l'équipe a penché). Renvoie null si aucun vote.
  */
 function teamWinner(
-  votes: Map<string, { optionIndex: number; atMs: number }>,
-): { optionIndex: number; count: number } | null {
-  const acc = new Map<number, { count: number; earliest: number }>();
+  votes: Map<string, TeamVoteChoice>,
+  writeMode = false,
+): { optionIndex: number; written?: WrittenAnswer; count: number } | null {
+  const acc = new Map<
+    string,
+    { optionIndex: number; written?: WrittenAnswer; count: number; earliest: number }
+  >();
   for (const v of votes.values()) {
-    const e = acc.get(v.optionIndex) ?? { count: 0, earliest: Infinity };
+    const key = writeMode
+      ? `${normalizeAnswer(v.written?.artist ?? '')}|${normalizeAnswer(v.written?.title ?? '')}`
+      : String(v.optionIndex);
+    const e = acc.get(key) ?? {
+      optionIndex: v.optionIndex,
+      ...(v.written ? { written: v.written } : {}),
+      count: 0,
+      earliest: Infinity,
+    };
     e.count += 1;
     e.earliest = Math.min(e.earliest, v.atMs);
-    acc.set(v.optionIndex, e);
+    acc.set(key, e);
   }
-  let best: { optionIndex: number; count: number; earliest: number } | null = null;
-  for (const [optionIndex, { count, earliest }] of acc) {
-    if (!best || count > best.count || (count === best.count && earliest < best.earliest)) {
-      best = { optionIndex, count, earliest };
+  let best: { optionIndex: number; written?: WrittenAnswer; count: number; earliest: number } | null = null;
+  for (const entry of acc.values()) {
+    if (
+      !best ||
+      entry.count > best.count ||
+      (entry.count === best.count && entry.earliest < best.earliest)
+    ) {
+      best = entry;
     }
   }
-  return best ? { optionIndex: best.optionIndex, count: best.count } : null;
+  return best
+    ? {
+        optionIndex: best.optionIndex,
+        ...(best.written ? { written: best.written } : {}),
+        count: best.count,
+      }
+    : null;
 }
 
 /**
@@ -112,8 +154,8 @@ export class Room {
   private readonly teams = new Map<string, Team>();
   private answers = new Map<string, RecordedAnswer>();
   // Mode équipes : votes par membre + réponse verrouillée par équipe.
-  private teamVotes = new Map<string, Map<string, { optionIndex: number; atMs: number }>>();
-  private teamLock = new Map<string, { optionIndex: number; elapsedMs: number }>();
+  private teamVotes = new Map<string, Map<string, TeamVoteChoice>>();
+  private teamLock = new Map<string, TeamLockChoice>();
   /** Stats cumulées de la partie (par nom d'unité), pour le palmarès de fin. */
   private gameStats = new Map<string, UnitStats>();
   readonly mode: RoomMode;
@@ -122,6 +164,8 @@ export class Room {
   readonly playerAudio: boolean;
   /** Révélation manuelle : la manche attend l'hôte après le minuteur. */
   readonly manualReveal: boolean;
+  /** Mode de réponse : QCM 4 choix (défaut) ou écrit artiste + titre. */
+  readonly answerMode: AnswerMode;
   /** Réponses closes (fin du minuteur) mais manche pas encore révélée. */
   private answersClosed = false;
   createdAt = Date.now();
@@ -134,6 +178,7 @@ export class Room {
     comboEnabled = true,
     playerAudio = false,
     manualReveal = false,
+    answerMode: AnswerMode = 'qcm',
   ) {
     this.quiz = quiz;
     this.code = code;
@@ -141,6 +186,7 @@ export class Room {
     this.comboEnabled = comboEnabled;
     this.playerAudio = playerAudio;
     this.manualReveal = manualReveal;
+    this.answerMode = answerMode;
     this.hostToken = generateId('host');
   }
 
@@ -286,7 +332,7 @@ export class Room {
    */
   liveDistribution(): number[] {
     const round = this.quiz.rounds[this.currentRoundIndex];
-    if (!round) return [];
+    if (!round || this.answerMode === 'write') return [];
     const dist = new Array<number>(round.options.length).fill(0);
     const bump = (i: number): void => { if (i >= 0 && i < dist.length) dist[i] += 1; };
     if (this.mode === 'teams') {
@@ -312,24 +358,33 @@ export class Room {
   /** État de vote courant d'une équipe (pour affichage du tally + verrouillage). */
   getTeamVoteState(teamId: string): {
     counts: number[];
-    /** Qui a voté quoi (pseudo -> proposition), pour que les coéquipiers se coordonnent. */
-    voters: { name: string; optionIndex: number }[];
+    /** Qui a voté quoi (pseudo -> proposition ou réponse écrite). */
+    voters: { name: string; optionIndex: number; artist?: string; title?: string }[];
     voted: number;
     connected: number;
     locked: boolean;
     lockedIndex: number | null;
+    lockedWritten?: WrittenAnswer | null;
+    writeMode: boolean;
   } {
     const round = this.quiz.rounds[this.currentRoundIndex];
+    const writeMode = this.answerMode === 'write';
     const optionCount = round ? round.options.length : 0;
-    const counts = new Array<number>(optionCount).fill(0);
-    const voters: { name: string; optionIndex: number }[] = [];
+    const counts = new Array<number>(writeMode ? 0 : optionCount).fill(0);
+    const voters: { name: string; optionIndex: number; artist?: string; title?: string }[] = [];
     const votes = this.teamVotes.get(teamId);
     if (votes) {
       for (const [playerId, v] of votes) {
-        if (v.optionIndex < 0 || v.optionIndex >= optionCount) continue;
-        counts[v.optionIndex] += 1;
+        if (!writeMode && (v.optionIndex < 0 || v.optionIndex >= optionCount)) continue;
+        if (!writeMode) counts[v.optionIndex] += 1;
         const p = this.players.get(playerId);
-        if (p) voters.push({ name: p.pseudo, optionIndex: v.optionIndex });
+        if (p) {
+          voters.push({
+            name: p.pseudo,
+            optionIndex: v.optionIndex,
+            ...(v.written ? { artist: v.written.artist, title: v.written.title } : {}),
+          });
+        }
       }
     }
     const connected = [...this.players.values()].filter(
@@ -343,20 +398,41 @@ export class Room {
       connected,
       locked: !!lock,
       lockedIndex: lock ? lock.optionIndex : null,
+      lockedWritten: lock && lock.written ? lock.written : null,
+      writeMode,
     };
   }
 
   private finalTeamAnswer(
     teamId: string,
     answerWindowMs: number,
-  ): { optionIndex: number; elapsedMs: number } | null {
+  ): (WriteableChoice & { elapsedMs: number }) | null {
     const lock = this.teamLock.get(teamId);
     if (lock) return lock;
     const votes = this.teamVotes.get(teamId);
     if (!votes || votes.size === 0) return null;
-    const winner = teamWinner(votes);
+    const winner = teamWinner(votes, this.answerMode === 'write');
     // Pas de verrouillage anticipé -> pas de bonus de vitesse (fenêtre pleine).
-    return winner ? { optionIndex: winner.optionIndex, elapsedMs: answerWindowMs } : null;
+    return winner
+      ? {
+          optionIndex: winner.optionIndex,
+          ...(winner.written ? { written: winner.written } : {}),
+          elapsedMs: answerWindowMs,
+        }
+      : null;
+  }
+
+  /** Vrai si la réponse (QCM ou écrite) est correcte pour la manche. */
+  private answerIsCorrect(
+    round: Quiz['rounds'][number],
+    answer: WriteableChoice | undefined,
+  ): boolean {
+    if (!answer) return false;
+    if (this.answerMode === 'write') {
+      if (!answer.written) return false;
+      return checkWrittenAnswer(round, answer.written);
+    }
+    return answer.optionIndex === round.correctIndex;
   }
 
   // ---- Déroulé de la partie ---------------------------------------------
@@ -407,16 +483,21 @@ export class Room {
     this.teamLock = new Map();
     this.touch();
 
+    const writeMode = this.answerMode === 'write';
     const publicRound: PublicRound = {
       roundIndex: this.currentRoundIndex,
       totalRounds: this.totalRounds,
       question: round.question,
-      options: [...round.options],
+      // Mode écrit : aucune proposition n'est transmise aux joueurs (sinon la
+      // bonne réponse serait dévoilée). L'hôte garde les options complètes.
+      options: writeMode ? [] : [...round.options],
       durationSeconds: round.durationSeconds,
     };
     if (round.imageUrl) publicRound.imageUrl = round.imageUrl;
+    if (writeMode) publicRound.writeExpectation = describeWriteExpectation(round.question);
     const hostRound: HostRound = {
       ...publicRound,
+      options: [...round.options],
       youtubeId: round.youtubeId,
       startSeconds: round.startSeconds,
       correctIndex: round.correctIndex,
@@ -512,7 +593,7 @@ export class Room {
    */
   submitAnswer(
     playerId: string,
-    optionIndex: number,
+    answer: number | WrittenAnswer,
     now = Date.now(),
   ): { accepted: true; teamId?: string } | { accepted: false; reason: string } {
     if (this.state !== 'playing') {
@@ -532,8 +613,25 @@ export class Room {
       return { accepted: false, reason: 'Joueur inconnu.' };
     }
     const round = this.quiz.rounds[this.currentRoundIndex];
-    if (!round || optionIndex < 0 || optionIndex >= round.options.length) {
-      return { accepted: false, reason: 'Réponse invalide.' };
+    if (!round) return { accepted: false, reason: 'Réponse invalide.' };
+
+    const writeMode = this.answerMode === 'write';
+    let choice: WriteableChoice;
+    if (writeMode) {
+      if (typeof answer === 'number') {
+        return { accepted: false, reason: 'Réponse écrite attendue.' };
+      }
+      const artist = String(answer.artist ?? '').trim().slice(0, 120);
+      const title = String(answer.title ?? '').trim().slice(0, 120);
+      if (!artist && !title) {
+        return { accepted: false, reason: 'Réponse vide.' };
+      }
+      choice = { optionIndex: -1, written: { artist, title } };
+    } else {
+      if (typeof answer !== 'number' || answer < 0 || answer >= round.options.length) {
+        return { accepted: false, reason: 'Réponse invalide.' };
+      }
+      choice = { optionIndex: answer };
     }
 
     if (this.mode === 'teams') {
@@ -547,7 +645,7 @@ export class Room {
         votes = new Map();
         this.teamVotes.set(teamId, votes);
       }
-      votes.set(playerId, { optionIndex, atMs: now - this.roundStartedAt }); // vote modifiable
+      votes.set(playerId, { ...choice, atMs: now - this.roundStartedAt }); // vote modifiable
       // Pas de verrouillage automatique : un membre doit verrouiller (lockTeam),
       // sinon la fin du timer tranchera avec la réponse la plus votée.
       this.touch();
@@ -559,7 +657,7 @@ export class Room {
       return { accepted: false, reason: 'Réponse déjà enregistrée.' };
     }
     this.answers.set(playerId, {
-      optionIndex,
+      ...choice,
       elapsedMs: now - this.roundStartedAt,
       byPlayerId: playerId,
     });
@@ -579,9 +677,13 @@ export class Room {
     const teamId = player.teamId;
     if (this.teamLock.has(teamId)) return { locked: false, reason: 'Déjà verrouillé.' };
     const votes = this.teamVotes.get(teamId);
-    const winner = votes ? teamWinner(votes) : null;
+    const winner = votes ? teamWinner(votes, this.answerMode === 'write') : null;
     if (!winner) return { locked: false, reason: 'Votez avant de verrouiller.' };
-    this.teamLock.set(teamId, { optionIndex: winner.optionIndex, elapsedMs: now - this.roundStartedAt });
+    this.teamLock.set(teamId, {
+      optionIndex: winner.optionIndex,
+      ...(winner.written ? { written: winner.written } : {}),
+      elapsedMs: now - this.roundStartedAt,
+    });
     this.touch();
     return { locked: true, teamId };
   }
@@ -591,6 +693,7 @@ export class Room {
    * Renvoie le résultat par joueur + les infos de révélation.
    */
   endRound(): {
+    answerMode: AnswerMode;
     correctIndex: number;
     answerLabel: string;
     options: string[];
@@ -627,7 +730,8 @@ export class Room {
 
     const answerWindowMs = round.durationSeconds * 1000;
     const perPlayer = new Map<string, PlayerRoundResult>();
-    const distribution = new Array<number>(round.options.length).fill(0);
+    const writeMode = this.answerMode === 'write';
+    const distribution = writeMode ? [] : new Array<number>(round.options.length).fill(0);
     let answeredCount = 0;
     let correctCount = 0;
 
@@ -649,13 +753,13 @@ export class Room {
 
     // Comptabilise une réponse d'unité (équipe ou joueur) dans les stats de manche.
     const tally = (answer: RecordedAnswer | undefined): { correct: boolean; points: number } => {
-      const correct = answer?.optionIndex === round.correctIndex;
+      const correct = this.answerIsCorrect(round, answer);
       const points = answer
         ? computeScore({ correct, elapsedMs: answer.elapsedMs, answerWindowMs })
         : 0;
       if (answer) {
         answeredCount += 1;
-        if (answer.optionIndex >= 0 && answer.optionIndex < distribution.length) {
+        if (!writeMode && answer.optionIndex >= 0 && answer.optionIndex < distribution.length) {
           distribution[answer.optionIndex] += 1;
         }
       }
@@ -667,7 +771,7 @@ export class Room {
       // Réponse commune décidée au vote : tous les membres partagent le résultat.
       for (const team of this.teams.values()) {
         const final = this.finalTeamAnswer(team.id, answerWindowMs);
-        const correct = final ? final.optionIndex === round.correctIndex : false;
+        const correct = this.answerIsCorrect(round, final ?? undefined);
         const base = final ? computeScore({ correct, elapsedMs: final.elapsedMs, answerWindowMs }) : 0;
         let comboBonus = 0;
         if (correct) {
@@ -687,7 +791,7 @@ export class Room {
         team.score += awarded;
         if (final) {
           answeredCount += 1;
-          if (final.optionIndex >= 0 && final.optionIndex < distribution.length) {
+          if (!writeMode && final.optionIndex >= 0 && final.optionIndex < distribution.length) {
             distribution[final.optionIndex] += 1;
           }
         }
@@ -789,6 +893,7 @@ export class Room {
     this.state = 'roundResult';
     this.touch();
     return {
+      answerMode: this.answerMode,
       correctIndex: round.correctIndex,
       answerLabel: round.answerLabel,
       options: [...round.options],
@@ -935,12 +1040,13 @@ export class RoomManager {
     comboEnabled = true,
     playerAudio = false,
     manualReveal = false,
+    answerMode: AnswerMode = 'qcm',
   ): Room {
     let code = generateRoomCode();
     while (this.rooms.has(code)) {
       code = generateRoomCode();
     }
-    const room = new Room(quiz, code, mode, comboEnabled, playerAudio, manualReveal);
+    const room = new Room(quiz, code, mode, comboEnabled, playerAudio, manualReveal, answerMode);
     this.rooms.set(code, room);
     return room;
   }

@@ -25,6 +25,7 @@ export const EVENTS = {
   HOST_SNAPSHOT: 'host:snapshot',
   HOST_ANSWER_UPDATE: 'host:answerUpdate',
   HOST_AUTO_NEXT: 'host:autoNext',
+  HOST_AUTO_CANCEL: 'host:autoCancel',
   HOST_BEGIN_COUNTDOWN: 'host:beginCountdown',
   HOST_ERROR: 'host:error',
 
@@ -56,6 +57,7 @@ export const EVENTS = {
   ROUND_RESUMED: 'round:resumed',
   ROUND_SKIPPED: 'round:skipped',
   ROUND_AUTO_NEXT: 'round:autoNext',
+  ROUND_AUTO_CANCEL: 'round:autoCancel',
 
   // Fin de partie
   GAME_ENDED: 'game:ended',

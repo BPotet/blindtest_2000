@@ -4,6 +4,16 @@
 
 export type ClipSource = 'youtube' | 'preview';
 
+/** Mode de réponse choisi par l'hôte à l'ouverture de la salle. */
+export type AnswerMode = 'qcm' | 'write';
+
+/** Libellés/consigne de saisie d'une manche en mode écrit (sans fuite de réponse). */
+export interface WriteExpectation {
+  titleLabel: string;
+  artistLabel: string | null;
+  hint: string;
+}
+
 /** Fournisseur d'extrait officiel de 30 s (iTunes Search API / Deezer). */
 export type PreviewProvider = 'itunes' | 'deezer';
 
@@ -47,6 +57,10 @@ export interface Round {
   correctIndex: number;
   /** Le titre/artiste révélé après la manche. */
   answerLabel: string;
+  /** Titre exact du morceau résolu (métadonnée de validation en mode écrit). */
+  previewTitle?: string;
+  /** Artiste exact du morceau résolu (métadonnée de validation en mode écrit). */
+  previewArtist?: string;
 }
 
 export interface Quiz {
@@ -71,6 +85,8 @@ export interface PublicRound {
   /** Indice visuel : URL d'image à afficher pendant la manche (aucune fuite —
    *  c'est la question, pas la réponse). Absent si la manche n'a pas d'image. */
   imageUrl?: string;
+  /** Libellés/consigne de saisie quand la salle joue en mode écrit. */
+  writeExpectation?: WriteExpectation;
 }
 
 /** La vue d'une manche envoyée à l'HÔTE — contient de quoi jouer et révéler. */

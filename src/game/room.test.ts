@@ -693,3 +693,168 @@ describe('RoomManager — isolation', () => {
     expect(mgr.size).toBe(0);
   });
 });
+
+
+describe('Room — mode écrit (artiste + titre)', () => {
+  function makeWriteQuiz(): Quiz {
+    return {
+      id: 'qw',
+      title: 'Écrit',
+      ownerId: null,
+      rounds: [
+        {
+          id: 'w1',
+          youtubeId: 'aaaaaaaaaaa',
+          startSeconds: 0,
+          durationSeconds: 20,
+          question: 'Quel est ce morceau ?',
+          options: ['La vie en rose', 'Non, je ne regrette rien', 'La Bohème', 'Sous le ciel de Paris'],
+          correctIndex: 0,
+          answerLabel: 'Édith Piaf — La vie en rose',
+          previewTitle: 'La vie en rose',
+          previewArtist: 'Édith Piaf',
+        },
+        {
+          id: 'w2',
+          youtubeId: 'bbbbbbbbbbb',
+          startSeconds: 0,
+          durationSeconds: 20,
+          question: 'De quel film provient ce thème ?',
+          options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+          correctIndex: 0,
+          answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
+        },
+      ],
+    };
+  }
+
+  it('le mode par défaut reste QCM et conserve les propositions', () => {
+    const room = new Room(makeQuiz(), 'ABCDE');
+    expect(room.answerMode).toBe('qcm');
+    const started = room.startNextRound()!;
+    expect(started.publicRound.options).toEqual(['A', 'B', 'C']);
+    expect(started.publicRound.writeExpectation).toBeUndefined();
+  });
+
+  it('masque les propositions aux joueurs mais les garde côté hôte', () => {
+    const room = new Room(makeWriteQuiz(), 'ABCDE', 'solo', true, false, false, 'write');
+    expect(room.answerMode).toBe('write');
+    const started = room.startNextRound()!;
+    expect(started.publicRound.options).toEqual([]);
+    expect(started.publicRound.writeExpectation).toMatchObject({
+      titleLabel: 'Titre',
+      artistLabel: 'Artiste',
+    });
+    // L'hôte garde les options complètes (écran de contrôle) sans fuite joueur.
+    expect(started.hostRound.options).toHaveLength(4);
+    expect(started.hostRound.correctIndex).toBe(0);
+  });
+
+  it('refuse un index QCM et accepte une réponse écrite tolérante aux accents/casse/variantes', () => {
+    const room = new Room(makeWriteQuiz(), 'ABCDE', 'solo', true, false, false, 'write');
+    const alice = room.addPlayer('Alice', 's1');
+    if (!('player' in alice)) throw new Error();
+    room.startNextRound();
+    room.markClipStarted(1000);
+    expect(room.submitAnswer(alice.player.id, 0, 2000).accepted).toBe(false);
+    expect(room.submitAnswer(alice.player.id, { artist: '', title: '' }, 2000).accepted).toBe(false);
+    const ok = room.submitAnswer(
+      alice.player.id,
+      { artist: 'edith piaf', title: 'La Vie En Rose (Remastered 2011)' },
+      2000,
+    );
+    expect(ok.accepted).toBe(true);
+    // Première réponse unique en solo.
+    expect(
+      room.submitAnswer(alice.player.id, { artist: 'Édith Piaf', title: 'La vie en rose' }, 3000).accepted,
+    ).toBe(false);
+    const result = room.endRound()!;
+    expect(result.answerMode).toBe('write');
+    expect(result.options).toHaveLength(4);
+    expect(result.distribution).toEqual([]);
+    expect(result.answerLabel).toBe('Édith Piaf — La vie en rose');
+    expect(result.correctCount).toBe(1);
+    expect(result.perPlayer.get(alice.player.id)?.correct).toBe(true);
+    expect(result.perPlayer.get(alice.player.id)?.pointsAwarded).toBeGreaterThan(0);
+  });
+
+  it('accepte les champs inversés et refuse une mauvaise réponse sans jamais cacher le corrigé', () => {
+    const room = new Room(makeWriteQuiz(), 'ABCDE', 'solo', true, false, false, 'write');
+    const alice = room.addPlayer('Alice', 's1');
+    const bob = room.addPlayer('Bob', 's2');
+    if (!('player' in alice) || !('player' in bob)) throw new Error();
+    room.startNextRound();
+    room.markClipStarted(1000);
+    room.submitAnswer(alice.player.id, { artist: 'La vie en rose', title: 'Édith Piaf' }, 2000);
+    room.submitAnswer(bob.player.id, { artist: 'Édith Piaf', title: 'La Bohème' }, 2000);
+    const result = room.endRound()!;
+    expect(result.correctCount).toBe(1);
+    expect(result.perPlayer.get(alice.player.id)?.correct).toBe(true);
+    expect(result.perPlayer.get(bob.player.id)?.correct).toBe(false);
+    expect(result.perPlayer.get(bob.player.id)?.answerLabel).toBe('Édith Piaf — La vie en rose');
+  });
+
+  it('gère une manche catégorielle (film) sans exigence d’artiste', () => {
+    const room = new Room(makeWriteQuiz(), 'ABCDE', 'solo', true, false, false, 'write');
+    const alice = room.addPlayer('Alice', 's1');
+    if (!('player' in alice)) throw new Error();
+    room.startNextRound();
+    room.markClipStarted(1000);
+    room.endRound();
+    room.startNextRound();
+    room.markClipStarted(1000);
+    expect(room.submitAnswer(alice.player.id, { artist: '', title: 'tenet' }, 2000).accepted).toBe(true);
+    const result = room.endRound()!;
+    expect(result.correctCount).toBe(1);
+    expect(result.distribution).toEqual([]);
+  });
+
+  it('mode équipes écrit : vote majoritaire verrouillé puis score d’équipe', () => {
+    const room = new Room(makeWriteQuiz(), 'ABCDE', 'teams', true, false, false, 'write');
+    const a = room.addPlayer('Alice', 's1', 'Rouge');
+    const b = room.addPlayer('Bob', 's2', 'Rouge');
+    if (!('player' in a) || !('player' in b)) throw new Error();
+    room.startNextRound();
+    room.markClipStarted(1000);
+    expect(room.submitAnswer(a.player.id, { artist: 'Édith Piaf', title: 'La vie en rose' }, 2000).accepted).toBe(true);
+    expect(room.submitAnswer(b.player.id, { artist: 'Édith Piaf', title: 'La Bohème' }, 2100).accepted).toBe(true);
+    const locked = room.lockTeam(b.player.id, 3000);
+    expect(locked.locked).toBe(true);
+    // Le verrou fige la réponse majoritaire : le vote tardif ne change plus rien.
+    expect(
+      room.submitAnswer(a.player.id, { artist: 'Édith Piaf', title: 'La Bohème' }, 3100).accepted,
+    ).toBe(false);
+    const result = room.endRound()!;
+    expect(result.correctCount).toBe(1);
+    expect(result.distribution).toEqual([]);
+    expect(result.perPlayer.get(a.player.id)?.correct).toBe(true);
+    expect(result.perPlayer.get(a.player.id)?.totalScore).toBeGreaterThan(0);
+  });
+
+  it('repli sans métadonnées : le libellé simple sert de réponse attendue', () => {
+    const quiz: Quiz = {
+      id: 'qb',
+      title: 'Bare',
+      ownerId: null,
+      rounds: [
+        {
+          id: 'b1',
+          youtubeId: '',
+          startSeconds: 0,
+          durationSeconds: 20,
+          question: 'Quel est ce morceau ?',
+          options: ['Morceau X', 'Autre'],
+          correctIndex: 0,
+          answerLabel: 'Morceau X',
+        },
+      ],
+    };
+    const room = new Room(quiz, 'ABCDE', 'solo', true, false, false, 'write');
+    const alice = room.addPlayer('Alice', 's1');
+    if (!('player' in alice)) throw new Error();
+    room.startNextRound();
+    room.markClipStarted(1000);
+    expect(room.submitAnswer(alice.player.id, { artist: '', title: 'morceau x' }, 2000).accepted).toBe(true);
+    expect(room.endRound()!.correctCount).toBe(1);
+  });
+});

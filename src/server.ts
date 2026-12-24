@@ -39,6 +39,7 @@ import {
   refreshRoundPreview,
   isPreviewRound,
 } from './game/previews';
+import { describeWriteExpectation } from './game/write-answer';
 import { ImageResolver } from './game/images';
 import { parseYouTubeId } from './game/youtube';
 import {
@@ -1094,6 +1095,7 @@ export function buildServer(
       totalRounds: room.totalRounds,
       playerCount: room.playerCount,
       mode: room.mode,
+      answerMode: room.answerMode,
       teams: room.listTeams(),
     });
   });
@@ -1147,6 +1149,8 @@ function mapValidatedRounds(rounds: CreateQuizInput['rounds']) {
       correctIndex: r.correctIndex,
       // Réponse révélée facultative : par défaut, la bonne proposition.
       answerLabel: r.answerLabel?.trim() || r.options[r.correctIndex],
+      ...(r.previewTitle ? { previewTitle: r.previewTitle } : {}),
+      ...(r.previewArtist ? { previewArtist: r.previewArtist } : {}),
     };
     if (!isPreview || !r.previewProvider || !r.previewProviderId) return base;
     // Deezer : on ne persiste jamais l'URL signée (jeton ~900 s), seulement
@@ -1177,13 +1181,16 @@ function toPublicRound(room: Room): PublicRound | null {
   const index = room.getCurrentRoundIndex();
   const round = room.quiz.rounds[index];
   if (!round) return null;
+  const writeMode = room.answerMode === 'write';
   const pr: PublicRound = {
     roundIndex: index,
     totalRounds: room.totalRounds,
     question: round.question,
-    options: [...round.options],
+    // Mode écrit : aucune proposition envoyée aux joueurs (pas de fuite).
+    options: writeMode ? [] : [...round.options],
     durationSeconds: round.durationSeconds,
   };
+  if (writeMode) pr.writeExpectation = describeWriteExpectation(round.question);
   // Son sur les téléphones (opt-in) : on transmet de quoi jouer l'audio.
   // Les manches preview sont jouées par l'hôte (pas de lecteur YouTube requis).
   if (room.playerAudio && round.youtubeId && !isPreviewRound(round)) {
@@ -1226,6 +1233,7 @@ function emitRoundResult(io: IOServer, room: Room): boolean {
     };
   }
   io.to(room.code).emit(EVENTS.ROUND_RESULT, {
+    answerMode: result.answerMode,
     correctIndex: result.correctIndex,
     answerLabel: result.answerLabel,
     options: result.options,
@@ -1337,6 +1345,7 @@ function wireSockets(
         parsed.data.combo ?? true,
         parsed.data.playerAudio ?? false,
         parsed.data.manualReveal ?? false,
+        parsed.data.answerMode ?? 'qcm',
       );
       room.hostSocketId = socket.id;
       data.role = 'host';
@@ -1350,6 +1359,8 @@ function wireSockets(
         mode: room.mode,
         combo: room.comboEnabled,
         playerAudio: room.playerAudio,
+        manualReveal: room.manualReveal,
+        answerMode: room.answerMode,
         players: room.listPlayers(),
         teams: room.listTeams(),
       });
@@ -1375,7 +1386,10 @@ function wireSockets(
         quizTitle: room.quiz.title,
         totalRounds: room.totalRounds,
         mode: room.mode,
+        combo: room.comboEnabled,
         playerAudio: room.playerAudio,
+        manualReveal: room.manualReveal,
+        answerMode: room.answerMode,
         state: room.getState(),
         currentRoundIndex: room.getCurrentRoundIndex(),
         players: room.listPlayers(),
@@ -1448,7 +1462,12 @@ function wireSockets(
       if (!room) return;
       if (!room.markClipStarted()) return;
       const publicRound = toPublicRound(room);
-      if (publicRound) socket.to(room.code).emit(EVENTS.PLAYER_ROUND_STARTED, { publicRound });
+      if (publicRound) {
+        socket.to(room.code).emit(EVENTS.PLAYER_ROUND_STARTED, {
+          publicRound,
+          answerMode: room.answerMode,
+        });
+      }
       // Backstop serveur : la manche se clôt à sa durée + marge même si l'hôte disparaît.
       scheduleRoundTimer(room, currentRoundDurationMs(room) + ROUND_END_GRACE_MS);
     });
@@ -1541,6 +1560,14 @@ function wireSockets(
       });
     });
 
+    // Reprise en main : l'hôte annule le décompte automatique côté joueurs.
+    socket.on(EVENTS.HOST_AUTO_CANCEL, () => {
+      if (data.role !== 'host' || !data.code) return;
+      const room = roomManager.get(data.code);
+      if (!room) return;
+      socket.to(room.code).emit(EVENTS.ROUND_AUTO_CANCEL);
+    });
+
     socket.on(EVENTS.HOST_KICK_PLAYER, (payload: unknown) => {
       const room = getHostRoom(socket, roomManager);
       if (!room) return;
@@ -1594,6 +1621,7 @@ function wireSockets(
         totalRounds: room.totalRounds,
         state: room.getState(),
         mode: room.mode,
+        answerMode: room.answerMode,
         playerAudio: room.playerAudio,
         teamId: outcome.player.teamId ?? null,
         teamName: outcome.player.teamName ?? null,
@@ -1628,6 +1656,7 @@ function wireSockets(
         totalRounds: room.totalRounds,
         state: room.getState(),
         mode: room.mode,
+        answerMode: room.answerMode,
         playerAudio: room.playerAudio,
         teamId: view.teamId ?? null,
         teamName: view.teamName ?? null,
@@ -1650,12 +1679,29 @@ function wireSockets(
       }
       const room = roomManager.get(data.code);
       if (!room) return;
-      const outcome = room.submitAnswer(data.playerId, parsed.data.optionIndex);
+      const isQcmPayload = 'optionIndex' in parsed.data;
+      if (room.answerMode === 'write' ? isQcmPayload : !isQcmPayload) {
+        socket.emit(EVENTS.PLAYER_ANSWER_REJECTED, {
+          reason: room.answerMode === 'write' ? 'Réponse écrite attendue.' : 'Réponse invalide.',
+        });
+        return;
+      }
+      const qcmData = parsed.data as { optionIndex: number };
+      const writtenData = parsed.data as { artist: string; title: string };
+      const answer = isQcmPayload
+        ? qcmData.optionIndex
+        : { artist: writtenData.artist, title: writtenData.title };
+      const outcome = room.submitAnswer(data.playerId, answer);
       if (!outcome.accepted) {
         socket.emit(EVENTS.PLAYER_ANSWER_REJECTED, { reason: outcome.reason });
         return;
       }
-      socket.emit(EVENTS.PLAYER_ANSWER_ACCEPTED, { optionIndex: parsed.data.optionIndex });
+      socket.emit(
+        EVENTS.PLAYER_ANSWER_ACCEPTED,
+        isQcmPayload
+          ? { optionIndex: qcmData.optionIndex }
+          : { artist: writtenData.artist, title: writtenData.title },
+      );
       // Mode équipes : diffuse le tally de vote à toute l'équipe (et l'état de
       // verrouillage : l'équipe se verrouille à la majorité ou quand tous ont voté).
       if (room.mode === 'teams' && outcome.teamId) {

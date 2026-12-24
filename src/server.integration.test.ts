@@ -375,6 +375,172 @@ describe('Mode auto — relais du décompte (Socket.IO)', () => {
   }, 12000);
 });
 
+describe('Mode de réponse — QCM et écrit (Socket.IO)', () => {
+  async function openWriteRoom() {
+    const owner = await server.quizRepo.getUserByUsername('admin');
+    const quiz = await server.quizRepo.create(owner!.id, 'Quiz écrit', [
+      {
+        youtubeId: '',
+        imageUrl: '',
+        startSeconds: 0,
+        durationSeconds: 20,
+        question: 'Quel est ce morceau ?',
+        options: ['La vie en rose', 'Non, je ne regrette rien', 'La Bohème', 'Sous le ciel de Paris'],
+        correctIndex: 0,
+        answerLabel: 'Édith Piaf — La vie en rose',
+        previewTitle: 'La vie en rose',
+        previewArtist: 'Édith Piaf',
+      } as any,
+    ]);
+    const host = connectHost();
+    await once(host, 'connect');
+    host.emit('host:createRoom', { quizId: quiz.id, answerMode: 'write' });
+    const created = await once<any>(host, 'host:roomCreated');
+    return { host, created };
+  }
+
+  it('propage answerMode=write, masque les options et valide une réponse écrite', async () => {
+    const { host, created } = await openWriteRoom();
+    expect(created.answerMode).toBe('write');
+
+    // API publique de salle : le mode est exposé pour l'écran public/join.
+    const api = await fetch(`http://localhost:${port}/api/room/${created.code}`);
+    expect(api.status).toBe(200);
+    expect(((await api.json()) as any).answerMode).toBe('write');
+
+    const alice = connect();
+    const joinedP = once<any>(alice, 'player:joined');
+    alice.emit('player:join', { code: created.code, pseudo: 'Alice' });
+    const joined = await joinedP;
+    expect(joined.answerMode).toBe('write');
+
+    host.emit('host:startRound');
+    await once<any>(host, 'host:roundStarted');
+    const startedP = once<any>(alice, 'player:roundStarted');
+    host.emit('host:clipStarted');
+    const started = await startedP;
+    expect(started.answerMode).toBe('write');
+    expect(started.publicRound.options).toEqual([]);
+    expect(started.publicRound.writeExpectation).toMatchObject({ titleLabel: 'Titre', artistLabel: 'Artiste' });
+    expect(started.publicRound.correctIndex).toBeUndefined();
+
+    // Un payload QCM est refusé en mode écrit.
+    const rejectedP = once<any>(alice, 'player:answerRejected');
+    alice.emit('player:answer', { optionIndex: 0 });
+    const rejected = await rejectedP;
+    expect(rejected.reason).toBe('Réponse écrite attendue.');
+
+    // Réponse tolérante : casse/accents/variante remaster.
+    const acceptedP = once<any>(alice, 'player:answerAccepted');
+    alice.emit('player:answer', { artist: 'edith piaf', title: 'La Vie En Rose (Remastered 2011)' });
+    const accepted = await acceptedP;
+    expect(accepted).toEqual({ artist: 'edith piaf', title: 'La Vie En Rose (Remastered 2011)' });
+
+    const resultP = once<any>(alice, 'round:result');
+    host.emit('host:endRound');
+    const result = await resultP;
+    expect(result.answerMode).toBe('write');
+    expect(result.distribution).toEqual([]);
+    expect(result.answerLabel).toBe('Édith Piaf — La vie en rose');
+    expect(result.results[joined.playerId].correct).toBe(true);
+    expect(result.results[joined.playerId].pointsAwarded).toBeGreaterThan(0);
+  });
+
+  it('le mode par défaut reste QCM : propositions visibles et réponse écrite refusée', async () => {
+    const host = connectHost();
+    await once(host, 'connect');
+    host.emit('host:createRoom', { quizId: 'demo-tubes' });
+    const created = await once<any>(host, 'host:roomCreated');
+    expect(created.answerMode).toBe('qcm');
+
+    const alice = connect();
+    const joinedP = once<any>(alice, 'player:joined');
+    alice.emit('player:join', { code: created.code, pseudo: 'Alice' });
+    const joined = await joinedP;
+    expect(joined.answerMode).toBe('qcm');
+
+    host.emit('host:startRound');
+    await once<any>(host, 'host:roundStarted');
+    const startedP = once<any>(alice, 'player:roundStarted');
+    host.emit('host:clipStarted');
+    const started = await startedP;
+    expect(started.answerMode).toBe('qcm');
+    expect(started.publicRound.options.length).toBeGreaterThanOrEqual(2);
+    expect(started.publicRound.writeExpectation).toBeUndefined();
+
+    const rejectedP = once<any>(alice, 'player:answerRejected');
+    alice.emit('player:answer', { artist: 'Queen', title: 'Bohemian Rhapsody' });
+    const rejected = await rejectedP;
+    expect(rejected.reason).toBe('Réponse invalide.');
+  });
+
+  it('relaie host:autoCancel aux joueurs pour annuler le décompte automatique', async () => {
+    const host = connectHost();
+    await once(host, 'connect');
+    host.emit('host:createRoom', { quizId: 'demo-tubes' });
+    const created = await once<any>(host, 'host:roomCreated');
+
+    const alice = connect();
+    alice.emit('player:join', { code: created.code, pseudo: 'Alice' });
+    await once<any>(alice, 'player:joined');
+
+    const cancelled = once<void>(alice, 'round:autoCancel');
+    host.emit('host:autoCancel');
+    await cancelled;
+  });
+
+  it('persiste previewTitle/previewArtist et les utilise pour valider l’écrit', async () => {
+    const create = await fetch(`http://localhost:${port}/api/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        title: 'Avec métadonnées',
+        rounds: [
+          {
+            youtube: '',
+            startSeconds: 0,
+            durationSeconds: 20,
+            question: 'Quel est ce morceau ?',
+            options: ['La vie en rose', 'La Bohème'],
+            correctIndex: 0,
+            answerLabel: 'Piaf — La vie en rose',
+            previewTitle: 'La vie en rose',
+            previewArtist: 'Édith Piaf',
+          },
+        ],
+      }),
+    });
+    expect(create.status).toBe(201);
+    const { id } = (await create.json()) as { id: string };
+    const get = await fetch(`http://localhost:${port}/api/quizzes/${id}`, {
+      headers: { Cookie: cookie },
+    });
+    const quiz = (await get.json()) as any;
+    expect(quiz.rounds[0].previewTitle).toBe('La vie en rose');
+    expect(quiz.rounds[0].previewArtist).toBe('Édith Piaf');
+
+    const host = connectHost();
+    await once(host, 'connect');
+    host.emit('host:createRoom', { quizId: id, answerMode: 'write' });
+    const created = await once<any>(host, 'host:roomCreated');
+    const alice = connect();
+    const joinedP = once<any>(alice, 'player:joined');
+    alice.emit('player:join', { code: created.code, pseudo: 'Alice' });
+    const joined = await joinedP;
+    host.emit('host:startRound');
+    await once<any>(host, 'host:roundStarted');
+    const startedP = once<any>(alice, 'player:roundStarted');
+    host.emit('host:clipStarted');
+    await startedP;
+    alice.emit('player:answer', { artist: 'edith piaf', title: 'la vie en rose' });
+    await once(alice, 'player:answerAccepted');
+    const resultP = once<any>(alice, 'round:result');
+    host.emit('host:endRound');
+    const result = await resultP;
+    expect(result.results[joined.playerId].correct).toBe(true);
+  });
+});
+
 describe('Flux de partie de bout en bout (Socket.IO)', () => {
   it('joue une manche complète : join, réponse, scoring serveur, classement', async () => {
     const host = connectHost();

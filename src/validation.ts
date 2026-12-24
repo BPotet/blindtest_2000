@@ -23,6 +23,8 @@ export const createRoomSchema = z.object({
   // Révélation manuelle : à la fin du minuteur, la manche attend que l'hôte
   // révèle (il peut rejouer l'extrait). Par défaut, révélation automatique.
   manualReveal: z.boolean().optional(),
+  // Mode de réponse : QCM 4 choix (défaut) ou saisie écrite artiste + titre.
+  answerMode: z.enum(['qcm', 'write']).optional(),
 });
 
 // Recherche d'extraits officiels de 30 s (iTunes/Deezer) pour l'éditeur.
@@ -278,9 +280,18 @@ export const hostReconnectSchema = z.object({
   hostToken: z.string().min(1).max(100),
 });
 
-export const answerSchema = z.object({
-  optionIndex: z.number().int().min(0).max(5),
-});
+export const answerSchema = z.union([
+  z.object({ optionIndex: z.number().int().min(0).max(5) }).strict(),
+  z
+    .object({
+      artist: z.string().max(120).optional().default(''),
+      title: z.string().max(120).optional().default(''),
+    })
+    .strict()
+    .refine((a) => a.artist.trim().length > 0 || a.title.trim().length > 0, {
+      message: 'Réponse vide.',
+    }),
+]);
 
 export const kickSchema = z.object({
   playerId: z.string().min(1).max(100),
@@ -362,6 +373,17 @@ const roundInputSchema = z.object({
   correctIndex: z.number().int().min(0).max(5),
   // Facultatif : si vide, on retombe sur la bonne proposition (voir mapValidatedRounds).
   answerLabel: z.string().max(200).optional(),
+  // Métadonnées exactes du morceau résolu (utilisées pour valider l'écrit).
+  previewTitle: z
+    .string()
+    .max(200)
+    .optional()
+    .transform((value) => (value ?? '').trim() || undefined),
+  previewArtist: z
+    .string()
+    .max(200)
+    .optional()
+    .transform((value) => (value ?? '').trim() || undefined),
 });
 
 export const createQuizSchema = z
