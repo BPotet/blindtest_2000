@@ -32,6 +32,11 @@
     paused: false,
     mode: 'solo', // mode choisi pour la prochaine salle
     roomMode: 'solo', // mode de la salle en cours
+    answerMode: 'qcm', // mode de réponse choisi pour la prochaine salle
+    roomAnswerMode: 'qcm', // mode de réponse de la salle en cours
+    answered: 0, // nombre de réponses reçues sur la manche en cours
+    playerCount: 0, // nombre de joueurs/équipes attendus sur la manche
+    resultIsLastRound: false,
     combo: true, // bonus de série activé pour la prochaine salle
     autoplay: false, // partie automatique : l'hôte joue aussi, la partie s'enchaîne seule
     autoDelay: 6, // secondes d'attente entre les manches en mode auto (réglable)
@@ -627,7 +632,7 @@
       updateTimer(state.remaining, state.total);
       if (state.remaining <= 0) {
         clearInterval(state.timer);
-        if (state.manualReveal) {
+        if (state.manualReveal && !state.autoplay) {
           // Révélation manuelle : on ferme les réponses, on ne révèle pas encore.
           // L'hôte peut rejouer l'extrait puis cliquer « Révéler la réponse ».
           socket.emit(BT_EVENTS.HOST_TIME_UP);
@@ -659,6 +664,8 @@
     if (status) status.textContent = '⏱️ Temps écoulé — rejoue l\'extrait ou révèle la réponse.';
     const pause = $('#pause-round');
     if (pause) pause.disabled = true; // plus de pause une fois le temps écoulé
+    const autoPause = $('#auto-pause-round');
+    if (autoPause) autoPause.disabled = true;
     sendPresent({ type: 'timeUp' });
   }
 
@@ -674,8 +681,16 @@
     }, secs * 1000);
   }
 
+  function syncPauseButtons() {
+    for (const id of ['pause-round', 'auto-pause-round']) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      btn.textContent = state.paused ? '▶ Reprendre' : '⏸ Pause';
+      btn.setAttribute('aria-pressed', state.paused ? 'true' : 'false');
+    }
+  }
+
   function togglePause() {
-    const pauseBtn = $('#pause-round');
     const status = $('#round-status');
     if (state.paused) {
       state.paused = false;
@@ -692,21 +707,22 @@
       runCountdown();
       socket.emit(BT_EVENTS.HOST_RESUME_ROUND, { remainingSeconds: state.remaining });
       window.App.syncClueReveal($('#round-image'), state.remaining, state.total);
-      pauseBtn.textContent = '⏸ Pause';
-      pauseBtn.setAttribute('aria-pressed', 'false');
+      syncPauseButtons();
       if (status) status.textContent = '';
       presentPaused(false);
       presentTimer(state.remaining, state.total);
+      // En auto, une révélation anticipée avait pu être annulée par la pause.
+      maybeAutoSkip(state.answered, state.playerCount);
     } else {
       state.paused = true;
       clearInterval(state.timer);
+      cancelAutoSkip();
       window.App.pauseClueReveal($('#round-image'));
       try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
       const audio = previewAudioEl();
       if (audio) { try { audio.pause(); } catch (_) {} }
       socket.emit(BT_EVENTS.HOST_PAUSE_ROUND);
-      pauseBtn.textContent = '▶ Reprendre';
-      pauseBtn.setAttribute('aria-pressed', 'true');
+      syncPauseButtons();
       if (status) status.textContent = '⏸ En pause — reprends quand tu veux.';
       presentPaused(true);
     }
@@ -1534,6 +1550,8 @@
       options,
       correctIndex,
       answerLabel: $('.r-answer', block).value.trim(),
+      ...(block.dataset.previewTitle ? { previewTitle: block.dataset.previewTitle } : {}),
+      ...(block.dataset.previewArtist ? { previewArtist: block.dataset.previewArtist } : {}),
     };
   }
 
@@ -3699,7 +3717,7 @@
     });
     const pending = $('#round-pending');
     if (pending) {
-      if (!options || !options.length || !playerCount) {
+      if (!playerCount) {
         pending.textContent = '';
       } else {
         const left = Math.max(0, playerCount - (Number(answered) || 0));
@@ -3751,6 +3769,7 @@
     state.code = p.code;
     state.hostToken = p.hostToken;
     state.roomMode = p.mode || 'solo';
+    state.roomAnswerMode = p.answerMode === 'write' ? 'write' : 'qcm';
     state.roomCombo = p.combo !== false;
     state.roomPlayerAudio = !!p.playerAudio;
     state.totalRounds = p.totalRounds || null;
@@ -3769,6 +3788,7 @@
   socket.on(BT_EVENTS.HOST_SNAPSHOT, (p) => {
     state.code = p.code;
     state.roomMode = p.mode || 'solo';
+    state.roomAnswerMode = p.answerMode === 'write' ? 'write' : 'qcm';
     state.roomPlayerAudio = !!p.playerAudio;
     state.totalRounds = p.totalRounds || null;
     state.quizTitle = p.quizTitle || state.quizTitle || '';
@@ -3802,8 +3822,12 @@
     state.round = p.hostRound;
     state.clipStarted = false;
     state.paused = false;
-    $('#pause-round').textContent = '⏸ Pause';
-    $('#pause-round').setAttribute('aria-pressed', 'false');
+    state.answered = Number(p.answeredCount) || 0;
+    state.playerCount = Number(p.playerCount) || 0;
+    syncPauseButtons();
+    $('#pause-round').disabled = false;
+    const autoPauseBtn = $('#auto-pause-round');
+    if (autoPauseBtn) autoPauseBtn.disabled = false;
     state.previewUsingYoutube = false;
     state.previewFailedHandled = false;
     state.ytErrorCode = null;
@@ -3840,23 +3864,31 @@
       }
     }
     // Mode auto : la vidéo est masquée (l'écran de l'hôte est projeté et l'hôte
-    // joue), les contrôles manuels disparaissent (tout s'enchaîne tout seul).
+    // joue), les contrôles manuels disparaissent (tout s'enchaîne tout seul) ;
+    // la carte d'action reste pour proposer pause et reprise en main.
+    const writeMode = state.roomAnswerMode === 'write';
     $('#yt-cover').style.display = state.autoplay && hasClip && !previewMode ? 'flex' : 'none';
-    $('#manual-controls').style.display = state.autoplay ? 'none' : '';
-    $('#reveal-answer').style.display = state.autoplay ? 'none' : '';
-    const actionCard = $('#round-action-card');
-    if (actionCard) actionCard.style.display = state.autoplay ? 'none' : '';
+    applyRoundControlVisibility();
+    const writeNote = $('#round-write-note');
+    if (writeNote) {
+      const exp = p.hostRound.writeExpectation;
+      writeNote.textContent = exp && exp.hint
+        ? `✍️ Mode écrit — ${exp.hint}`
+        : '✍️ Mode écrit : les joueurs saisissent leur réponse (artiste + titre) sur leur téléphone.';
+    }
     $('#round-progress').textContent = `Manche ${p.hostRound.roundIndex + 1} / ${p.hostRound.totalRounds}`;
     $('#round-question').textContent = p.hostRound.question;
     $('#answer-count').textContent = `0 / ${p.playerCount}`;
     $('#reveal-answer').disabled = false;
-    renderHostOptions(p.hostRound.options);
-    renderLiveDistribution(p.hostRound.options, null, 0, p.playerCount);
+    renderHostOptions(writeMode ? [] : p.hostRound.options);
+    renderLiveDistribution(writeMode ? [] : p.hostRound.options, null, 0, p.playerCount);
     presentScene('round', {
       roundIndex: p.hostRound.roundIndex,
       totalRounds: p.hostRound.totalRounds,
       question: p.hostRound.question,
-      options: p.hostRound.options,
+      options: writeMode ? [] : p.hostRound.options,
+      writeExpectation: p.hostRound.writeExpectation || null,
+      answerMode: state.roomAnswerMode,
       playerCount: p.playerCount,
       mode: state.roomMode,
       hasClip, // manche avec extrait (audio) ou question « quiz pur »
@@ -3874,12 +3906,20 @@
   });
 
   socket.on(BT_EVENTS.HOST_ANSWER_UPDATE, (p) => {
+    state.answered = Number(p.answered) || 0;
+    state.playerCount = Number(p.playerCount) || 0;
     $('#answer-count').textContent = `${p.answered} / ${p.playerCount}`;
     presentAnswers(p.answered, p.playerCount);
     maybeAutoSkip(p.answered, p.playerCount);
     // Votes en direct sur l'écran de l'hôte (pour voir si les joueurs galèrent).
     if (state.round) {
-      renderLiveDistribution(state.round.options, p.distribution, p.answered, p.playerCount);
+      const writeMode = state.roomAnswerMode === 'write';
+      renderLiveDistribution(
+        writeMode ? [] : state.round.options,
+        writeMode ? [] : p.distribution,
+        p.answered,
+        p.playerCount,
+      );
     }
   });
 
@@ -3923,25 +3963,38 @@
           artwork.removeAttribute('src');
         }
       }
-      window.App.renderDistribution($('#result-distribution'), {
-        options: p.options,
-        distribution: p.distribution,
-        correctIndex: p.correctIndex,
-      });
+      const resultWriteMode = p.answerMode === 'write' || state.roomAnswerMode === 'write';
+      const resultDistCard = $('#result-dist-card');
+      if (resultWriteMode) {
+        if (resultDistCard) resultDistCard.style.display = 'none';
+        $('#result-distribution').innerHTML = '';
+      } else {
+        if (resultDistCard) resultDistCard.style.display = '';
+        window.App.renderDistribution($('#result-distribution'), {
+          options: p.options,
+          distribution: p.distribution,
+          correctIndex: p.correctIndex,
+        });
+      }
       const unit = state.roomMode === 'teams' ? 'équipes ont trouvé' : 'ont trouvé';
       $('#result-correct-count').textContent = `${p.correctCount} / ${p.totalPlayers} ${unit}`;
       renderResultBadges($('#result-badges'), p);
       renderResultProgress(p);
       renderLeaderboard($('#result-leaderboard'), p.leaderboard, null);
+      state.resultIsLastRound = !!p.isLastRound;
       $('#next-round').style.display = state.autoplay || p.isLastRound ? 'none' : '';
+      $('#end-game').style.display = '';
+      const autoTakeoverResult = $('#auto-takeover-result');
+      if (autoTakeoverResult) autoTakeoverResult.style.display = state.autoplay ? '' : 'none';
       if (state.autoplay) startAutoNext(p.isLastRound);
       presentScene('result', {
         skipped: false,
         roundIndex: state.round ? state.round.roundIndex : undefined,
         totalRounds: state.round ? state.round.totalRounds : undefined,
         answerLabel: p.answerLabel,
-        options: p.options,
-        distribution: p.distribution,
+        answerMode: resultWriteMode ? 'write' : 'qcm',
+        options: resultWriteMode ? [] : p.options,
+        distribution: resultWriteMode ? [] : p.distribution,
         correctIndex: p.correctIndex,
         correctCount: p.correctCount,
         totalPlayers: p.totalPlayers,
@@ -3969,11 +4022,17 @@
     const skippedArtwork = $('#result-artwork');
     if (skippedArtwork) { skippedArtwork.hidden = true; skippedArtwork.removeAttribute('src'); }
     $('#result-distribution').innerHTML = '';
+    const skippedDistCard = $('#result-dist-card');
+    if (skippedDistCard) skippedDistCard.style.display = 'none';
     $('#result-correct-count').textContent = '';
     renderResultBadges($('#result-badges'), {});
     renderResultProgress(p);
     renderLeaderboard($('#result-leaderboard'), p.leaderboard, null);
+    state.resultIsLastRound = !!p.isLastRound;
     $('#next-round').style.display = state.autoplay || p.isLastRound ? 'none' : '';
+    $('#end-game').style.display = '';
+    const autoTakeoverSkipped = $('#auto-takeover-result');
+    if (autoTakeoverSkipped) autoTakeoverSkipped.style.display = state.autoplay ? '' : 'none';
     if (state.autoplay) startAutoNext(p.isLastRound);
     presentScene('result', {
       skipped: true,
@@ -3981,12 +4040,68 @@
       totalRounds: state.round ? state.round.totalRounds : undefined,
       leaderboard: p.leaderboard,
       mode: state.roomMode,
+      answerMode: state.roomAnswerMode,
     });
   });
+
+  function applyRoundControlVisibility() {
+    const auto = !!state.autoplay;
+    const writeMode = state.roomAnswerMode === 'write';
+    const manual = $('#manual-controls');
+    if (manual) manual.style.display = auto ? 'none' : '';
+    const reveal = $('#reveal-answer');
+    if (reveal) reveal.style.display = auto ? 'none' : '';
+    const autoControls = $('#auto-controls');
+    if (autoControls) autoControls.style.display = auto ? '' : 'none';
+    const actionCard = $('#round-action-card');
+    if (actionCard) actionCard.style.display = '';
+    const roundOptions = $('#round-options');
+    if (roundOptions) roundOptions.hidden = writeMode;
+    const liveDist = $('#round-live-dist');
+    if (liveDist) liveDist.hidden = writeMode;
+    const writeNote = $('#round-write-note');
+    if (writeNote) writeNote.hidden = !writeMode;
+  }
+
+  // Reprise en main d'urgence : annule l'enchaînement automatique et rend les
+  // contrôles manuels sans interrompre la manche ni perdre les scores.
+  function takeOverFromAuto() {
+    if (!state.autoplay) return;
+    cancelAutoNext();
+    cancelAutoSkip();
+    socket.emit(BT_EVENTS.HOST_AUTO_CANCEL);
+    state.autoplay = false;
+    state.paused = false;
+    syncPauseButtons();
+    applyRoundControlVisibility();
+    const takeoverBtn = $('#auto-takeover-result');
+    if (takeoverBtn) takeoverBtn.style.display = 'none';
+    const nextBtn = $('#next-round');
+    if (nextBtn) nextBtn.style.display = state.resultIsLastRound ? 'none' : '';
+    const endBtn = $('#end-game');
+    if (endBtn) endBtn.style.display = '';
+    const hint = $('#auto-next-hint');
+    if (hint) hint.style.display = 'none';
+    // Révèle la vidéo si on reprend la main pendant une manche avec extrait.
+    const cover = $('#yt-cover');
+    const ytWrap = $('#round-yt-wrap');
+    if (cover && ytWrap && ytWrap.style.display !== 'none') cover.style.display = 'none';
+    // Met à jour la mémorisation locale pour ne pas réactiver l'auto au reload.
+    const raw = localStorage.getItem('bt_host');
+    if (raw) {
+      try {
+        const saved = JSON.parse(raw);
+        saved.autoplay = false;
+        localStorage.setItem('bt_host', JSON.stringify(saved));
+      } catch (_) { /* stockage ignoré */ }
+    }
+    toast('Mode automatique désactivé — tu reprends la main.');
+  }
 
   // Mode auto : enchaîne seul la manche suivante (ou termine) après un court délai.
   function startAutoNext(isLastRound) {
     cancelAutoNext();
+    if (!state.autoplay) return;
     const hint = $('#auto-next-hint');
     let remaining = clampAutoDelay(state.autoDelay);
     // Les joueurs voient le même décompte sur leur écran de résultat.
@@ -4100,6 +4215,7 @@
     if (!recap) return;
     const parts = [
       state.roomMode === 'teams' ? '👥 Équipes' : '👤 Individuel',
+      state.roomAnswerMode === 'write' ? '✍️ Réponses écrites' : '🔤 QCM',
       state.roomCombo ? '🔥 Combo activé' : 'Sans combo',
     ];
     if (state.roomPlayerAudio) parts.push('🎧 Son sur les téléphones');
@@ -4112,7 +4228,9 @@
   function enterLobby(quizTitle, players, teams) {
     show('screen-lobby');
     state.quizTitle = quizTitle || state.quizTitle || '';
-    const suffix = (state.roomMode === 'teams' ? ' · mode équipes' : '') + (state.autoplay ? ' · auto 🎮' : '');
+    const suffix = (state.roomMode === 'teams' ? ' · mode équipes' : '')
+      + (state.roomAnswerMode === 'write' ? ' · ✍️ réponses écrites' : '')
+      + (state.autoplay ? ' · auto 🎮' : '');
     $('#lobby-quiz-title').textContent = (quizTitle || '') + suffix;
     // Mode auto : rappelle à l'hôte de rejoindre sur son téléphone (il joue aussi).
     $('#lobby-auto-hint').style.display = state.autoplay ? '' : 'none';
@@ -4126,6 +4244,7 @@
       joinUrl,
       quizTitle: quizTitle || '',
       mode: state.roomMode,
+      answerMode: state.roomAnswerMode,
       players: players || [],
       teams: teams || [],
     });
@@ -4213,6 +4332,18 @@
     $('#mode-teams').classList.toggle('active', m === 'teams');
     setPressed('mode-solo', m === 'solo');
     setPressed('mode-teams', m === 'teams');
+    updateRoomSummary();
+  }
+
+  function setAnswerMode(mode) {
+    state.answerMode = mode === 'write' ? 'write' : 'qcm';
+    const write = state.answerMode === 'write';
+    $('#answer-write').classList.toggle('active', write);
+    $('#answer-qcm').classList.toggle('active', !write);
+    setPressed('answer-write', write);
+    setPressed('answer-qcm', !write);
+    const hint = $('#answer-hint');
+    if (hint) hint.style.display = write ? '' : 'none';
     updateRoomSummary();
   }
 
@@ -4314,6 +4445,7 @@
     if (!el) return;
     const parts = [
       state.mode === 'teams' ? '👥 Équipes' : '👤 Individuel',
+      state.answerMode === 'write' ? '✍️ Réponses écrites' : '🔤 QCM',
       state.combo ? '🔥 Combo' : 'Sans combo',
       state.autoplay ? `🎮 Auto (${clampAutoDelay($('#auto-delay').value)}s d'attente)` : '🎬 Partie manuelle',
     ];
@@ -4327,6 +4459,7 @@
     state.pendingQuizTitle = quizTitle || '';
     $('#room-config-title').textContent = `Configurer « ${quizTitle} »`;
     $('#auto-delay-row').style.display = state.autoplay ? '' : 'none';
+    setAnswerMode(state.answerMode);
     updateRoomSummary();
     openModal('room-config-modal', '#mode-solo');
   }
@@ -4340,6 +4473,7 @@
     state.autoDelay = clampAutoDelay($('#auto-delay').value);
     socket.emit(BT_EVENTS.HOST_CREATE_ROOM, {
       quizId: state.pendingQuizId, mode: state.mode, combo: state.combo, playerAudio: state.playerAudio,
+      answerMode: state.answerMode,
       // Le mode auto révèle toujours automatiquement (l'hôte ne pilote pas).
       manualReveal: state.manualReveal && !state.autoplay,
     });
@@ -4743,6 +4877,12 @@
     }
   };
   $('#pause-round').onclick = togglePause;
+  const autoPauseBtnEl = $('#auto-pause-round');
+  if (autoPauseBtnEl) autoPauseBtnEl.onclick = togglePause;
+  const autoTakeoverBtnEl = $('#auto-takeover');
+  if (autoTakeoverBtnEl) autoTakeoverBtnEl.onclick = takeOverFromAuto;
+  const autoTakeoverResultEl = $('#auto-takeover-result');
+  if (autoTakeoverResultEl) autoTakeoverResultEl.onclick = takeOverFromAuto;
   $('#skip-round').onclick = () => { if (window.confirm('Passer cette manche (aucun point) ?')) socket.emit(BT_EVENTS.HOST_SKIP_ROUND); };
   $('#next-round').onclick = () => { unlockPreviewAudio(); socket.emit(BT_EVENTS.HOST_START_ROUND); };
   const ytUnlockBtn = $('#yt-unlock-btn');
@@ -4788,6 +4928,8 @@
   $('#copy-code').onclick = () => copyText($('#lobby-code').textContent, 'Code');
   $('#mode-solo').onclick = () => setMode('solo');
   $('#mode-teams').onclick = () => setMode('teams');
+  $('#answer-qcm').onclick = () => setAnswerMode('qcm');
+  $('#answer-write').onclick = () => setAnswerMode('write');
   $('#combo-on').onclick = () => setCombo(true);
   $('#combo-off').onclick = () => setCombo(false);
   $('#auto-on').onclick = () => setAuto(true);

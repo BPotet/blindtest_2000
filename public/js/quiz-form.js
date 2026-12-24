@@ -52,7 +52,7 @@
   // visuel ni l'extrait officiel éventuel.
   function fromApiRound(r) {
     var src = r && typeof r === 'object' ? r : {};
-    return {
+    var out = {
       youtube: src.youtubeId || '',
       imageUrl: src.imageUrl || '',
       audioSource: src.audioSource || '',
@@ -67,6 +67,9 @@
       correctIndex: src.correctIndex != null ? src.correctIndex : 0,
       answerLabel: src.answerLabel != null ? src.answerLabel : '',
     };
+    if (src.previewTitle) out.previewTitle = String(src.previewTitle);
+    if (src.previewArtist) out.previewArtist = String(src.previewArtist);
+    return out;
   }
 
   function isPreviewRound(r) {

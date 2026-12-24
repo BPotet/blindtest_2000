@@ -27,6 +27,7 @@
     HOST_SNAPSHOT: 'host:snapshot',
     HOST_ANSWER_UPDATE: 'host:answerUpdate',
     HOST_AUTO_NEXT: 'host:autoNext',
+    HOST_AUTO_CANCEL: 'host:autoCancel',
     HOST_BEGIN_COUNTDOWN: 'host:beginCountdown',
     HOST_ERROR: 'host:error',
 
@@ -58,6 +59,7 @@
     ROUND_RESUMED: 'round:resumed',
     ROUND_SKIPPED: 'round:skipped',
     ROUND_AUTO_NEXT: 'round:autoNext',
+    ROUND_AUTO_CANCEL: 'round:autoCancel',
 
     // Partie
     GAME_ENDED: 'game:ended',

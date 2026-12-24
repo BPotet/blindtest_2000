@@ -17,6 +17,8 @@
   let roundHasClip = true; // manche avec extrait audio, ou question « quiz pur »
   let lastRoundIndex = null;
   let lastTotalRounds = null;
+  let answerMode = 'qcm';
+  let writeExpectation = null;
 
   // Pastille d'état de la scène : neutre (préparation), bonne (écoute) ou alerte.
   function setRoundState(label, tone) {
@@ -112,13 +114,19 @@
     else setRoundState(roundHasClip ? "♪ À l'écoute" : 'À vous de jouer !', 'good');
   }
 
+  function resultWriteMode(m) {
+    return m && m.answerMode === 'write';
+  }
+
   const handlers = {
     idle() { show('present-idle'); },
 
     lobby(m) {
       mode = m.mode || 'solo';
+      answerMode = m.answerMode === 'write' ? 'write' : 'qcm';
       show('present-lobby');
-      const suffix = mode === 'teams' ? ' · mode équipes' : '';
+      const suffix = (mode === 'teams' ? ' · mode équipes' : '')
+        + (answerMode === 'write' ? ' · ✍️ réponses écrites' : '');
       $('#p-lobby-title').textContent = (m.quizTitle || '') + suffix;
       $('#p-lobby-code').textContent = m.code || '-----';
       $('#p-lobby-code-inline').textContent = m.code || '';
@@ -134,16 +142,28 @@
 
     round(m) {
       mode = m.mode || 'solo';
+      answerMode = m.answerMode === 'write' ? 'write' : 'qcm';
+      writeExpectation = m.writeExpectation || null;
+      const writeMode = answerMode === 'write';
       show('present-round');
       $('#p-audio-stage').classList.remove('paused');
       $('#p-round-progress').textContent = `Manche ${m.roundIndex + 1} / ${m.totalRounds}`;
       $('#p-round-question').textContent = m.question || '';
+      const writeHint = $('#p-round-write');
+      if (writeHint) {
+        writeHint.hidden = !writeMode;
+        writeHint.textContent = writeMode
+          ? `✍️ Réponses écrites — ${writeExpectation && writeExpectation.hint
+              ? writeExpectation.hint
+              : 'artiste + titre sur vos téléphones'}`
+          : '';
+      }
       $('#p-answer-count').textContent = `0 / ${m.playerCount}`;
       resetLowTimer();
       $('#p-round-bar').style.transform = 'scaleX(1)';
       lastRoundIndex = m.roundIndex;
       lastTotalRounds = m.totalRounds;
-      lastRoundOptions = m.options || [];
+      lastRoundOptions = writeMode ? [] : (m.options || []);
       roundHasClip = m.hasClip !== false;
       // Le morceau n'a pas encore démarré : on ne dévoile PAS les propositions.
       $('#p-round-options').innerHTML = '';
@@ -211,6 +231,7 @@
 
     result(m) {
       mode = m.mode || mode;
+      if (m.answerMode) answerMode = m.answerMode === 'write' ? 'write' : 'qcm';
       show('present-result');
       if (m.roundIndex != null) lastRoundIndex = m.roundIndex;
       if (m.totalRounds != null) lastTotalRounds = m.totalRounds;
@@ -218,7 +239,9 @@
         ? `Manche ${lastRoundIndex + 1} / ${lastTotalRounds}`
         : 'Révélation';
       $('#p-result-progress').textContent = progress;
-      $('#p-result-pill').textContent = m.skipped ? 'Manche passée' : 'Révélation';
+      $('#p-result-pill').textContent = m.skipped
+        ? 'Manche passée'
+        : (resultWriteMode(m) ? 'Révélation · ✍️' : 'Révélation');
       $('#p-result-answer').textContent = m.skipped ? (m.title || '⏭ Manche passée') : m.answerLabel;
       // Payoff : miniature du morceau dévoilée seulement maintenant (pas de spoiler avant).
       const thumb = $('#p-result-thumb');
@@ -256,9 +279,17 @@
         }
       }
       const correctPill = $('#p-result-correct-count');
+      const resultWrite = m.answerMode === 'write' || answerMode === 'write';
       if (m.skipped) {
         $('#p-result-dist-card').style.display = 'none';
         correctPill.hidden = true;
+      } else if (resultWrite) {
+        // Mode écrit : pas de répartition QCM, la réponse correcte reste la star.
+        $('#p-result-dist-card').style.display = 'none';
+        $('#p-result-distribution').innerHTML = '';
+        correctPill.hidden = false;
+        const unit = mode === 'teams' ? 'équipes ont trouvé' : 'ont trouvé';
+        correctPill.textContent = `${m.correctCount} / ${m.totalPlayers} ${unit}`;
       } else {
         $('#p-result-dist-card').style.display = '';
         correctPill.hidden = false;

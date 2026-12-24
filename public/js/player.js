@@ -6,8 +6,9 @@
   const state = {
     code: null, playerId: null, pseudo: null, answered: false, lastChoice: null, timer: null,
     timerAlign: null, roundTotal: 0,
-    awaiting: false, mode: 'solo', teamId: null, teamName: null,
-    options: [], myVote: null, teamLocked: false, teamAnswerIndex: null, teamVoted: 0, streak: 0, paused: false,
+    awaiting: false, mode: 'solo', answerMode: 'qcm', teamId: null, teamName: null,
+    options: [], writeExpectation: null, myWritten: null,
+    myVote: null, teamLocked: false, teamAnswerIndex: null, teamVoted: 0, streak: 0, paused: false,
     autoNextTimer: null,
     // Son sur le téléphone (si l'hôte l'a activé).
     playerAudio: false, ytReady: false, yt: null, audioVideoId: null, audioStart: 0, audioFallbackTimer: null,
@@ -323,9 +324,82 @@
     if (state.answered) return;
     state.answered = true;
     $$('#q-options .option').forEach((b) => { b.disabled = true; });
+    disableWriteForm();
     const lockBtn = $('#team-lock-btn');
     if (lockBtn) lockBtn.disabled = true;
     $('#q-status').textContent = '⏱️ Temps écoulé !';
+  }
+
+  function writeFormEls() {
+    return {
+      form: $('#q-write-form'),
+      artist: $('#q-write-artist'),
+      title: $('#q-write-title'),
+      submit: $('#q-write-submit'),
+      artistField: $('#q-write-artist-field'),
+      artistLabel: $('#q-write-artist-label'),
+      titleLabel: $('#q-write-title-label'),
+      hint: $('#q-write-hint'),
+      teamVotes: $('#q-write-team-votes'),
+    };
+  }
+
+  function disableWriteForm() {
+    const f = writeFormEls();
+    if (f.artist) f.artist.disabled = true;
+    if (f.title) f.title.disabled = true;
+    if (f.submit) f.submit.disabled = true;
+  }
+
+  function enableWriteForm() {
+    const f = writeFormEls();
+    if (f.artist) f.artist.disabled = false;
+    if (f.title) f.title.disabled = false;
+    if (f.submit) f.submit.disabled = false;
+  }
+
+  function hideWriteForm() {
+    const f = writeFormEls();
+    if (f.form) f.form.hidden = true;
+    if (f.teamVotes) { f.teamVotes.hidden = true; f.teamVotes.textContent = ''; }
+    const options = $('#q-options');
+    if (options) options.hidden = false;
+  }
+
+  function setWriteExpectation(exp) {
+    state.writeExpectation = exp || {
+      titleLabel: 'Titre',
+      artistLabel: 'Artiste',
+      hint: 'Saisis l’artiste et le titre du morceau.',
+    };
+    const f = writeFormEls();
+    if (!f.form) return;
+    const e = state.writeExpectation;
+    if (f.titleLabel) f.titleLabel.textContent = e.titleLabel || 'Titre';
+    if (f.title) f.title.placeholder = `Ex. ${e.titleLabel === 'Année' ? '1987' : e.titleLabel === 'Artiste' ? 'Ex. Daft Punk' : 'Titre…'}`;
+    if (f.artistLabel) f.artistLabel.textContent = e.artistLabel || 'Artiste';
+    const showArtist = !!e.artistLabel;
+    if (f.artistField) f.artistField.hidden = !showArtist;
+    if (f.artist) {
+      f.artist.disabled = !showArtist;
+      f.artist.placeholder = showArtist ? 'Ex. Daft Punk' : '';
+    }
+    if (f.hint) f.hint.textContent = e.hint || 'Saisis l’artiste et le titre du morceau.';
+  }
+
+  function renderWriteTeamVotes(voters) {
+    const f = writeFormEls();
+    if (!f.teamVotes) return;
+    const list = (voters || []).filter((v) => v && (v.artist || v.title));
+    if (!list.length) {
+      f.teamVotes.hidden = true;
+      f.teamVotes.textContent = '';
+      return;
+    }
+    f.teamVotes.hidden = false;
+    f.teamVotes.textContent = '👥 ' + list
+      .map((v) => `${v.name} : ${[v.artist, v.title].filter(Boolean).join(' — ') || '—'}`)
+      .join(' · ');
   }
 
   // Nettoie tout l'état visuel de la manche précédente (image, audio, options,
@@ -355,6 +429,17 @@
     hideAudioFallback();
     const options = $('#q-options');
     if (options) options.innerHTML = '';
+    const wf = writeFormEls();
+    if (wf.form) {
+      wf.form.hidden = true;
+      wf.form.reset();
+      if (wf.submit) wf.submit.disabled = false;
+      if (wf.artist) wf.artist.disabled = false;
+      if (wf.title) wf.title.disabled = false;
+      if (wf.artistField) wf.artistField.hidden = false;
+    }
+    if (wf.teamVotes) { wf.teamVotes.hidden = true; wf.teamVotes.textContent = ''; }
+    state.myWritten = null;
     const status = $('#q-status');
     if (status) status.textContent = '';
     const streakBadge = $('#q-streak');
@@ -465,8 +550,35 @@
     $('#q-status').textContent = '🔒 Réponse verrouillée · en attente des autres…';
   }
 
+  function submitWritten() {
+    if (state.paused || state.teamLocked || state.answered) return;
+    const f = writeFormEls();
+    const artist = String(f.artist && !f.artistField?.hidden ? f.artist.value : '').trim();
+    const title = String(f.title ? f.title.value : '').trim();
+    if (!artist && !title) {
+      $('#q-status').textContent = '✍️ Écris ta réponse avant de valider.';
+      if (f.title) f.title.focus();
+      return;
+    }
+    const payload = { artist, title };
+    if (state.mode === 'teams') {
+      state.myWritten = payload;
+      socket.emit(BT_EVENTS.PLAYER_ANSWER, payload);
+      window.App.Sound.tick();
+      $('#q-status').textContent = '🗳️ Proposition enregistrée — modifiable jusqu’au verrouillage.';
+      return;
+    }
+    state.answered = true;
+    state.myWritten = payload;
+    socket.emit(BT_EVENTS.PLAYER_ANSWER, payload);
+    disableWriteForm();
+    window.App.Sound.tick();
+    $('#q-status').textContent = '🔒 Réponse verrouillée · en attente des autres…';
+  }
+
   function lockOptions(message) {
     $$('#q-options .option').forEach((b) => { b.disabled = true; });
+    disableWriteForm();
     $('#q-status').textContent = message;
     state.answered = true;
   }
@@ -482,13 +594,15 @@
     state.answered = false;
     state.lastChoice = null;
     state.awaiting = false; // la manche est ouverte : ne plus clobberer les propositions
-    state.options = pr.options;
+    state.options = Array.isArray(pr.options) ? pr.options : [];
     state.myVote = null;
+    state.myWritten = null;
     state.teamLocked = false;
     state.teamAnswerIndex = null;
     state.teamVoted = 0;
     resetQuestionVisuals();
     show('screen-question');
+    const isWrite = state.answerMode === 'write';
     $('#q-progress').textContent = `Manche ${pr.roundIndex + 1} / ${pr.totalRounds}`;
     const streakBadge = $('#q-streak');
     if (state.streak >= 2) {
@@ -506,16 +620,41 @@
     } else {
       window.App.clearClueImage(qImg);
     }
-    $('#q-status').textContent = state.mode === 'teams' ? '🗳️ Votez pour votre équipe !' : 'À toi de jouer !';
     const lockBtn = $('#team-lock-btn');
-    if (state.mode === 'teams') {
-      lockBtn.style.display = '';
-      lockBtn.disabled = true;
-      lockBtn.textContent = '🔒 Verrouiller la réponse';
+    if (isWrite) {
+      $('#q-options').hidden = true;
+      $('#q-options').innerHTML = '';
+      const wf = writeFormEls();
+      if (wf.form) wf.form.hidden = false;
+      const exp = pr.writeExpectation || {
+        titleLabel: 'Titre',
+        artistLabel: 'Artiste',
+        hint: 'Saisis l’artiste et le titre du morceau.',
+      };
+      setWriteExpectation(exp);
+      enableWriteForm();
+      if (state.mode === 'teams') {
+        lockBtn.style.display = '';
+        lockBtn.disabled = true;
+        lockBtn.textContent = '🔒 Verrouiller la réponse';
+        $('#q-status').textContent = '✍️ Proposez une réponse écrite, puis verrouillez.';
+      } else {
+        lockBtn.style.display = 'none';
+        $('#q-status').textContent = exp.hint || '✍️ Saisis ta réponse puis valide.';
+      }
     } else {
-      lockBtn.style.display = 'none';
+      hideWriteForm();
+      $('#q-options').hidden = false;
+      $('#q-status').textContent = state.mode === 'teams' ? '🗳️ Votez pour votre équipe !' : 'À toi de jouer !';
+      if (state.mode === 'teams') {
+        lockBtn.style.display = '';
+        lockBtn.disabled = true;
+        lockBtn.textContent = '🔒 Verrouiller la réponse';
+      } else {
+        lockBtn.style.display = 'none';
+      }
+      renderOptions(state.options);
     }
-    renderOptions(pr.options);
     setupRoundAudio(pr); // son sur le téléphone si l'hôte l'a activé
     const remaining = Number.isFinite(remainingSeconds) ? remainingSeconds : pr.durationSeconds;
     startTimer(remaining, pr.durationSeconds);
@@ -526,6 +665,7 @@
     state.playerId = p.playerId;
     state.code = p.code;
     state.mode = p.mode || 'solo';
+    state.answerMode = p.answerMode || state.answerMode || 'qcm';
     state.teamId = p.teamId || null;
     state.teamName = p.teamName || null;
     state.pseudo = $('#join-pseudo').value.trim();
@@ -537,6 +677,7 @@
     $('#wait-status').textContent = 'En attente du démarrage par l\'hôte…';
     $('#wait-quiz').textContent =
       (p.quizTitle ? `Quiz : ${p.quizTitle}` : '') + (state.teamName ? ` · 👥 ${state.teamName}` : '')
+      + (state.answerMode === 'write' ? ' · ✍️ réponses écrites' : '')
       + (state.playerAudio ? ' · 🎧 son sur ton tél' : '');
   });
 
@@ -544,6 +685,7 @@
     state.playerId = p.playerId;
     state.code = p.code;
     state.mode = p.mode || 'solo';
+    state.answerMode = p.answerMode || state.answerMode || 'qcm';
     state.teamId = p.teamId || null;
     state.teamName = p.teamName || null;
     state.playerAudio = !!p.playerAudio;
@@ -584,6 +726,7 @@
   // minuteur ni de propositions tant que l'extrait n'a pas démarré.
   // Mode auto : temps restant avant la manche suivante (affiché sur le résultat).
   socket.on(BT_EVENTS.ROUND_AUTO_NEXT, (p) => startAutoNextCountdown(p.seconds, p.isLast));
+  socket.on(BT_EVENTS.ROUND_AUTO_CANCEL, () => clearAutoNext());
 
   socket.on(BT_EVENTS.PLAYER_ROUND_LOADING, (p) => {
     clearAutoNext();
@@ -599,6 +742,7 @@
     $('#q-bar').style.transform = 'scaleX(1)';
     $('#q-text').textContent = '🎵 Prépare-toi…';
     $('#q-options').innerHTML = '';
+    $('#q-options').hidden = false;
     $('#q-status').textContent = "L'extrait va démarrer…";
   });
 
@@ -615,11 +759,15 @@
       $('#q-bar').style.transform = 'scaleX(1)';
       $('#q-text').textContent = '🎧 Écoute !';
       $('#q-options').innerHTML = '';
+      $('#q-options').hidden = false;
       $('#q-status').textContent = 'Prépare ta réponse…';
     });
   });
 
-  socket.on(BT_EVENTS.PLAYER_ROUND_STARTED, (p) => enterQuestion(p.publicRound));
+  socket.on(BT_EVENTS.PLAYER_ROUND_STARTED, (p) => {
+    if (p && p.answerMode) state.answerMode = p.answerMode;
+    enterQuestion(p.publicRound);
+  });
 
   // --- Contrôles hôte côté joueur -----------------------------------------
   socket.on(BT_EVENTS.ROUND_PAUSED, () => {
@@ -627,6 +775,7 @@
     stopTimer();
     window.App.pauseClueReveal($('#q-image'));
     $$('#q-options .option').forEach((b) => { b.disabled = true; });
+    disableWriteForm();
     const lockBtn = $('#team-lock-btn');
     if (lockBtn) lockBtn.disabled = true;
     $('#q-status').textContent = '⏸️ En pause…';
@@ -638,9 +787,12 @@
     const canAnswer = state.mode === 'teams' ? !state.teamLocked : !state.answered;
     if (canAnswer) {
       $$('#q-options .option').forEach((b) => { b.disabled = false; });
+      if (state.answerMode === 'write') enableWriteForm();
       const lockBtn = $('#team-lock-btn');
       if (lockBtn && state.mode === 'teams') lockBtn.disabled = state.teamVoted === 0;
-      $('#q-status').textContent = state.mode === 'teams' ? '🗳️ Votez, puis verrouillez' : 'À toi de jouer !';
+      $('#q-status').textContent = state.answerMode === 'write'
+        ? (state.mode === 'teams' ? '✍️ Proposez une réponse écrite, puis verrouillez.' : '✍️ Saisis ta réponse puis valide.')
+        : (state.mode === 'teams' ? '🗳️ Votez, puis verrouillez' : 'À toi de jouer !');
     }
   });
 
@@ -663,6 +815,8 @@
     thumb.hidden = true;
     thumb.removeAttribute('src');
     $('#feedback-distribution').innerHTML = '';
+    const skippedDistCard = $('#feedback-distribution') ? $('#feedback-distribution').closest('.card') : null;
+    if (skippedDistCard) skippedDistCard.style.display = 'none';
     renderLeaderboard($('#feedback-leaderboard'), p.leaderboard, lbId());
   });
 
@@ -694,11 +848,30 @@
 
   // Mode équipes : tally de vote en direct ; un membre verrouille quand il veut.
   socket.on(BT_EVENTS.PLAYER_TEAM_VOTES, (p) => {
-    const counts = p.counts || [];
     state.teamVoted = p.voted || 0;
+    const lockBtn = $('#team-lock-btn');
+    const writeMode = !!p.writeMode || state.answerMode === 'write';
+    if (writeMode) {
+      renderWriteTeamVotes(p.voters);
+      if (p.locked) {
+        state.teamLocked = true;
+        state.answered = true;
+        disableWriteForm();
+        lockBtn.style.display = 'none';
+        const locked = p.lockedWritten;
+        const label = locked ? [locked.artist, locked.title].filter(Boolean).join(' — ') : '';
+        $('#q-status').textContent = `🔒 Équipe verrouillée sur : ${label}`;
+        window.App.Sound.go();
+      } else {
+        lockBtn.disabled = p.voted === 0;
+        lockBtn.textContent = '🔒 Verrouiller la réponse';
+        $('#q-status').textContent = `✍️ Votez, puis verrouillez (${p.voted}/${p.connected} ont voté)`;
+      }
+      return;
+    }
+    const counts = p.counts || [];
     renderVoteCounts(counts);
     renderTeamVoters(p.voters);
-    const lockBtn = $('#team-lock-btn');
     if (p.locked) {
       state.teamLocked = true;
       state.answered = true;
@@ -727,6 +900,7 @@
   socket.on(BT_EVENTS.ROUND_RESULT, (p) => {
     stopTimer();
     stopAudio();
+    if (p && p.answerMode) state.answerMode = p.answerMode;
     const mine = state.playerId ? p.results[state.playerId] : null;
     window.App.Sound[mine && mine.correct ? 'correct' : 'wrong']();
     show('screen-feedback');
@@ -785,12 +959,21 @@
       thumb.hidden = true;
       thumb.removeAttribute('src');
     }
-    window.App.renderDistribution($('#feedback-distribution'), {
-      options: p.options,
-      distribution: p.distribution,
-      correctIndex: p.correctIndex,
-      chosenIndex: state.mode === 'teams' ? state.teamAnswerIndex : state.lastChoice,
-    });
+    const distBox = $('#feedback-distribution');
+    const distCard = distBox ? distBox.closest('.card') : null;
+    const resultWriteMode = p.answerMode === 'write' || state.answerMode === 'write';
+    if (resultWriteMode) {
+      if (distBox) distBox.innerHTML = '';
+      if (distCard) distCard.style.display = 'none';
+    } else {
+      if (distCard) distCard.style.display = '';
+      window.App.renderDistribution(distBox, {
+        options: p.options,
+        distribution: p.distribution,
+        correctIndex: p.correctIndex,
+        chosenIndex: state.mode === 'teams' ? state.teamAnswerIndex : state.lastChoice,
+      });
+    }
     renderLeaderboard($('#feedback-leaderboard'), p.leaderboard, lbId());
   });
 
@@ -807,6 +990,7 @@
       if (wrap) wrap.classList.remove('progress--warn');
     }
     $$('#q-options .option').forEach((b) => { b.disabled = true; });
+    disableWriteForm();
     const lockBtn = $('#team-lock-btn');
     if (lockBtn) lockBtn.disabled = true;
     $('#q-status').textContent = '⏱️ Temps écoulé — en attente de la révélation…';
@@ -963,6 +1147,13 @@
     if (state.teamLocked) return;
     socket.emit(BT_EVENTS.PLAYER_TEAM_LOCK);
   };
+  $('#q-write-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitWritten();
+  });
+  $('#q-write-artist')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); const t = $('#q-write-title'); if (t) t.focus(); }
+  });
   // Le tap sur ce bouton fournit le « geste » requis pour l'autoplay mobile.
   $('#player-audio-btn').onclick = () => {
     playAudio(state.audioVideoId, state.audioStart);

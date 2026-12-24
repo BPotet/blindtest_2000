@@ -521,7 +521,8 @@
           </div>
           <div class="progress host-progress"><div class="progress__bar" id="round-bar"></div></div>
           <h2 id="round-question" class="host-question center"></h2>
-          <p class="stage-hint center muted">Les joueurs répondent sur leur téléphone</p>
+          <p class="stage-hint center muted" id="round-stage-hint">Les joueurs répondent sur leur téléphone</p>
+          <p class="hint center write-note" id="round-write-note" hidden>✍️ Mode écrit : les joueurs saisissent leur réponse (artiste + titre) sur leur téléphone.</p>
           <div class="options host-options" id="round-options"></div>
         </div>
 
@@ -553,6 +554,11 @@
               <button id="pause-round" class="btn btn--ghost btn--sm" aria-pressed="false">⏸ Pause</button>
               <button id="skip-round" class="btn btn--ghost btn--sm">⏭ Passer</button>
             </div>
+            <!-- Mode auto : pause de l'enchaînement ou reprise manuelle d'urgence. -->
+            <div class="btn-row rail-controls auto-controls" id="auto-controls" style="display:none;">
+              <button id="auto-pause-round" class="btn btn--ghost btn--sm" aria-pressed="false">⏸ Pause</button>
+              <button id="auto-takeover" class="btn btn--ghost btn--sm">✋ Reprendre la main</button>
+            </div>
           </div>
 
           <button id="cancel-game" class="rail-link">✖ Annuler la partie (retour au lobby)</button>
@@ -573,7 +579,7 @@
         <div id="result-badges" class="result-badges" hidden></div>
       </div>
       <div class="result-grid">
-        <div class="card">
+        <div class="card" id="result-dist-card">
           <div class="round-head">
             <h2>Réponses des joueurs</h2>
             <span class="count-pill" id="result-correct-count">0 / 0 ont trouvé</span>
@@ -590,6 +596,7 @@
         <div class="btn-row result-primary-actions">
           <button id="next-round" class="btn btn--lg btn--success">▶️ Manche suivante</button>
           <button id="end-game" class="btn btn--lg btn--ghost">🏁 Terminer la partie</button>
+          <button id="auto-takeover-result" class="btn btn--lg btn--ghost" style="display:none;">✋ Reprendre la main</button>
         </div>
         <div class="btn-row result-cancel-row">
           <button id="cancel-game-2" class="btn btn--ghost btn--sm">✖️ Annuler la partie (retour au lobby)</button>
@@ -635,6 +642,14 @@
           <button id="mode-solo" type="button" class="chip-btn active" aria-pressed="true">👤 Individuel</button>
           <button id="mode-teams" type="button" class="chip-btn" aria-pressed="false">👥 Équipes</button>
         </div>
+        <div class="mode-select" role="group" aria-label="Mode de réponse">
+          <span class="muted">Réponses des joueurs :</span>
+          <button id="answer-qcm" type="button" class="chip-btn active" aria-pressed="true">🔤 QCM (4 choix)</button>
+          <button id="answer-write" type="button" class="chip-btn" aria-pressed="false">✍️ Écrit (artiste + titre)</button>
+        </div>
+        <p class="hint" id="answer-hint" style="display:none;">Les joueurs saisissent l'artiste et le titre
+          (ou la réponse demandée par la question : œuvre, année, artiste). La validation ignore accents,
+          majuscules, articles et variantes remaster/live, et accepte les champs inversés.</p>
         <div class="mode-select" role="group" aria-label="Combo">
           <span class="muted">Combo (bonus de série) :</span>
           <button id="combo-on" type="button" class="chip-btn active" aria-pressed="true">🔥 Activé</button>

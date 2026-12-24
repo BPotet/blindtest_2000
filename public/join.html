@@ -83,6 +83,21 @@
           <button id="player-audio-btn" class="btn btn--lg btn--success" style="display:none; margin-top:10px;">🔊 Appuie pour lancer le son</button>
         </div>
         <div class="options player-options" id="q-options"></div>
+        <form id="q-write-form" class="write-answer" hidden novalidate>
+          <p id="q-write-hint" class="hint center"></p>
+          <div id="q-write-artist-field" class="write-answer__field">
+            <label for="q-write-artist" id="q-write-artist-label">Artiste</label>
+            <input id="q-write-artist" name="artist" type="text" maxlength="120" autocomplete="off"
+                   autocapitalize="off" spellcheck="false" enterkeyhint="next" />
+          </div>
+          <div class="write-answer__field">
+            <label for="q-write-title" id="q-write-title-label">Titre</label>
+            <input id="q-write-title" name="title" type="text" maxlength="120" autocomplete="off"
+                   autocapitalize="off" spellcheck="false" enterkeyhint="done" />
+          </div>
+          <button id="q-write-submit" type="submit" class="btn btn--lg btn--success">Valider ma réponse</button>
+          <div id="q-write-team-votes" class="hint write-answer__team" hidden></div>
+        </form>
         <button id="team-lock-btn" class="btn btn--lg btn--success player-lock-btn" style="display:none; margin-top:12px;" disabled>🔒 Verrouiller la réponse</button>
         <p class="center muted player-status" id="q-status" aria-live="polite"></p>
       </div>

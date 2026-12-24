@@ -21,6 +21,8 @@ interface QuizFormRound {
   options: string[];
   correctIndex: number;
   answerLabel: string;
+  previewTitle?: string;
+  previewArtist?: string;
 }
 
 interface QuizForm {
@@ -166,6 +168,23 @@ describe('fromApiRound — manche API vers formulaire du constructeur', () => {
     expect(form.isPreviewRound({ audioSource: 'preview' })).toBe(false);
     expect(form.isPreviewRound({ previewProvider: 'itunes', previewProviderId: '1' })).toBe(true);
     expect(form.isPreviewRound({ youtubeId: 'dQw4w9WgXcQ' })).toBe(false);
+  });
+
+  it('conserve previewTitle/previewArtist seulement s’ils sont fournis', () => {
+    const withMeta = form.fromApiRound({
+      youtubeId: '',
+      question: 'Quel est ce morceau ?',
+      options: ['A', 'B'],
+      correctIndex: 0,
+      previewTitle: 'La vie en rose',
+      previewArtist: 'Édith Piaf',
+    });
+    expect(withMeta.previewTitle).toBe('La vie en rose');
+    expect(withMeta.previewArtist).toBe('Édith Piaf');
+
+    const withoutMeta = form.fromApiRound({ question: 'Q ?', options: ['A'], correctIndex: 0 });
+    expect('previewTitle' in withoutMeta).toBe(false);
+    expect('previewArtist' in withoutMeta).toBe(false);
   });
 
   it('retombe sur des valeurs neutres pour une manche incomplète', () => {

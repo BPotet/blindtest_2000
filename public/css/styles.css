@@ -2181,3 +2181,51 @@ body.host-editor-open #ai-panel.ai-panel--result-docked {
   #builder #ai-chat,
   #builder .chat-backdrop { transition: none; }
 }
+
+/* --------------------------------------------------------------------------
+   Modes de réponse — formulaire écrit joueur et contrôles auto hôte
+   -------------------------------------------------------------------------- */
+.write-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+  text-align: left;
+}
+.write-answer__field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.write-answer__field label { font-weight: 800; font-size: 14px; color: var(--text); }
+.write-answer__field input {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm, 10px);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+}
+.write-answer__field input::placeholder { color: var(--text-muted); opacity: 0.85; }
+.write-answer__field input:disabled { opacity: 0.6; cursor: not-allowed; }
+.write-answer .btn { width: 100%; min-height: 48px; }
+.write-answer__team {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 10px);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.write-note { max-width: 720px; margin: 0 auto 10px; font-weight: 700; }
+.auto-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.auto-controls .btn { white-space: normal; }
+.present-write {
+  font-size: clamp(16px, 1.8vw, 24px);
+  font-weight: 700;
+  max-width: 900px;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .write-answer__field input { font-size: 16px; }
+}
