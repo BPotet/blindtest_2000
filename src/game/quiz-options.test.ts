@@ -162,39 +162,46 @@ describe('détection des doublons et quasi-doublons d’options QCM', () => {
 
 
 describe('QuizOptionRegistry — garde-fou anti-doublon inter-manches', () => {
-  it('détecte un titre ou une proposition déjà présent dans une autre manche, variantes comprises', () => {
+  it('refuse la réutilisation d’un titre de manche ou d’une bonne réponse, variantes comprises', () => {
     const registry = new QuizOptionRegistry([
       {
         roundIndex: 0,
         title: 'Blue Bird',
         options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+        correctIndex: 0,
       },
       {
         roundIndex: 1,
         title: 'Take On Me',
         options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'],
+        correctIndex: 0,
       },
     ]);
 
-    const decoyConflict = registry.findRoundConflict({
-      title: 'Plastic Love',
-      options: ['Plastic Love', 'Dance Dance Dance', 'Windy Summer', "Love Talkin'"],
+    const correctConflict = registry.findRoundConflict({
+      title: 'Dance All Night',
+      options: ['Dance All Night', 'Plastic Love', 'Blue Bird', 'Windy Summer'],
+      correctIndex: 0,
     });
-    expect(decoyConflict).toMatchObject({
-      text: 'Plastic Love',
+    expect(correctConflict).toMatchObject({
+      text: 'Blue Bird',
       kind: 'option',
+      limitExceeded: false,
+      conflictReason: 'reserved_reuse',
       existing: {
         roundIndex: 0,
         roundTitle: 'Blue Bird',
-        text: 'Plastic Love',
-        kind: 'option',
+        text: 'Blue Bird',
+        kind: 'title',
+        role: 'title',
       },
     });
-    expect(describeQuizOptionConflict(decoyConflict!)).toContain('manche 1 « Blue Bird »');
+    expect(describeQuizOptionConflict(correctConflict!)).toContain('manche 1 « Blue Bird »');
 
     const variantConflict = registry.findRoundConflict({
       title: 'Autre morceau',
       options: ['Autre morceau', 'Blue Bird (Live)', 'Autre encore', 'Encore un'],
+      correctIndex: 0,
     });
     expect(variantConflict).toMatchObject({
       text: 'Blue Bird (Live)',
@@ -205,6 +212,7 @@ describe('QuizOptionRegistry — garde-fou anti-doublon inter-manches', () => {
     const titleConflict = registry.findRoundConflict({
       title: 'Sparkle (Remastered)',
       options: ['Morceau X', 'Morceau Y', 'Morceau Z', 'Morceau W'],
+      correctIndex: 0,
     });
     expect(titleConflict).toMatchObject({
       text: 'Sparkle (Remastered)',
@@ -213,26 +221,169 @@ describe('QuizOptionRegistry — garde-fou anti-doublon inter-manches', () => {
     });
   });
 
+  it('accepte 2 occurrences d’une même proposition-leurre puis refuse la 3e avec duplicate_option_limit', () => {
+    const registry = new QuizOptionRegistry([
+      {
+        roundIndex: 0,
+        title: 'Morceau 1',
+        options: ['Morceau 1', 'Leurre partagé', 'Leurre 1B', 'Leurre 1C'],
+        correctIndex: 0,
+      },
+    ]);
+    const second = {
+      roundIndex: 1,
+      title: 'Morceau 2',
+      options: ['Morceau 2', 'Leurre partagé', 'Leurre 2B', 'Leurre 2C'],
+      correctIndex: 0,
+    };
+    expect(registry.findRoundConflict(second)).toBeNull();
+    registry.addRound(second);
+
+    const third = {
+      roundIndex: 2,
+      title: 'Morceau 3',
+      options: ['Morceau 3', 'Leurre partagé (Live)', 'Leurre 3B', 'Leurre 3C'],
+      correctIndex: 0,
+    };
+    const conflict = registry.findRoundConflict(third);
+    expect(conflict).toMatchObject({
+      text: 'Leurre partagé (Live)',
+      kind: 'option',
+      occurrenceCount: 2,
+      limitExceeded: true,
+      conflictReason: 'option_limit',
+      existing: { roundIndex: 0, text: 'Leurre partagé', kind: 'option', role: 'decoy' },
+    });
+    expect(conflict?.existingOccurrences).toHaveLength(2);
+    expect(describeQuizOptionConflict(conflict!)).toMatch(/duplicate_option_limit/);
+    expect(describeQuizOptionConflict(conflict!)).toMatch(/2 fois.*jamais 3 fois/);
+  });
+
+  it('refuse une bonne réponse déjà utilisée comme leurre (et inversement) et deux manches sur le même titre', () => {
+    const registry = new QuizOptionRegistry([
+      {
+        roundIndex: 0,
+        title: 'Blue Bird',
+        options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+        correctIndex: 0,
+      },
+    ]);
+    // Un leurre ne peut jamais reprendre une bonne réponse existante.
+    expect(
+      registry.findRoundConflict({
+        title: 'Take On Me',
+        options: ['Take On Me', 'Blue Bird', 'Hunting High and Low', 'Stay on These Roads'],
+        correctIndex: 0,
+      }),
+    ).toMatchObject({ conflictReason: 'reserved_reuse', limitExceeded: false });
+
+    // Une nouvelle bonne réponse ne peut pas reprendre un leurre existant, même une seule fois.
+    const decoyAsCorrect = registry.findRoundConflict({
+      title: 'Autre titre',
+      options: ['Ride on Time', 'Autre A', 'Autre B', 'Autre C'],
+      correctIndex: 0,
+    });
+    expect(decoyAsCorrect).toMatchObject({
+      text: 'Ride on Time',
+      kind: 'option',
+      conflictReason: 'reserved_reuse',
+      limitExceeded: false,
+    });
+
+    // Deux manches sur le même titre restent interdites.
+    expect(
+      registry.findRoundConflict({
+        title: 'Blue Bird',
+        options: ['Autre A', 'Autre B', 'Autre C', 'Autre D'],
+        correctIndex: 0,
+      }),
+    ).toMatchObject({ kind: 'title', conflictReason: 'reserved_reuse' });
+  });
+
   it('ignore la manche elle-même via excludeRoundIndex et reste insensible au clone', () => {
     const registry = new QuizOptionRegistry([
-      { roundIndex: 0, title: 'Blue Bird', options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'] },
-      { roundIndex: 1, title: 'Take On Me', options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'] },
+      {
+        roundIndex: 0,
+        title: 'Blue Bird',
+        options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+        correctIndex: 0,
+      },
+      {
+        roundIndex: 1,
+        title: 'Take On Me',
+        options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'],
+        correctIndex: 0,
+      },
     ]);
     expect(
       registry.findRoundConflict(
-        { title: 'Blue Bird', options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'] },
+        {
+          title: 'Blue Bird',
+          options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+          correctIndex: 0,
+        },
         { excludeRoundIndex: 0 },
       ),
     ).toBeNull();
 
     const clone = registry.clone();
-    clone.addRound({ roundIndex: 2, title: 'Nouveau', options: ['Nouveau', 'Inédit', 'Autre', 'Encore'] });
+    clone.addRound({
+      roundIndex: 2,
+      title: 'Nouveau',
+      options: ['Nouveau', 'Inédit', 'Autre', 'Encore'],
+      correctIndex: 0,
+    });
     expect(registry.findConflict('Nouveau', 'title')).toBeNull();
     expect(clone.findConflict('Nouveau', 'title')).toMatchObject({
       existing: { roundIndex: 2, text: 'Nouveau', kind: 'title' },
     });
     expect(
-      clone.findRoundConflict({ title: 'Take On Me', options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'] }),
+      clone.findRoundConflict({ title: 'Take On Me', options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'], correctIndex: 0 }),
     ).toMatchObject({ existing: { roundIndex: 1, text: 'Take On Me', kind: 'title' } });
+  });
+
+  it('compte les occurrences hors manche exclue pour autoriser un update sans dépasser la limite globale', () => {
+    const registry = new QuizOptionRegistry([
+      {
+        roundIndex: 0,
+        title: 'Morceau 1',
+        options: ['Morceau 1', 'Leurre partagé', 'A', 'B'],
+        correctIndex: 0,
+      },
+      {
+        roundIndex: 1,
+        title: 'Morceau 2',
+        options: ['Morceau 2', 'Leurre partagé', 'C', 'D'],
+        correctIndex: 0,
+      },
+      {
+        roundIndex: 2,
+        title: 'Morceau 3',
+        options: ['Morceau 3', 'E', 'F', 'G'],
+        correctIndex: 0,
+      },
+    ]);
+    // Remplacer la manche 2 elle-même reste autorisé (elle est exclue du compteur).
+    expect(
+      registry.findRoundConflict(
+        {
+          title: 'Morceau 2',
+          options: ['Morceau 2', 'Leurre partagé', 'C', 'D'],
+          correctIndex: 0,
+        },
+        { excludeRoundIndex: 1 },
+      ),
+    ).toBeNull();
+    // Remplacer la manche 3 par ce leurre ferait une 3e occurrence : refusé.
+    expect(
+      registry.findRoundConflict(
+        {
+          title: 'Morceau 3',
+          options: ['Morceau 3', 'Leurre partagé', 'F', 'G'],
+          correctIndex: 0,
+        },
+        { excludeRoundIndex: 2 },
+      ),
+    ).toMatchObject({ limitExceeded: true, conflictReason: 'option_limit' });
   });
 });
