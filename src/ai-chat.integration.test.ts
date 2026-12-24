@@ -799,7 +799,7 @@ describe('Chat IA — variantes réalistes de réponse LLM', () => {
           previewArtist: 'Toby Fox',
           answerLabel: 'Toby Fox — Megalovania',
           question: 'Quel est ce morceau ?',
-          options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+          options: ['Undertale', 'Minecraft', 'Doom', 'The Legend of Zelda'],
           correctIndex: 0,
         }),
       ],
@@ -823,7 +823,7 @@ describe('Chat IA — variantes réalistes de réponse LLM', () => {
     });
     expect(body.rounds[1]).toMatchObject({
       question: 'De quel jeu vidéo sorti entre 2000 et 2025 provient ce thème ?',
-      options: ['Undertale', 'Minecraft', 'Halo', 'The Legend of Zelda'],
+      options: ['Undertale', 'Minecraft', 'Doom', 'The Legend of Zelda'],
       answerLabel: 'Toby Fox — Megalovania',
       previewProviderId: '902',
     });
@@ -957,7 +957,7 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
                 title: 'The Plan (Ludwig Göransson)',
                 artist: 'Tenet',
                 question: 'De quel film provient ce thème ?',
-                options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+                options: ['Tenet', 'Sicario', 'Prisoners', 'Enemy'],
                 correctIndex: 0,
                 answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
               }),
@@ -987,9 +987,9 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
               patch: {
                 options: [
                   "L'Empire contre-attaque — The Imperial March",
-                  'Star Wars, épisode IV : Un nouvel espoir',
-                  'Star Wars, épisode VI : Le Retour du Jedi',
-                  'Rogue One: A Star Wars Story',
+                  'Star Wars, épisode I : La Menace fantôme',
+                  "Star Wars, épisode II : L'Attaque des clones",
+                  'Star Wars, épisode III : La Revanche des Sith',
                 ],
               },
             },
@@ -1059,6 +1059,12 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
   const ownerFilmLabel =
     "Star Wars, épisode V : L'Empire contre-attaque — The Imperial March (John Williams)";
 
+  const filmDecoys: Record<string, string[]> = {
+    '781': ['Inception', 'Interstellar', 'Gladiator'],
+    '782': ['Titanic', 'Dunkerque', 'Memento'],
+    '783': ['Insomnia', 'The Prestige', 'Batman Begins'],
+    '784': ['Dune', 'Blade Runner 2049', 'Soul'],
+  };
   const filmRound = (providerId = '781') =>
     draftRound({
       previewProviderId: providerId,
@@ -1068,9 +1074,7 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
       question: 'De quel film provient cette musique ?',
       options: [
         "L'Empire contre-attaque",
-        'Star Wars, épisode IV : Un nouvel espoir',
-        'Star Wars, épisode VI : Le Retour du Jedi',
-        'Rogue One: A Star Wars Story',
+        ...(filmDecoys[providerId] ?? ['Jaws', 'Rocky', 'Alien']),
       ],
       correctIndex: 0,
     });
@@ -1225,7 +1229,24 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
       draft: {
         title: 'Blindtest science-fiction',
         theme: 'sci-fi',
-        rounds: [filmRound('782'), filmRound('783')],
+        rounds: [
+          filmRound('782'),
+          draftRound({
+            previewProviderId: '783',
+            previewTitle: 'Duel of the Fates',
+            previewArtist: 'John Williams',
+            answerLabel:
+              'Star Wars, épisode I : La Menace fantôme — Duel of the Fates (John Williams)',
+            question: 'De quel film provient cette musique ?',
+            options: [
+              'Star Wars, épisode I : La Menace fantôme',
+              'Insomnia',
+              'The Prestige',
+              'Batman Begins',
+            ],
+            correctIndex: 0,
+          }),
+        ],
       },
     });
     expect(partialRes.status).toBe(200);
@@ -1241,9 +1262,9 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
     ]);
     expect(partial.rounds[1].options).toEqual([
       "L'Empire contre-attaque — The Imperial March",
-      'Star Wars, épisode IV : Un nouvel espoir',
-      'Star Wars, épisode VI : Le Retour du Jedi',
-      'Rogue One: A Star Wars Story',
+      'Star Wars, épisode I : La Menace fantôme',
+      "Star Wars, épisode II : L'Attaque des clones",
+      'Star Wars, épisode III : La Revanche des Sith',
     ]);
     expect(partial.warnings.map((warning: { code: string }) => warning.code)).toEqual(
       expect.arrayContaining(['question_options_incoherence', 'option_format']),
@@ -1306,6 +1327,54 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
       ['Blade Runner 2049', 'Tears in the Rain', 'Hans Zimmer'],
       ['Soul', 'Epiphany', 'Trent Reznor & Atticus Ross'],
     ] as const;
+    const extraFilmTitles = [
+      'Jaws',
+      'Rocky',
+      'Alien',
+      'Aliens',
+      'Brazil',
+      'Heat',
+      'Se7en',
+      'Fargo',
+      'Rashomon',
+      'Vertigo',
+      'Psycho',
+      'Casablanca',
+      'Metropolis',
+      'Ran',
+      'Solaris',
+      'Stalker',
+      'Amélie',
+      'Parasite',
+      'Whiplash',
+      'Drive',
+      'Her',
+      'Joker',
+      'Gravity',
+      'Moon',
+      'Contact',
+      'Predator',
+      'Commando',
+      'Total Recall',
+      'RoboCop',
+      'Terminator',
+      'Terminator 2',
+      'True Lies',
+      'The Matrix',
+      'Avatar',
+      'The Abyss',
+      'Waterworld',
+      'Elysium',
+      'Edge of Tomorrow',
+      'District 9',
+    ];
+    const rogueTenetOptions = ['Tenet', 'Sicario', 'Prisoners', 'Enemy'];
+    const allRoundOptions = [
+      ...films.map(([work]) => work),
+      ...extraFilmTitles,
+      ...rogueTenetOptions,
+    ];
+    expect(new Set(allRoundOptions).size).toBe(allRoundOptions.length);
     const rounds = films.map(([work, track, artist], i) =>
       draftRound({
         previewProviderId: String(800 + i),
@@ -1316,9 +1385,9 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
         question: 'De quel film provient ce thème ?',
         options: [
           work,
-          films[(i + 1) % films.length][0],
-          films[(i + 2) % films.length][0],
-          films[(i + 3) % films.length][0],
+          extraFilmTitles[i * 3]!,
+          extraFilmTitles[i * 3 + 1]!,
+          extraFilmTitles[i * 3 + 2]!,
         ],
         correctIndex: 0,
       }),
@@ -1354,7 +1423,7 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
     });
     expect(body.rounds[12]).toMatchObject({
       question: 'De quel film provient ce thème ?',
-      options: ['Tenet', 'Dunkerque', 'Memento', 'Insomnia'],
+      options: ['Tenet', 'Sicario', 'Prisoners', 'Enemy'],
       correctIndex: 0,
       answerLabel: 'Tenet — The Plan (Ludwig Göransson)',
       previewProvider: 'itunes',
@@ -2046,7 +2115,7 @@ describe('Chat IA — diagnostics structurés, logs corrélés et doublons', () 
       "Le service d'IA n'a pas répondu (réponse vide), réessaie dans un instant.",
     );
     expect(String(body.message)).toContain(`Réf. logs : ${requestId}.`);
-    expect(llmFetch).toHaveBeenCalledTimes(3);
+    expect(llmFetch).toHaveBeenCalledTimes(6);
     expect(JSON.stringify(body)).not.toContain(apiKey);
     const failure = logs.find(
       (entry) => entry.requestId === requestId && entry.event === 'ai_chat_failure',
@@ -2060,8 +2129,8 @@ describe('Chat IA — diagnostics structurés, logs corrélés et doublons', () 
     });
     expect(failure?.details).toMatchObject({
       status: 200,
-      attempt: 3,
-      maxAttempts: 3,
+      attempt: 6,
+      maxAttempts: 6,
       model: 'gpt-diagnostics-test',
       responseModel: 'gpt-reel',
       provider: 'DeepSeek',

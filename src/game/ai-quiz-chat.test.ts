@@ -11,6 +11,7 @@ import {
 import { LLMGenerationError } from './ai-quiz';
 import type { AiChatLogEntry } from './ai-chat-diagnostics';
 import { PreviewService } from './previews';
+import { optionDuplicateKey } from './quiz-options';
 import { ImageResolver, type ImageResolverOptions } from './images';
 
 const ACCEPT_YOUTUBE = {
@@ -878,7 +879,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
               candidate({
                 title: 'Get Lucky',
                 artist: 'Daft Punk feat. Pharrell Williams',
-                options: ['Get Lucky', 'Leurre A', 'Leurre B', 'Leurre C'],
+                options: ['Get Lucky', 'Leurre D', 'Leurre E', 'Leurre F'],
                 answerLabel: 'Daft Punk feat. Pharrell Williams — Get Lucky',
               }),
             ],
@@ -1095,7 +1096,10 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
     expect(result.count).toBe(1);
     expect(result.applied.added).toBe(0);
-    expect(result.skipped[0]).toMatchObject({ reason: 'duplicate' });
+    expect(result.skipped[0]).toMatchObject({
+      reason: 'duplicate_across_quiz',
+      failureCode: 'duplicate_across_quiz',
+    });
     expect(result.changed).toBe(false);
     expect(result.reply).toMatch(/doublon/);
   });
@@ -2308,7 +2312,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       previewArtist: "Martin O'Donnell & Michael Salvatori",
       answerLabel: 'Halo — Halo Theme (Martin O\'Donnell & Michael Salvatori)',
       question: 'Quel est ce morceau ?',
-      options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+      options: ['Halo', 'Destiny', 'The Elder Scrolls', 'Uncharted'],
       correctIndex: 0,
     });
     const filler = (i: number) =>
@@ -2411,7 +2415,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
     expect(result.rounds[2]).toMatchObject({
       question: gameQuestion,
-      options: ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'],
+      options: ['Halo', 'Destiny', 'The Elder Scrolls', 'Uncharted'],
       answerLabel: 'Halo — Halo Theme (Martin O\'Donnell & Michael Salvatori)',
     });
     expect(result.rounds[3]).toEqual(filler(3));
@@ -2682,7 +2686,8 @@ describe('AiQuizChat — édition conversationnelle', () => {
   });
 
   it('reproduit le scénario de la capture : question jeu vidéo + 4 noms de jeux + answerLabel cohérents appliqués au brouillon', async () => {
-    const gameOptions = ['Halo', 'Mass Effect', 'The Elder Scrolls', 'Uncharted'];
+    const gameOptions = ['Halo', 'Destiny', 'Gears of War', 'Forza'];
+    const secondGameOptions = ['Mass Effect', 'Dragon Age', 'Jade Empire', 'KOTOR'];
     const captureRounds = [
       draftRound({
         previewProviderId: '3001',
@@ -2690,7 +2695,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
         previewTitle: 'Halo Theme Mjolnir Mix',
         previewArtist: "Martin O'Donnell & Michael Salvatori",
         answerLabel: "Martin O'Donnell & Michael Salvatori — Halo Theme Mjolnir Mix",
-        options: ['Halo Theme', 'Mass Effect Theme', 'Elder Scrolls Theme', 'Uncharted Theme'],
+        options: ['Halo Theme', 'Elder Scrolls Theme', 'Uncharted Theme', 'Gears of War Theme'],
         correctIndex: 0,
         question: 'Quel est ce morceau ?',
       }),
@@ -2700,7 +2705,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
         previewTitle: 'Mass Effect Theme',
         previewArtist: 'Jack Wall',
         answerLabel: 'Jack Wall — Mass Effect Theme',
-        options: ['Halo Theme', 'Mass Effect Theme', 'Elder Scrolls Theme', 'Uncharted Theme'],
+        options: ['Dragon Age Theme', 'Mass Effect Theme', 'Jade Empire Theme', 'KOTOR Theme'],
         correctIndex: 1,
         question: 'Quel est ce morceau ?',
       }),
@@ -2725,8 +2730,8 @@ describe('AiQuizChat — édition conversationnelle', () => {
             index: 1,
             patch: {
               question: newQuestion,
-              options: gameOptions,
-              correctIndex: 1,
+              options: secondGameOptions,
+              correctIndex: 0,
               answerLabel: 'Mass Effect — Mass Effect Theme (Jack Wall)',
             },
           },
@@ -2768,8 +2773,8 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
     expect(result.rounds[1]).toMatchObject({
       question: newQuestion,
-      options: gameOptions,
-      correctIndex: 1,
+      options: secondGameOptions,
+      correctIndex: 0,
       answerLabel: 'Mass Effect — Mass Effect Theme (Jack Wall)',
       previewProviderId: '3002',
       previewUrl: 'https://audio.test/mass-effect.m4a',
@@ -3102,6 +3107,7 @@ describe('AiQuizChat — manches image sans audio', () => {
       youtubeSearch?: ReturnType<typeof vi.fn>;
       imageResolverOptions?: ImageResolverOptions;
       rng?: () => number;
+      logger?: (entry: AiChatLogEntry) => void;
     } = {},
   ) {
     const previewFetchMock =
@@ -3122,6 +3128,7 @@ describe('AiQuizChat — manches image sans audio', () => {
       previewService,
       youtubeSearch: (overrides.youtubeSearch ?? null) as any,
       imageResolver: makeImageResolver(imageFetch, overrides.imageResolverOptions),
+      logger: overrides.logger,
       maxRetries: 0,
     });
     return { chat, previewFetchMock };
@@ -3871,16 +3878,402 @@ describe('AiQuizChat — manches image sans audio', () => {
     expect(result.reply).toMatch(/Aucune modification effective/);
     expect(result.reply).toMatch(/doublons/);
     expect(result.reply).not.toMatch(/Modifications appliquées/);
-    // Réponse initiale dupliquée puis tentative ciblée de réparation.
-    expect(llmFetch).toHaveBeenCalledTimes(2);
+    // Réponse initiale dupliquée puis 5 tentatives ciblées de réparation (6 appels max).
+    expect(llmFetch).toHaveBeenCalledTimes(6);
     const repairBody = JSON.parse(
-      String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body),
+      String((llmFetch.mock.calls[5] as unknown as [string, RequestInit])[1].body),
     );
     expect(String(repairBody.messages.at(-1).content)).toMatch(/Blue Bird/);
     expect(String(repairBody.messages.at(-1).content)).toMatch(/quasi identiques/);
     // L'update fautif est ignoré avant toute résolution d'image.
     expect(imageFetch).not.toHaveBeenCalled();
     expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('répare un add qui réutilise le titre d’une autre manche (même en variante) avant de l’appliquer', async () => {
+    const blueBirdRound = {
+      youtube: '',
+      image: 'https://images.test/existing.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel est ce morceau ?',
+      options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+      correctIndex: 0,
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+    };
+    const badAdd = imageCandidate({
+      title: 'Take On Me',
+      artist: 'a-ha',
+      question: 'Quel est ce morceau ?',
+      options: ['Take On Me', 'Blue Bird', 'The Sun Always Shines on T.V.', 'Hunting High and Low'],
+      correctIndex: 0,
+      answerLabel: 'a-ha — Take On Me',
+      imageUrl: 'https://images.test/takeonme.png',
+    });
+    const badAddVariant = imageCandidate({
+      title: 'Take On Me',
+      artist: 'a-ha',
+      question: 'Quel est ce morceau ?',
+      options: [
+        'Take On Me',
+        'Blue Bird (Live)',
+        'The Sun Always Shines on T.V.',
+        'Hunting High and Low',
+      ],
+      correctIndex: 0,
+      answerLabel: 'a-ha — Take On Me',
+      imageUrl: 'https://images.test/takeonme.png',
+    });
+    const repairedAdd = imageCandidate({
+      title: 'Take On Me',
+      artist: 'a-ha',
+      question: 'Quel est ce morceau ?',
+      options: [
+        'Take On Me',
+        'The Sun Always Shines on T.V.',
+        'Hunting High and Low',
+        'Stay on These Roads',
+      ],
+      correctIndex: 0,
+      answerLabel: 'a-ha — Take On Me',
+      imageUrl: 'https://images.test/takeonme.png',
+    });
+    const logs: AiChatLogEntry[] = [];
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        llmReply({
+          reply: "J'ai ajouté Take On Me.",
+          operations: [{ op: 'add', rounds: [badAdd] }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        llmReply({
+          reply: "J'ai ajouté Take On Me.",
+          operations: [{ op: 'add', rounds: [badAddVariant] }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        llmReply({
+          reply: "J'ai ajouté Take On Me avec des propositions distinctes.",
+          operations: [{ op: 'add', rounds: [repairedAdd] }],
+        }),
+      );
+    const imageFetch = vi.fn(async () => imageResponse());
+    const { chat, previewFetchMock } = makeChat(llmFetch, imageFetch, {
+      logger: (entry) => logs.push(entry),
+    });
+
+    const result = await chat.chat({
+      message: 'Ajoute Take On Me',
+      draft: emptyDraft([blueBirdRound]),
+    });
+
+    expect(llmFetch).toHaveBeenCalledTimes(3);
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ added: 1, operations: 1 });
+    expect(result.skipped).toEqual([]);
+    expect(result.warnings).toEqual([]);
+    expect(result.rounds).toHaveLength(2);
+    expect(result.rounds[1]).toMatchObject({
+      answerLabel: 'a-ha — Take On Me',
+      options: [
+        'Take On Me',
+        'The Sun Always Shines on T.V.',
+        'Hunting High and Low',
+        'Stay on These Roads',
+      ],
+    });
+    const allOptions = result.rounds.flatMap((round) => round.options);
+    expect(new Set(allOptions.map(optionDuplicateKey)).size).toBe(allOptions.length);
+    for (const callIndex of [1, 2]) {
+      const repairBody = JSON.parse(
+        String((llmFetch.mock.calls[callIndex] as unknown as [string, RequestInit])[1].body),
+      );
+      const repairMessage = String(repairBody.messages.at(-1).content);
+      expect(repairMessage).toContain(
+        'aucun titre ne doit pas réapparaître dans une autre manche, même comme mauvaise proposition ; chaque proposition de tout le quiz doit être unique',
+      );
+      expect(repairMessage).toMatch(/Blue Bird/);
+      expect(repairMessage).toMatch(/manche 1 « Blue Bird »/);
+      expect(repairMessage).toMatch(/quasi identiques/);
+    }
+    const attemptLogs = logs.filter((entry) => entry.code === 'duplicate_across_quiz_repair_attempt');
+    expect(attemptLogs).toHaveLength(2);
+    expect(attemptLogs[0]?.details).toMatchObject({
+      attempt: 1,
+      maxAttempts: 5,
+      issues: [
+        expect.objectContaining({
+          kind: 'duplicate_across_quiz',
+          conflictText: 'Blue Bird',
+          conflictingText: 'Blue Bird',
+          conflictingKind: 'title',
+          conflictingRoundIndex: 0,
+          conflictingRoundTitle: 'Blue Bird',
+        }),
+      ],
+    });
+    expect(attemptLogs[1]?.details).toMatchObject({ attempt: 2, maxAttempts: 5 });
+    expect(logs.find((entry) => entry.code === 'duplicate_across_quiz_repaired')?.details).toMatchObject({
+      attempts: 2,
+      maxAttempts: 5,
+    });
+    const resultLog = logs.find((entry) => entry.code === 'applied');
+    expect(resultLog?.details).toMatchObject({
+      duplicateRepairAttempts: 2,
+      duplicateRepairExhausted: false,
+    });
+    expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('ignore un add en doublon inter-manches après 5 réparations, avec warning explicite, tout en appliquant les autres opérations', async () => {
+    const blueBirdRound = {
+      youtube: '',
+      image: 'https://images.test/existing.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel est ce morceau ?',
+      options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+      correctIndex: 0,
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+    };
+    const badAdd = imageCandidate({
+      title: 'Ride on Time',
+      artist: 'Tatsuro Yamashita',
+      question: 'Quel est ce morceau ?',
+      options: ['Ride on Time', 'Take On Me', 'Stay With Me', 'Merry-Go-Round'],
+      correctIndex: 0,
+      answerLabel: 'Tatsuro Yamashita — Ride on Time',
+      imageUrl: 'https://images.test/ride.png',
+    });
+    const validUpdate = {
+      op: 'update',
+      index: 0,
+      patch: { question: 'Quelle est cette chanson ?' },
+    };
+    const logs: AiChatLogEntry[] = [];
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai ajouté Ride on Time et reformulé la question.",
+        operations: [{ op: 'add', rounds: [badAdd] }, validUpdate],
+      }),
+    );
+    const imageFetch = vi.fn(async () => imageResponse());
+    const { chat, previewFetchMock } = makeChat(llmFetch, imageFetch, {
+      logger: (entry) => logs.push(entry),
+    });
+
+    const result = await chat.chat({
+      message: 'Ajoute Ride on Time',
+      draft: emptyDraft([blueBirdRound]),
+    });
+
+    expect(llmFetch).toHaveBeenCalledTimes(6);
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ added: 0, updated: 1, operations: 2 });
+    expect(result.rounds).toHaveLength(1);
+    expect(result.rounds[0]).toMatchObject({
+      question: 'Quelle est cette chanson ?',
+      options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+    });
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Ride on Time',
+        reason: 'duplicate_across_quiz',
+        failureCode: 'duplicate_across_quiz',
+        roundIndex: 1,
+        conflictRoundIndex: 0,
+        conflictRoundTitle: 'Blue Bird',
+        conflictText: 'Ride on Time',
+        conflictKind: 'option',
+      }),
+    ]);
+    expect(result.skipped[0]!.detail).toMatch(/manche 1 « Blue Bird »/);
+    expect(result.warnings).toEqual([
+      expect.objectContaining({
+        code: 'duplicate_across_quiz',
+        operation: 'add',
+        operationIndex: 0,
+        roundIndex: 1,
+        conflictRoundIndex: 0,
+        conflictRoundTitle: 'Blue Bird',
+        conflictText: 'Ride on Time',
+        conflictKind: 'option',
+      }),
+    ]);
+    expect(result.reply).toMatch(/doublon/i);
+    expect(imageFetch).not.toHaveBeenCalled();
+    expect(previewFetchMock).not.toHaveBeenCalled();
+
+    const attemptLogs = logs.filter((entry) => entry.code === 'duplicate_across_quiz_repair_attempt');
+    expect(attemptLogs).toHaveLength(5);
+    expect(attemptLogs.map((entry) => entry.details?.attempt)).toEqual([1, 2, 3, 4, 5]);
+    for (const attemptLog of attemptLogs) {
+      expect(attemptLog.details).toMatchObject({ maxAttempts: 5 });
+    }
+    const failureLog = logs.find((entry) => entry.code === 'duplicate_across_quiz_repair_failed');
+    expect(failureLog?.details).toMatchObject({
+      attempts: 5,
+      maxAttempts: 5,
+      initialIssueCount: 1,
+    });
+    const skippedLog = logs.find((entry) => entry.code === 'skipped_duplicate_across_quiz');
+    expect(skippedLog).toMatchObject({
+      event: 'ai_chat_failure',
+      level: 'warn',
+      failureType: 'duplicate',
+      details: expect.objectContaining({
+        reason: 'duplicate_across_quiz',
+        failureCode: 'duplicate_across_quiz',
+        conflictRoundIndex: 0,
+        conflictRoundTitle: 'Blue Bird',
+        conflictText: 'Ride on Time',
+        conflictKind: 'option',
+      }),
+    });
+    const resultLog = logs.find((entry) => entry.code === 'applied');
+    expect(resultLog?.details).toMatchObject({
+      duplicateRepairAttempts: 5,
+      duplicateRepairExhausted: true,
+    });
+  });
+
+  it('simule séquentiellement remove puis add pour autoriser un titre libéré', async () => {
+    const blueBirdRound = {
+      youtube: '',
+      image: 'https://images.test/existing.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel est ce morceau ?',
+      options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+      correctIndex: 0,
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+    };
+    const takeOnMeRound = {
+      youtube: '',
+      image: 'https://images.test/takeonme-existing.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel est ce morceau ?',
+      options: [
+        'Take On Me',
+        'The Sun Always Shines on T.V.',
+        'Hunting High and Low',
+        'Stay on These Roads',
+      ],
+      correctIndex: 0,
+      answerLabel: 'a-ha — Take On Me',
+    };
+    const reAddedRound = imageCandidate({
+      title: 'Blue Bird',
+      artist: 'Toshiki Kadomatsu',
+      question: 'Quel est ce morceau ?',
+      options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+      correctIndex: 0,
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+      imageUrl: 'https://images.test/new-bluebird.png',
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai retiré Blue Bird puis l'ai rajouté.",
+        operations: [
+          { op: 'remove', index: 0 },
+          { op: 'add', rounds: [reAddedRound] },
+        ],
+      }),
+    );
+    const imageFetch = vi.fn(async () => imageResponse());
+    const { chat } = makeChat(llmFetch, imageFetch);
+
+    const result = await chat.chat({
+      message: 'Retire Blue Bird puis remets-le à la fin',
+      draft: emptyDraft([blueBirdRound, takeOnMeRound]),
+    });
+
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ removed: 1, added: 1, operations: 2 });
+    expect(result.skipped).toEqual([]);
+    expect(result.warnings).toEqual([]);
+    expect(result.rounds).toHaveLength(2);
+    expect(result.rounds[0]).toMatchObject({
+      answerLabel: 'a-ha — Take On Me',
+      image: 'https://images.test/takeonme-existing.png',
+    });
+    expect(result.rounds[1]).toMatchObject({
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+      image: 'https://images.test/new-bluebird.png',
+    });
+  });
+
+  it('simule séquentiellement dedupe puis add pour libérer les options d’une manche retirée', async () => {
+    const keptRound = {
+      youtube: '',
+      image: 'https://images.test/existing.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel est ce morceau ?',
+      options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+      correctIndex: 0,
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+    };
+    const duplicateRound = {
+      ...keptRound,
+      image: 'https://images.test/duplicate.png',
+      options: ['Blue Bird', 'Windy Summer', "Love Talkin'", 'Dance Dance Dance'],
+    };
+    const addedRound = imageCandidate({
+      title: 'Take On Me',
+      artist: 'a-ha',
+      question: 'Quel est ce morceau ?',
+      options: [
+        'Take On Me',
+        'Windy Summer',
+        'The Sun Always Shines on T.V.',
+        'Hunting High and Low',
+      ],
+      correctIndex: 0,
+      answerLabel: 'a-ha — Take On Me',
+      imageUrl: 'https://images.test/takeonme.png',
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai dédupliqué puis ajouté Take On Me.",
+        operations: [
+          { op: 'dedupe' },
+          { op: 'add', rounds: [addedRound] },
+        ],
+      }),
+    );
+    const imageFetch = vi.fn(async () => imageResponse());
+    const { chat } = makeChat(llmFetch, imageFetch);
+
+    const result = await chat.chat({
+      message: 'Supprime les doublons puis ajoute Take On Me',
+      draft: emptyDraft([keptRound, duplicateRound]),
+    });
+
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ removed: 1, added: 1, operations: 2 });
+    expect(result.skipped).toEqual([]);
+    expect(result.warnings).toEqual([]);
+    expect(result.rounds).toHaveLength(2);
+    expect(result.rounds[0]).toMatchObject({
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+      options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+    });
+    expect(result.rounds[1]).toMatchObject({
+      answerLabel: 'a-ha — Take On Me',
+      options: [
+        'Take On Me',
+        'Windy Summer',
+        'The Sun Always Shines on T.V.',
+        'Hunting High and Low',
+      ],
+    });
   });
 
   it('adopte la réponse réparée du LLM quand elle remplace les propositions dupliquées par 4 options distinctes', async () => {
