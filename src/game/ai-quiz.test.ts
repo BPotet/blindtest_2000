@@ -5,6 +5,10 @@ import {
   NoRoundsGeneratedError,
   resolveAiGenerationConfig,
   previewMatchesCandidate,
+  parseReferenceSongInput,
+  resolveReferenceSong,
+  isReferenceSongCandidate,
+  createAiQuizConsoleLogger,
   normalizeOptionsTitlesOnly,
   parseCandidateRound,
   parseLlmResponse,
@@ -14,6 +18,8 @@ import {
   AI_MAX_CANDIDATES,
   SYSTEM_PROMPT,
   IMAGE_SYSTEM_PROMPT,
+  SONG_MODE_PROMPT,
+  type QuizGenerationLogEntry,
 } from './ai-quiz';
 import { PreviewService } from './previews';
 import { ImageResolver } from './images';
@@ -113,6 +119,7 @@ function makeGenerator(
     timeoutMs?: number;
     imageResolver?: ImageResolver;
     youtubeValidator?: YouTubeValidator;
+    logger?: (entry: QuizGenerationLogEntry) => void;
   } = {},
 ) {
   const previewService = new PreviewService({
@@ -132,6 +139,7 @@ function makeGenerator(
     retryDelayMs: 0,
     timeoutMs: opts.timeoutMs ?? 5000,
     imageResolver: opts.imageResolver,
+    logger: opts.logger,
   });
 }
 
@@ -1474,4 +1482,556 @@ describe('Prompts IA — compatibilité QCM, mode écrit et déroulement auto', 
     expect(IMAGE_SYSTEM_PROMPT).toMatch(/answerLabel/);
     expect(IMAGE_SYSTEM_PROMPT).toMatch(/Une seule réponse doit être possible/i);
   });
+
+  it('le prompt système du mode chanson ajoute une guidance dédiée sans modifier le prompt thème', () => {
+    expect(SONG_MODE_PROMPT).toMatch(/MODE CHANSON DE RÉFÉRENCE/);
+    expect(SONG_MODE_PROMPT).toMatch(/Ne propose jamais la chanson de référence/);
+    expect(SONG_MODE_PROMPT).toMatch(/titres et noms d'artistes exacts/i);
+    expect(SYSTEM_PROMPT).not.toMatch(/MODE CHANSON DE RÉFÉRENCE/);
+  });
 });
+
+function customPreviewFetch(
+  handler: (provider: 'itunes' | 'deezer', query: string) => unknown[],
+) {
+  return vi.fn(async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.hostname.includes('itunes.apple.com')) {
+      return jsonResponse({ results: handler('itunes', url.searchParams.get('term') ?? '') });
+    }
+    if (url.hostname.includes('api.deezer.com')) {
+      return jsonResponse({ data: handler('deezer', url.searchParams.get('q') ?? '') });
+    }
+    throw new Error(`URL inattendue : ${url}`);
+  });
+}
+
+function makeCustomPreviewGenerator(
+  llmFetch: ReturnType<typeof vi.fn>,
+  previewFetchFn: ReturnType<typeof vi.fn>,
+  opts: {
+    maxLlmCalls?: number;
+    logger?: (entry: QuizGenerationLogEntry) => void;
+  } = {},
+) {
+  const previewService = new PreviewService({
+    fetchFn: previewFetchFn as unknown as typeof fetch,
+    cacheTtlMs: 0,
+  });
+  return new QuizGenerator({
+    youtubeValidator: ACCEPT_YOUTUBE,
+    apiKey: 'sk-test-secret',
+    model: 'modele-test',
+    baseUrl: 'https://llm.test/v1',
+    fetchFn: llmFetch as unknown as typeof fetch,
+    previewService,
+    youtubeSearch: null,
+    maxLlmCalls: opts.maxLlmCalls,
+    maxRetries: 0,
+    retryDelayMs: 0,
+    timeoutMs: 5000,
+    logger: opts.logger,
+  });
+}
+
+function songCandidate(title: string, artist: string, overrides: Record<string, unknown> = {}) {
+  return candidate({
+    title,
+    artist,
+    options: [title, 'Leurre A', 'Leurre B', 'Leurre C'],
+    correctIndex: 0,
+    answerLabel: `${artist} — ${title}`,
+    ...overrides,
+  });
+}
+
+describe('Mode chanson de référence — parsing et résolution catalogue', () => {
+  it('parse le format « Titre — Artiste » dans les deux ordres et « par/by »', () => {
+    expect(parseReferenceSongInput('Take On Me — a-ha')).toEqual([
+      { title: 'Take On Me', artist: 'a-ha' },
+      { title: 'a-ha', artist: 'Take On Me' },
+    ]);
+    expect(parseReferenceSongInput('Queen - Bohemian Rhapsody')).toEqual([
+      { title: 'Queen', artist: 'Bohemian Rhapsody' },
+      { title: 'Bohemian Rhapsody', artist: 'Queen' },
+    ]);
+    expect(parseReferenceSongInput('Bohemian Rhapsody par Queen')).toEqual([
+      { title: 'Bohemian Rhapsody', artist: 'Queen' },
+      { title: 'Queen', artist: 'Bohemian Rhapsody' },
+    ]);
+    expect(parseReferenceSongInput('Bohemian Rhapsody by Queen')[0]).toEqual({
+      title: 'Bohemian Rhapsody',
+      artist: 'Queen',
+    });
+    expect(parseReferenceSongInput('Tubes pop des années 80')).toEqual([]);
+    expect(parseReferenceSongInput('   ')).toEqual([]);
+  });
+
+  it('résout la chanson de référence avec ses métadonnées catalogue', async () => {
+    const previewFetchFn = customPreviewFetch((provider) => {
+      if (provider !== 'itunes') return [];
+      return [
+        itunesTrack({
+          primaryGenreName: 'Rock',
+          releaseDate: '1975-10-31T07:00:00Z',
+        }),
+      ];
+    });
+    const service = new PreviewService({ fetchFn: previewFetchFn as unknown as typeof fetch });
+    const ref = await resolveReferenceSong('Bohemian Rhapsody — Queen', service);
+    expect(ref).toMatchObject({
+      resolved: true,
+      title: 'Bohemian Rhapsody',
+      artist: 'Queen',
+      album: 'A Night At The Opera',
+      genre: 'Rock',
+      year: 1975,
+      provider: 'itunes',
+      providerId: '111',
+    });
+  });
+
+  it('retente le titre seul puis Deezer quand la saisie complète ne correspond à rien', async () => {
+    const search = vi.fn(
+      async (
+        query: string,
+        _limit?: number,
+        opts?: { provider?: 'itunes' | 'deezer' },
+      ) => {
+        if (opts?.provider === 'deezer' && query === 'Bohemian Rhapsody') {
+          return [
+            {
+              provider: 'deezer',
+              providerId: '4091937401',
+              title: 'Bohemian Rhapsody',
+              artist: 'Queen',
+              previewUrl: 'https://cdn.test/preview.mp3',
+            },
+          ];
+        }
+        return [];
+      },
+    );
+    const ref = await resolveReferenceSong(
+      'Bohemian Rhapsody — Queen',
+      { search } as unknown as PreviewService,
+    );
+    expect(ref).toMatchObject({
+      resolved: true,
+      title: 'Bohemian Rhapsody',
+      artist: 'Queen',
+      provider: 'deezer',
+    });
+    expect(search).toHaveBeenCalledWith('Bohemian Rhapsody — Queen', 5, {});
+    expect(search).toHaveBeenCalledWith('Bohemian Rhapsody — Queen', 5, { provider: 'deezer' });
+    expect(search).toHaveBeenCalledWith('Bohemian Rhapsody', 5, { provider: 'deezer' });
+  });
+
+  it('ne lève jamais et renvoie la saisie parsée si le catalogue échoue ou ne trouve rien', async () => {
+    const empty = new PreviewService({
+      fetchFn: customPreviewFetch(() => []) as unknown as typeof fetch,
+    });
+    const unresolved = await resolveReferenceSong('Take On Me — a-ha', empty);
+    expect(unresolved).toMatchObject({
+      resolved: false,
+      input: 'Take On Me — a-ha',
+      title: 'Take On Me',
+      artist: 'a-ha',
+    });
+
+    const failing = {
+      search: vi.fn(async () => {
+        throw new Error('catalogue indisponible');
+      }),
+    } as unknown as PreviewService;
+    const failed = await resolveReferenceSong('Take On Me — a-ha', failing);
+    expect(failed.resolved).toBe(false);
+    expect(failed.resolutionError).toContain('catalogue indisponible');
+  });
+
+  it('rapproche artistes/titres avec variantes (The Beatles, AC/DC, parenthèses)', () => {
+    expect(
+      previewMatchesCandidate(
+        { title: 'Let It Be', artist: 'The Beatles' },
+        { title: 'Let It Be', artist: 'Beatles' },
+      ),
+    ).toBe(true);
+    expect(
+      previewMatchesCandidate(
+        { title: 'Highway to Hell', artist: 'AC/DC' },
+        { title: 'Highway to Hell', artist: 'ACDC' },
+      ),
+    ).toBe(true);
+    expect(
+      previewMatchesCandidate(
+        { title: 'The Plan (Ludwig Göransson)', artist: 'Ludwig Göransson' },
+        { title: 'The Plan', artist: 'Ludwig Göransson' },
+      ),
+    ).toBe(true);
+    expect(
+      previewMatchesCandidate(
+        { title: 'Bohemian Rhapsody', artist: 'Queen' },
+        { title: 'Bohemian Rhapsody', artist: 'Other Band' },
+      ),
+    ).toBe(false);
+  });
+
+  it('détecte le candidat qui reprend la chanson de référence', () => {
+    const ref = {
+      input: 'Bohemian Rhapsody — Queen',
+      title: 'Bohemian Rhapsody',
+      artist: 'Queen',
+      resolved: true,
+    };
+    expect(
+      isReferenceSongCandidate({ title: 'Bohemian Rhapsody', artist: 'Queen' }, ref),
+    ).toBe(true);
+    expect(
+      isReferenceSongCandidate(
+        { title: 'Bohemian Rhapsody (Remastered)', artist: 'Queen' },
+        ref,
+      ),
+    ).toBe(true);
+    expect(
+      isReferenceSongCandidate({ title: 'Somebody To Love', artist: 'Queen' }, ref),
+    ).toBe(false);
+  });
+});
+
+describe('Mode chanson de référence — génération', () => {
+  it('envoie la référence résolue au LLM et ajoute la guidance système', async () => {
+    const previewFetchFn = customPreviewFetch((provider, query) => {
+      if (provider !== 'itunes') return [];
+      const q = query.toLowerCase();
+      if (q.includes('bohemian')) {
+        return [
+          itunesTrack({
+            primaryGenreName: 'Rock',
+            releaseDate: '1975-10-31T07:00:00Z',
+          }),
+        ];
+      }
+      if (q.includes('somebody to love')) {
+        return [
+          itunesTrack({
+            trackId: 222,
+            trackName: 'Somebody To Love',
+            artistName: 'Queen',
+            previewUrl: 'https://audio.test/somebody.m4a',
+          }),
+        ];
+      }
+      return [];
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply(envelope([songCandidate('Somebody To Love', 'Queen')], 'Spécial Queen')),
+    );
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn);
+
+    const result = await generator.generate({
+      theme: 'Bohemian Rhapsody — Queen',
+      mode: 'song',
+      count: 1,
+    });
+    expect(result.rounds).toHaveLength(1);
+    expect(result.rounds[0]).toMatchObject({
+      answerLabel: 'Queen — Somebody To Love',
+      audioSource: 'preview',
+    });
+    const body = JSON.parse(String((llmFetch.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+    expect(String(body.messages[0].content)).toContain(SONG_MODE_PROMPT);
+    const userPrompt = String(body.messages[1].content);
+    expect(userPrompt).toContain('"mode":"song"');
+    expect(userPrompt).toContain('"resolved":true');
+    expect(userPrompt).toContain('"title":"Bohemian Rhapsody"');
+    expect(userPrompt).toContain('"artist":"Queen"');
+    expect(userPrompt).toContain('"genre":"Rock"');
+    expect(userPrompt).toContain('"year":1975');
+    expect(userPrompt).toContain('"album":"A Night At The Opera"');
+  });
+
+  it('écarte la chanson de référence des manches avec la raison reference_excluded', async () => {
+    const previewFetchFn = customPreviewFetch((provider, query) => {
+      if (provider !== 'itunes') return [];
+      const q = query.toLowerCase();
+      if (q.includes('bohemian')) return [itunesTrack()];
+      if (q.includes('somebody to love')) {
+        return [
+          itunesTrack({
+            trackId: 222,
+            trackName: 'Somebody To Love',
+            artistName: 'Queen',
+            previewUrl: 'https://audio.test/somebody.m4a',
+          }),
+        ];
+      }
+      return [];
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          songCandidate('Bohemian Rhapsody', 'Queen'),
+          songCandidate('Somebody To Love', 'Queen'),
+        ]),
+      ),
+    );
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn);
+    const result = await generator.generate({
+      theme: 'Bohemian Rhapsody — Queen',
+      mode: 'song',
+      count: 1,
+    });
+    expect(result.rounds).toHaveLength(1);
+    expect(result.rounds[0].answerLabel).toBe('Queen — Somebody To Love');
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Bohemian Rhapsody',
+        reason: 'reference_excluded',
+      }),
+    ]);
+  });
+
+  it('retente le titre seul quand iTunes renvoie un résultat non pertinent', async () => {
+    const previewFetchFn = customPreviewFetch((provider, query) => {
+      if (provider !== 'itunes') return [];
+      const q = query.toLowerCase();
+      if (q.includes('titre seul') && q.includes('artiste seul')) {
+        return [itunesTrack({ trackId: 7, trackName: 'Résultat Hors Sujet', artistName: 'Autre Artiste' })];
+      }
+      if (q.includes('titre seul')) {
+        return [
+          itunesTrack({
+            trackId: 8,
+            trackName: 'Titre Seul',
+            artistName: 'Artiste Seul',
+            previewUrl: 'https://audio.test/titre-seul.m4a',
+          }),
+        ];
+      }
+      return [];
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply(envelope([songCandidate('Titre Seul', 'Artiste Seul')])),
+    );
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn);
+    const result = await generator.generate({ theme: 'Thème', count: 1 });
+    expect(result.rounds).toHaveLength(1);
+    expect(result.rounds[0]).toMatchObject({
+      answerLabel: 'Artiste Seul — Titre Seul',
+      previewProvider: 'itunes',
+      previewProviderId: '8',
+    });
+    const terms = previewFetchFn.mock.calls
+      .map(([input]) => new URL(String(input)))
+      .filter((url) => url.hostname.includes('itunes.apple.com'))
+      .map((url) => (url.searchParams.get('term') ?? '').toLowerCase());
+    expect(terms).toContain('titre seul');
+  });
+
+  it('force Deezer quand iTunes renvoie des résultats non pertinents pour toutes les variantes', async () => {
+    const previewFetchFn = customPreviewFetch((provider, query) => {
+      if (provider === 'itunes') {
+        return [itunesTrack({ trackId: 9, trackName: 'Résultat Hors Sujet', artistName: 'Autre' })];
+      }
+      if (query.toLowerCase().includes('titre deezer')) {
+        return [
+          deezerTrack({
+            id: 12,
+            title: 'Titre Deezer',
+            artist: { name: 'Artiste Deezer' },
+            preview: 'https://cdnt-preview.dzcdn.net/preview.mp3',
+          }),
+        ];
+      }
+      return [];
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply(envelope([songCandidate('Titre Deezer', 'Artiste Deezer')])),
+    );
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn);
+    const result = await generator.generate({ theme: 'Thème', count: 1 });
+    expect(result.rounds).toHaveLength(1);
+    expect(result.rounds[0]).toMatchObject({
+      answerLabel: 'Artiste Deezer — Titre Deezer',
+      previewProvider: 'deezer',
+      previewProviderId: '12',
+    });
+    const deezerQueries = previewFetchFn.mock.calls
+      .map(([input]) => new URL(String(input)))
+      .filter((url) => url.hostname.includes('api.deezer.com'))
+      .map((url) => url.searchParams.get('q'));
+    expect(deezerQueries.length).toBeGreaterThan(0);
+  });
+
+  it('accorde à la chanson un budget LLM supérieur au mode thème', async () => {
+    const unknown = unknownCandidate();
+    const themeFetch = vi.fn(async () => llmReply(envelope([unknown])));
+    const themeGenerator = makeGenerator(themeFetch, { previews: {}, maxLlmCalls: undefined });
+    await expect(themeGenerator.generate({ theme: 'Mix', count: 1 })).rejects.toBeInstanceOf(
+      NoRoundsGeneratedError,
+    );
+    const themeCalls = themeFetch.mock.calls.length;
+
+    const songFetch = vi.fn(async () => llmReply(envelope([unknown])));
+    const songGenerator = makeGenerator(songFetch, { previews: {}, maxLlmCalls: undefined });
+    await expect(
+      songGenerator.generate({ theme: 'Bohemian Rhapsody — Queen', mode: 'song', count: 1 }),
+    ).rejects.toBeInstanceOf(NoRoundsGeneratedError);
+    expect(themeCalls).toBe(2);
+    expect(songFetch).toHaveBeenCalledTimes(themeCalls + 1);
+  });
+
+  it('retente un lot au JSON invalide ou au schéma hors contrat puis réussit', async () => {
+    const previewFetchFn = customPreviewFetch((provider, query) => {
+      if (provider !== 'itunes') return [];
+      const q = query.toLowerCase();
+      if (q.includes('bohemian')) return [itunesTrack()];
+      if (q.includes('somebody to love')) {
+        return [
+          itunesTrack({
+            trackId: 222,
+            trackName: 'Somebody To Love',
+            artistName: 'Queen',
+            previewUrl: 'https://audio.test/somebody.m4a',
+          }),
+        ];
+      }
+      return [];
+    });
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(rawLlmReply('{"title":"tronque'))
+      .mockResolvedValueOnce(rawLlmReply(JSON.stringify({ title: 'sans rounds' })))
+      .mockResolvedValueOnce(llmReply(envelope([songCandidate('Somebody To Love', 'Queen')])));
+    const logs: QuizGenerationLogEntry[] = [];
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn, {
+      maxLlmCalls: 3,
+      logger: (entry) => logs.push(entry),
+    });
+    const result = await generator.generate({
+      theme: 'Bohemian Rhapsody — Queen',
+      mode: 'song',
+      count: 1,
+    });
+    expect(result.rounds).toHaveLength(1);
+    expect(llmFetch).toHaveBeenCalledTimes(3);
+    const second = JSON.parse(String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body));
+    expect(String(second.messages[1].content)).toContain('Rappel de la tentative précédente');
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      event: 'ai_quiz_generation',
+      level: 'info',
+      mode: 'song',
+      mediaMode: 'audio',
+      count: 1,
+      llmCalls: 3,
+    });
+  });
+
+  it('renvoie une erreur 422 enrichie avec le bilan des raisons et l indice de format', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          songCandidate('Inconnu', 'Personne'),
+        ]),
+      ),
+    );
+    const generator = makeGenerator(llmFetch, {
+      previews: {},
+      maxLlmCalls: 1,
+    });
+    let caught: Error | undefined;
+    try {
+      await generator.generate({ theme: 'Bohemian Rhapsody — Queen', mode: 'song', count: 1 });
+    } catch (err) {
+      caught = err as Error;
+    }
+    expect(caught).toBeInstanceOf(NoRoundsGeneratedError);
+    expect(caught?.message).toContain("Aucun morceau n'a pu être associé à un extrait audio vérifié.");
+    expect(caught?.message).toContain('Bilan des candidats écartés');
+    expect(caught?.message).toContain('format « Titre — Artiste »');
+    expect(
+      (caught as NoRoundsGeneratedError).skipped.map((s) => s.reason),
+    ).toContain('no_audio_source');
+  });
+
+  it('journalise les métadonnées bornées en mode chanson et les échecs sans secret', async () => {
+    const previewFetchFn = customPreviewFetch((provider, query) => {
+      if (provider !== 'itunes') return [];
+      const q = query.toLowerCase();
+      if (q.includes('bohemian')) return [itunesTrack({ primaryGenreName: 'Rock', releaseDate: '1975-10-31T07:00:00Z' })];
+      if (q.includes('somebody to love')) {
+        return [
+          itunesTrack({
+            trackId: 222,
+            trackName: 'Somebody To Love',
+            artistName: 'Queen',
+            previewUrl: 'https://audio.test/somebody.m4a',
+          }),
+        ];
+      }
+      return [];
+    });
+    const logs: QuizGenerationLogEntry[] = [];
+    const okFetch = vi.fn(async () => llmReply(envelope([songCandidate('Somebody To Love', 'Queen')])));
+    const generator = makeCustomPreviewGenerator(okFetch, previewFetchFn, {
+      logger: (entry) => logs.push(entry),
+    });
+    await generator.generate({ theme: 'Bohemian Rhapsody — Queen', mode: 'song', count: 1 });
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      event: 'ai_quiz_generation',
+      mode: 'song',
+      reference: {
+        resolved: true,
+        title: 'Bohemian Rhapsody',
+        artist: 'Queen',
+        genre: 'Rock',
+        year: 1975,
+        provider: 'itunes',
+      },
+      sources: { preview: 1, youtube: 0 },
+    });
+    expect(JSON.stringify(logs)).not.toContain('sk-test-secret');
+
+    const errorLogs: QuizGenerationLogEntry[] = [];
+    const failFetch = vi.fn(async () => jsonResponse({ error: 'unauthorized' }, 401));
+    const failing = makeCustomPreviewGenerator(failFetch, previewFetchFn, {
+      logger: (entry) => errorLogs.push(entry),
+    });
+    await expect(
+      failing.generate({ theme: 'Bohemian Rhapsody — Queen', mode: 'song', count: 1 }),
+    ).rejects.toBeInstanceOf(LLMGenerationError);
+    expect(errorLogs).toHaveLength(1);
+    expect(errorLogs[0]).toMatchObject({
+      level: 'error',
+      code: 'http_401',
+      llmCalls: 1,
+    });
+    expect(JSON.stringify(errorLogs)).not.toContain('sk-test-secret');
+  });
+
+  it('le logger console préfixe [ai-quiz] et masque les secrets', () => {
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const logger = createAiQuizConsoleLogger();
+    logger({
+      event: 'ai_quiz_generation',
+      level: 'info',
+      message: 'Bearer sk-super-secret-token',
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    const line = String(spy.mock.calls[0][0]);
+    expect(line).toContain('[ai-quiz]');
+    expect(line).not.toContain('sk-super-secret-token');
+    spy.mockRestore();
+  });
+});
+
+function unknownCandidate() {
+  return candidate({
+    title: 'Inconnu',
+    artist: 'Nobody',
+    options: ['Inconnu', 'A', 'B', 'C'],
+    answerLabel: 'Nobody — Inconnu',
+  });
+}

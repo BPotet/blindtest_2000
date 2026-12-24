@@ -24,7 +24,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function itunesTrack() {
+function itunesTrack(overrides: Record<string, unknown> = {}) {
   return {
     wrapperType: 'track',
     kind: 'song',
@@ -35,6 +35,9 @@ function itunesTrack() {
     artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/abc/100x100bb.jpg',
     previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a',
     trackTimeMillis: 355000,
+    primaryGenreName: 'Rock',
+    releaseDate: '1975-10-31T07:00:00Z',
+    ...overrides,
   };
 }
 
@@ -199,7 +202,14 @@ describe('Génération IA — serveur configuré', () => {
   let server: BuiltServer;
   let port: number;
   let cookie: string;
-  let llmMode: 'success' | 'unauthorized' | 'no_rounds' | 'image_success' | 'image_unavailable';
+  let llmMode:
+    | 'success'
+    | 'unauthorized'
+    | 'no_rounds'
+    | 'image_success'
+    | 'image_unavailable'
+    | 'song_success'
+    | 'song_only_reference';
   const llmFetch = vi.fn();
   const youtubeSearch = vi.fn();
   const previewFetch = vi.fn();
@@ -211,7 +221,21 @@ describe('Génération IA — serveur configuré', () => {
       const url = String(input);
       const decoded = decodeURIComponent(url);
       if (decoded.includes('itunes.apple.com/search')) {
-        return jsonResponse({ results: decoded.toLowerCase().includes('bohemian') ? [itunesTrack()] : [] });
+        const lower = decoded.toLowerCase();
+        if (lower.includes('bohemian')) return jsonResponse({ results: [itunesTrack()] });
+        if (lower.includes('somebody to love')) {
+          return jsonResponse({
+            results: [
+              itunesTrack({
+                trackId: 222,
+                trackName: 'Somebody To Love',
+                artistName: 'Queen',
+                previewUrl: 'https://audio-ssl.itunes.apple.com/somebody.m4a',
+              }),
+            ],
+          });
+        }
+        return jsonResponse({ results: [] });
       }
       if (decoded.includes('deezer.com/search')) {
         return jsonResponse({ data: [] });
@@ -244,6 +268,25 @@ describe('Génération IA — serveur configuré', () => {
         return jsonResponse(
           llmEnvelope([imageCandidate({ imageUrl: 'http://127.0.0.1/secret.png' })], 'Monuments'),
         );
+      }
+      if (llmMode === 'song_success') {
+        return jsonResponse(
+          llmEnvelope(
+            [
+              candidate(),
+              candidate({
+                title: 'Somebody To Love',
+                artist: 'Queen',
+                options: ['Somebody To Love', 'We Will Rock You', "Don't Stop Me Now", 'Under Pressure'],
+                answerLabel: 'Queen — Somebody To Love',
+              }),
+            ],
+            'Spécial Queen',
+          ),
+        );
+      }
+      if (llmMode === 'song_only_reference') {
+        return jsonResponse(llmEnvelope([candidate()], 'Spécial Queen'));
       }
       return jsonResponse(llmEnvelope([candidate(), takeOnMe]));
     });
@@ -445,6 +488,179 @@ describe('Génération IA — serveur configuré', () => {
     expect(body.rounds).toBeUndefined();
   });
 
+});
+
+describe('Génération IA — mode chanson de référence', () => {
+  let server: BuiltServer;
+  let port: number;
+  let cookie: string;
+  let llmMode: 'song_success' | 'song_only_reference' | 'no_rounds';
+  const llmFetch = vi.fn();
+  const previewFetch = vi.fn();
+  const youtubeSearch = vi.fn(async () => []);
+
+  beforeAll(async () => {
+    previewFetch.mockImplementation(async (input: string | URL | Request) => {
+      const url = String(input);
+      const decoded = decodeURIComponent(url.replace(/\+/g, ' ')).toLowerCase();
+      if (decoded.includes('itunes.apple.com/search')) {
+        if (decoded.includes('bohemian')) return jsonResponse({ results: [itunesTrack()] });
+        if (decoded.includes('somebody to love')) {
+          return jsonResponse({
+            results: [
+              itunesTrack({
+                trackId: 222,
+                trackName: 'Somebody To Love',
+                artistName: 'Queen',
+                previewUrl: 'https://audio-ssl.itunes.apple.com/somebody.m4a',
+              }),
+            ],
+          });
+        }
+        return jsonResponse({ results: [] });
+      }
+      if (decoded.includes('deezer.com/search')) return jsonResponse({ data: [] });
+      throw new Error(`URL de preview inattendue : ${url}`);
+    });
+    llmFetch.mockImplementation(async () => {
+      if (llmMode === 'song_only_reference') {
+        return jsonResponse(llmEnvelope([candidate()], 'Spécial Queen'));
+      }
+      if (llmMode === 'no_rounds') {
+        return jsonResponse(llmEnvelope([unknownTrack]));
+      }
+      return jsonResponse(
+        llmEnvelope(
+          [
+            candidate(),
+            candidate({
+              title: 'Somebody To Love',
+              artist: 'Queen',
+              options: ['Somebody To Love', 'We Will Rock You', "Don't Stop Me Now", 'Under Pressure'],
+              answerLabel: 'Queen — Somebody To Love',
+            }),
+          ],
+          'Spécial Queen',
+        ),
+      );
+    });
+    const previewService = new PreviewService({
+      fetchFn: previewFetch as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    server = buildServer({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      authConfig,
+      openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
+      openAiModel: 'gpt-test',
+      openAiBaseUrl: 'https://llm.example/v1',
+      llmFetch: llmFetch as unknown as typeof fetch,
+      youtubeSearch,
+      previewService,
+    });
+    await server.quizRepo.upsertUser('admin', hashPassword('admin'));
+    await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
+    port = (server.httpServer.address() as AddressInfo).port;
+    cookie = await login(port);
+  });
+
+  beforeEach(() => {
+    llmMode = 'song_success';
+    llmFetch.mockClear();
+    previewFetch.mockClear();
+    youtubeSearch.mockClear();
+  });
+
+  afterAll(async () => {
+    server.io.close();
+    await new Promise<void>((resolve) => server.httpServer.close(() => resolve()));
+  });
+
+  const generate = (body: unknown) =>
+    fetch(`http://localhost:${port}/api/quizzes/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify(body),
+    });
+
+  it('résout la chanson de référence, l envoie au LLM et l exclut des manches', async () => {
+    const res = await generate({
+      theme: 'Bohemian Rhapsody — Queen',
+      mode: 'song',
+      count: 1,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.mode).toBe('song');
+    expect(body.count).toBe(1);
+    expect(body.rounds).toHaveLength(1);
+    expect(body.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '222',
+      answerLabel: 'Queen — Somebody To Love',
+    });
+    expect(body.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Bohemian Rhapsody',
+        reason: 'reference_excluded',
+      }),
+    ]);
+    const decodedPreviewUrls = previewFetch.mock.calls.map(([input]) =>
+      decodeURIComponent(String(input)).toLowerCase(),
+    );
+    expect(decodedPreviewUrls.some((url) => url.includes('bohemian rhapsody'))).toBe(true);
+
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+    const llmBody = JSON.parse(
+      String((llmFetch.mock.calls[0] as [string, RequestInit])[1].body),
+    );
+    expect(String(llmBody.messages[0].content)).toContain('MODE CHANSON DE RÉFÉRENCE');
+    const userPrompt = String(llmBody.messages[1].content);
+    expect(userPrompt).toContain('"mode":"song"');
+    expect(userPrompt).toContain('"reference":');
+    expect(userPrompt).toContain('"resolved":true');
+    expect(userPrompt).toContain('"title":"Bohemian Rhapsody"');
+    expect(userPrompt).toContain('"artist":"Queen"');
+    expect(userPrompt).toContain('"genre":"Rock"');
+    expect(userPrompt).toContain('"year":1975');
+  });
+
+  it('répond 422 avec un bilan enrichi, l indice de format et un budget LLM supérieur au thème', async () => {
+    llmMode = 'song_only_reference';
+    const songRes = await generate({
+      theme: 'Bohemian Rhapsody — Queen',
+      mode: 'song',
+      count: 1,
+    });
+    expect(songRes.status).toBe(422);
+    const songBody = (await songRes.json()) as any;
+    expect(songBody.error).toBe('no_rounds_generated');
+    expect(String(songBody.message)).toContain('Bilan des candidats écartés');
+    expect(String(songBody.message)).toContain('chanson de référence exclue');
+    expect(songBody.skipped.every((s: any) => s.reason === 'reference_excluded')).toBe(true);
+    expect(llmFetch).toHaveBeenCalledTimes(3);
+
+    llmFetch.mockClear();
+    llmMode = 'no_rounds';
+    const themeRes = await generate({ theme: 'Thème sans audio', count: 1 });
+    expect(themeRes.status).toBe(422);
+    const themeBody = (await themeRes.json()) as any;
+    expect(String(themeBody.message)).toContain('Bilan des candidats écartés');
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('répond 422 avec l indice de format quand la référence n est pas identifiable', async () => {
+    llmMode = 'no_rounds';
+    const res = await generate({
+      theme: 'Chanson Introuvable — Artiste Inconnu',
+      mode: 'song',
+      count: 1,
+    });
+    expect(res.status).toBe(422);
+    const body = (await res.json()) as any;
+    expect(String(body.message)).toContain('format « Titre — Artiste »');
+  });
 });
 
 
