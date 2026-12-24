@@ -116,6 +116,101 @@ sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
   déjà tentés/évités, déduplique entre les lots et exécute au plus le nombre
   d'appels borné proportionné à la demande, sans jamais dépasser 100 manches
 
+### Requirement: Mode chanson de référence fiabilisé (audio)
+En mode `mode: "song"` et `mediaMode: "audio"`, le serveur SHALL identifier la
+chanson de départ via le catalogue d'extraits (`PreviewService`, iTunes
+prioritaire puis Deezer) avant l'appel LLM : il SHALL récupérer si disponibles
+titre, artiste, album, genre et année, en essayant la saisie complète, le titre
+seul puis Deezer explicitement lorsque la recherche complète ne renvoie aucun
+résultat correspondant ; une saisie « Titre — Artiste » (ou ordre inverse,
+« par »/« by ») SHALL être parsée dans les deux sens. La résolution SHALL ne
+jamais lever : en cas d'échec ou d'absence de correspondance, la saisie parsée
+est transmise comme référence non résolue (`resolved: false`) sans bloquer la
+génération. En `mediaMode: "image"`, aucune résolution de chanson ni aucun
+appel preview/YouTube ne SHALL être déclenché, même si `mode` vaut `song`.
+
+Le prompt système audio en mode chanson SHALL ajouter des consignes dédiées
+(guidage par genre/époque/ambiance à partir de la référence, interdiction de
+proposer la chanson de référence elle-même, orthographe exacte des titres et
+artistes pour maximiser les extraits officiels, éviction des faces B obscures
+et des variantes cover/karaoké/remix) sans modifier le prompt du mode thème ni
+celui du mode image. Le prompt utilisateur SHALL inclure la référence résolue
+(titre, artiste, album, genre, année) dans un bloc `reference` et rappeler que
+la chanson de départ ne doit pas figurer parmi les manches. Côté serveur, tout
+candidat correspondant à la chanson de référence SHALL être écarté des manches
+avec la raison `reference_excluded` (et ajouté à la liste `avoid`), même si le
+LLM la propose à nouveau.
+
+La résolution des candidats SHALL être plus robuste : correspondance
+titre/artiste tolérante aux variantes courantes (article initial « The »,
+ponctuation compacte `AC/DC` ↔ `ACDC`, suffixes entre parenthèses du titre),
+et pour les extraits officiels un plan de requêtes borné (requête complète,
+titre seul, puis les mêmes requêtes sur Deezer forcé) afin de contourner les
+résultats iTunes non pertinents mais non vides qui empêchaient le repli
+Deezer. Le mode chanson SHALL disposer d'un appel LLM de réserve supplémentaire
+par rapport au mode thème (budget proportionnel au mode thème + 1, plafonné à
+10, un réglage explicite restant prioritaire). Un lot dont la réponse est du
+JSON invalide/tronqué ou ne respecte pas le schéma SHALL être retenté de façon
+bornée tant que le budget d'appels reste disponible, avec un rappel de tentative
+dans le prompt ; les erreurs HTTP/auth/réseau conservent leur traitement
+existant. Si aucune manche n'a pu être produite, l'erreur 422 SHALL conserver le
+message de base et l'inclure dans un bilan enrichi des raisons d'écart
+(`reference_excluded`, `no_audio_source`, `duplicate`, etc.), avec un indice de
+format « Titre — Artiste » lorsque la référence n'a pas pu être identifiée.
+
+Chaque génération SHALL émettre un log diagnostique structuré préfixé
+`[ai-quiz]` (succès, succès partiel ou échec) contenant le mode, `mediaMode`, le
+nombre demandé/obtenu, le nombre d'appels LLM, la durée, les sources, le
+décompte des raisons d'écart, la référence bornée et le code d'erreur éventuel,
+sans jamais exposer la clé API ni de secret (valeurs bornées/expurgées). Dans
+l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
+de référence exclue » et l'aide du mode chanson SHALL indiquer le format
+conseillé « Titre — Artiste » ainsi que la résolution catalogue et l'exclusion
+de la référence.
+
+#### Scenario: Chanson de référence résolue et transmise au LLM
+- **WHEN** l'hôte lance une génération audio `mode: "song"` avec par exemple
+  « Bohemian Rhapsody — Queen » et que le catalogue identifie le morceau
+- **THEN** le prompt système contient les consignes du mode chanson, le prompt
+  utilisateur contient `reference` avec titre, artiste, album, genre et année
+  résolus, et la génération réussit avec des manches issues de l'univers
+  musical de la référence
+
+#### Scenario: Chanson de référence exclue des manches
+- **WHEN** le LLM propose la chanson de référence elle-même parmi les candidats
+  (y compris avec une variante de titre ou de ponctuation)
+- **THEN** ce candidat n'est jamais retenu comme manche, il apparaît dans
+  `skipped` avec `reason: "reference_excluded"`, et le reste de la génération
+  peut aboutir à une manche valide
+
+#### Scenario: Résolution catalogue impossible
+- **WHEN** la chanson de référence n'est pas trouvée par le catalogue ou que
+  celui-ci échoue
+- **THEN** la génération n'échoue pas pour autant : la référence parsée est
+  transmise avec `resolved: false`, et une éventuelle réponse 422 fournit
+  l'indice de format « Titre — Artiste »
+
+#### Scenario: Repli de recherche preview plus tolérant
+- **WHEN** iTunes renvoie des résultats non pertinents non vides pour la
+  requête complète d'un candidat ou d'une référence
+- **THEN** le serveur retente le titre seul puis Deezer explicitement, et
+  accepte les variantes courantes de titre/artiste (article « The », `AC/DC` ↔
+  `ACDC`, suffixe entre parenthèses)
+
+#### Scenario: Lot LLM illisible retenté
+- **WHEN** un appel LLM renvoie un JSON invalide, tronqué ou un schéma hors
+  contrat et qu'il reste du budget d'appels
+- **THEN** l'appel est compté, un lot de remplacement est demandé avec un
+  rappel de tentative, et la génération réussit si le lot suivant est valide ;
+  l'erreur 502 contrôlée est renvoyée si le budget est épuisé sans réponse
+  exploitable
+
+#### Scenario: Mode image avec mode chanson
+- **WHEN** la requête combine `mode: "song"` et `mediaMode: "image"`
+- **THEN** aucune résolution de chanson ni aucun appel preview/YouTube n'est
+  déclenché et la génération image conserve son prompt et son comportement
+  dédiés
+
 ### Requirement: Résolution prioritaire des extraits officiels puis YouTube (mode audio)
 En mode audio, pour chaque candidat, le serveur SHALL d'abord interroger le
 résolveur d'extraits existant (`PreviewService`, iTunes prioritaire puis

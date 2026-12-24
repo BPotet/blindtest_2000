@@ -273,6 +273,22 @@ Le serveur demande à un LLM (API
 QCM, valide strictement la réponse, puis **résout chaque source** (audio ou
 image vérifiée) avant de renvoyer un brouillon.
 
+- **Mode chanson de référence** (`mode: "song"`, audio) : le serveur identifie
+  d'abord la chanson de départ via iTunes/Deezer (titre, artiste, album, genre,
+  année) en essayant la saisie complète, le titre seul puis Deezer
+  explicitement si la recherche complète ne correspond à rien ; format conseillé
+  « Titre — Artiste » (l'ordre inverse et « par »/« by » sont aussi acceptés).
+  La référence résolue est transmise au prompt du LLM avec des consignes
+  dédiées (même univers musical, titres/artistes exacts, pas de faces B
+  obscures ni de variantes) et la chanson de référence elle-même est écartée des
+  manches (`reference_excluded`). Si le catalogue ne trouve rien, la génération
+  continue avec la référence parsée non résolue (`resolved: false`). Le mode
+  chanson bénéficie d'un appel LLM de réserve supplémentaire (budget thème + 1,
+  plafonné à 10) et les lots au JSON invalide/tronqué ou au schéma hors contrat
+  sont retentés dans la limite du budget avec un rappel de tentative. Chaque
+  génération émet un log structuré `[ai-quiz]` (mode, compte, appels LLM,
+  durée, sources, raisons d'écart, référence bornée, code d'erreur) sans jamais
+  exposer la clé API.
 - **Endpoint** : `POST /api/quizzes/generate` (hôte connecté, limité à
   10 requêtes / minute / IP).
   - Corps : `{ "theme": "Tubes pop des années 80", "mode": "theme" | "song",
@@ -297,7 +313,10 @@ image vérifiée) avant de renvoyer un brouillon.
     aucun morceau n'a d'extrait vérifié (message audio) ou si aucune manche
     image valide n'a pu être produite (QCM invalides ou aucun candidat), `502`
     si le LLM est indisponible ou renvoie une réponse inexploitable, `429`
-    au-delà de la limite.
+    au-delà de la limite. En cas de 422, le message inclut un bilan des raisons
+    d'écart (par exemple « chanson de référence exclue ») et, si la chanson de
+    référence n'a pas pu être identifiée au catalogue, l'indice de format
+    « Titre — Artiste ».
 - **Garde-fous LLM** : schéma zod strict (enveloppe et manches), 4 options
   distinctes et **homogènes en titres seuls** (sans nom d'artiste : l'artiste
   n'apparaît que dans `artist` et `answerLabel` au format « Artiste — Titre » ;
@@ -322,14 +341,22 @@ image vérifiée) avant de renvoyer un brouillon.
   conservée sans image (`imageMissing: true`). Les doublons sont éliminés
   (titre/artiste normalisés ; `${title} ${artist}` ou titre seul pour une
   manche image). En mode audio, toute manche proposée avec un champ image est
-  écartée (`invalid_llm_round`).
+  écartée (`invalid_llm_round`). En mode chanson audio, le prompt système ajoute
+  les consignes de référence et le prompt utilisateur porte le bloc `reference`
+  résolu ; le candidat qui reprend la chanson de référence est écarté avec
+  `reason: "reference_excluded"`.
 - **Résolution audio (mode audio)** : pour chaque proposition, recherche d'abord
   un **extrait officiel** via le résolveur existant iTunes puis Deezer
-  (correspondance titre/artiste exigée) ; **seulement si aucun extrait officiel
-  n'est trouvé**, repli sur une recherche **YouTube Data API v3** (ID vidéo à 11
+  (correspondance titre/artiste exigée, tolérante aux variantes courantes :
+  article « The », ponctuation `AC/DC` ↔ `ACDC`, suffixe entre parenthèses du
+  titre) avec un plan de requêtes borné (requête complète, titre seul, puis
+  Deezer forcé) quand iTunes renvoie des résultats non pertinents non vides ;
+  **seulement si aucun extrait officiel n'est trouvé**, repli sur une recherche
+  **YouTube Data API v3** (ID vidéo à 11
   caractères validé). Les candidats épuisés sont signalés dans `skipped` avec
-  une raison (`invalid_llm_round`, `duplicate`, `no_audio_source`,
-  `youtube_failed`, `youtube_unavailable`) et un détail. Un repli YouTube n'est
+  une raison (`invalid_llm_round`, `duplicate`, `reference_excluded`,
+  `no_audio_source`, `youtube_failed`, `youtube_unavailable`) et un détail. Un
+  repli YouTube n'est
   retenu que si la vidéo passe la **validation serveur** (lecture intégrée +
   piste audio détectée) : une vidéo illisible, sans son ou non vérifiable est
   écartée avec `youtube_unavailable`, jamais conservée sans preuve. Pour couvrir jusqu'à 100 manches sans dépasser la limite de sortie du
@@ -904,7 +931,10 @@ npm run typecheck # vérification TypeScript
   `/api/quizzes/generate` avec LLM et résolveurs mockés (indisponible/503,
   authentification, rate-limit, validation dont `mediaMode`, génération mixte
   preview+YouTube, génération image sans audio et persistance `imageUrl`,
-  erreurs 502 sans fuite de clé, 422 sans manche valide) ;
+  mode chanson avec référence résolue transmise au LLM et exclue
+  (`reference_excluded`), 422 enrichi et budget LLM supérieur au thème,
+  indice de format si la référence est introuvable, erreurs 502 sans fuite de
+  clé, 422 sans manche valide) ;
   `src/ai-chat.integration.test.ts` couvre `/api/quizzes/ai-chat` (édition,
   erreurs structurées `code`/`requestId`/`X-Request-Id`/`Réf. logs`, logs
   corrélés par compte et `scope`, expurgation des secrets, dédoublonnage

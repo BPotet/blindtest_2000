@@ -103,7 +103,10 @@ les surfaces).
   le panneau IA propose `#ai-media-mode` près de `#ai-count` (options
   « Extraits audio (défaut) » et « Images sans audio », aide
   `#ai-media-mode-hint`, libellés/aides/durée adaptés au mode : thème du quiz
-  visuel, durée des manches, rappel « sans image vérifiée »), `#ai-count` avec
+  visuel, durée des manches, rappel « sans image vérifiée » ; en mode
+  « Chanson de référence » audio, l'aide `#ai-theme-hint` indique le format
+  conseillé « Titre — Artiste », la résolution de la chanson dans le catalogue
+  iTunes/Deezer et son exclusion des manches), `#ai-count` avec
   les valeurs de 5 à 100 par pas de 5, 10 par défaut et une aide indiquant le
   maximum de 100) et `#toggle-import` (désactivé avec
   description explicite si la clé API YouTube manque). Les panneaux `#ai-panel`,
@@ -286,6 +289,11 @@ les surfaces).
   `↻ Réessayer le son`.
 - Messages d'état courts, sans ponctuation superflue, avec un seul message
   actif à la fois sur le téléphone joueur.
+- Résumé de génération IA : chaque candidat écarté est libellé avec sa raison
+  (`proposition IA invalide`, `doublon`, `chanson de référence exclue`,
+  `aucun extrait vérifié`, `recherche YouTube en échec`, `vidéo YouTube
+  indisponible ou non vérifiée`, `image indisponible`), au plus trois détails
+  affichés.
 
 ## Checklist accessibilité
 
