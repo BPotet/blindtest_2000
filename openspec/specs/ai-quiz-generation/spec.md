@@ -11,19 +11,30 @@ est vérifiée par un résolveur sûr avant d'être renseignée ; si aucune imag
 n'est trouvée après toutes les tentatives, la manche au QCM valide est
 **conservée sans image** (`imageMissing: true`, signalée dans `missingImages` et
 affichée avec un badge/avertissement « Image manquante » dans l'éditeur) pour
-être complétée ou enregistrée sans image. Le résultat est un brouillon éditable
-dans le constructeur existant — aucune manche sans source audio vérifiée (mode
-audio) ni aucune URL d'image non vérifiée (mode image) n'est produite._
+être complétée ou enregistrée sans image. En mode audio, l'hôte peut aussi
+activer explicitement `skipVerification: true` (« Ne pas vérifier les
+extraits ») : aucune résolution preview/YouTube (ni catalogue en mode chanson)
+n'est alors lancée, et chaque manche audio au QCM valide est **conservée sans
+extrait** (`audioMissing: true`, `youtube: ""`, aucun champ `audioSource` ni
+`preview*`, signalée dans `missingAudio` et affichée avec un
+badge/avertissement « Extrait à compléter » dans l'éditeur) pour être complétée
+manuellement ou enregistrée sans audio. Par défaut (`skipVerification` absent ou
+faux), la vérification stricte reste la règle : aucune manche sans source audio
+vérifiée n'est produite. Le résultat est un brouillon éditable dans le
+constructeur existant — aucune URL audio ou d'image non vérifiée n'est jamais
+produite._
 
 ## Requirements
 
 ### Requirement: Génération authentifiée depuis un thème ou une chanson
 Un hôte connecté SHALL pouvoir demander la génération d'un quiz via
-`POST /api/quizzes/generate` avec `{ theme, count?, mode?, mediaMode?, durationSeconds?, title? }`.
+`POST /api/quizzes/generate` avec `{ theme, count?, mode?, mediaMode?, skipVerification?, durationSeconds?, title? }`.
 `theme` SHALL être une donnée de 2 à 300 caractères (traitée comme un sujet,
 jamais comme des instructions système), `count` entre 1 et 100 (défaut 10),
 `mode` `theme` ou `song` (défaut `theme`), `mediaMode` `audio` ou `image`
-(défaut `audio`, rétrocompatible), `durationSeconds` entre 5 et 30 (défaut 20).
+(défaut `audio`, rétrocompatible), `skipVerification` booléen optionnel (défaut
+`false`, mode audio uniquement, rétrocompatible : un type non booléen est
+refusé en 400), `durationSeconds` entre 5 et 30 (défaut 20).
 L'endpoint SHALL exiger une session hôte (401 sinon), être limité en débit, et
 répondre 503 avec un message clair si `OPENAI_API_KEY` est absent.
 La disponibilité (`aiGeneration`) SHALL être exposée par `/api/me`, `/api/login`
@@ -34,10 +45,14 @@ et `/api/register` sans jamais exposer la clé.
 - **THEN** l'endpoint renvoie un titre, les manches résolues (`rounds`), le
   `mediaMode` effectif, la source de chaque manche (`preview`, `youtube` ou
   `image`), le récapitulatif `sources` (`{ preview, youtube }`, avec `image`
-  en mode image, comptant les seules images vérifiées), les propositions
-  écartées avec leur raison (`skipped`) et les manches conservées sans image
+  en mode image comptant les seules images vérifiées et `unverified` en mode
+  audio sans vérification comptant les manches sans extrait), les propositions
+  écartées avec leur raison (`skipped`), les manches conservées sans image
   (`missingImages`: titre, artiste, détail contrôlé, `failureCode` et
-  `roundIndex` 0-based) quand la résolution d'image a échoué
+  `roundIndex` 0-based) quand la résolution d'image a échoué et les manches
+  conservées sans extrait (`missingAudio`: titre, artiste, détail contrôlé,
+  `failureCode: "verification_skipped"` et `roundIndex` 0-based) en mode audio
+  sans vérification
 
 #### Scenario: Fonctionnalité indisponible sans clé
 - **WHEN** `OPENAI_API_KEY` n'est pas défini
@@ -126,8 +141,17 @@ résultat correspondant ; une saisie « Titre — Artiste » (ou ordre inverse,
 « par »/« by ») SHALL être parsée dans les deux sens. La résolution SHALL ne
 jamais lever : en cas d'échec ou d'absence de correspondance, la saisie parsée
 est transmise comme référence non résolue (`resolved: false`) sans bloquer la
-génération. En `mediaMode: "image"`, aucune résolution de chanson ni aucun
-appel preview/YouTube ne SHALL être déclenché, même si `mode` vaut `song`.
+génération. Sa latence SHALL être bornée : la première requête (saisie
+complète) part seule, les variantes restantes du plan de requêtes partent en
+parallèle, et un budget global (3,5 s) bascule sur la référence parsée non
+résolue (`resolutionError` « Délai de résolution catalogue dépassé ») si le
+catalogue est trop lent, afin de ne jamais bloquer la génération sur la
+chanson de départ. Avec `skipVerification: true`, aucun appel catalogue n'est
+lancé : la saisie est simplement parsée en référence non résolue
+(`resolved: false`), transmise au LLM et utilisée pour exclure la chanson de
+référence. En `mediaMode: "image"`, aucune résolution de chanson ni aucun
+appel preview/YouTube ne SHALL être déclenché, même si `mode` vaut `song` et
+quel que soit `skipVerification`.
 
 Le prompt système audio en mode chanson SHALL ajouter des consignes dédiées
 (guidage par genre/époque/ambiance à partir de la référence, interdiction de
@@ -141,13 +165,17 @@ candidat correspondant à la chanson de référence SHALL être écarté des man
 avec la raison `reference_excluded` (et ajouté à la liste `avoid`), même si le
 LLM la propose à nouveau.
 
-La résolution des candidats SHALL être plus robuste : correspondance
-titre/artiste tolérante aux variantes courantes (article initial « The »,
-ponctuation compacte `AC/DC` ↔ `ACDC`, suffixes entre parenthèses du titre),
-et pour les extraits officiels un plan de requêtes borné (requête complète,
-titre seul, puis les mêmes requêtes sur Deezer forcé) afin de contourner les
-résultats iTunes non pertinents mais non vides qui empêchaient le repli
-Deezer. Le mode chanson SHALL disposer d'un appel LLM de réserve supplémentaire
+La résolution des candidats SHALL être plus robuste et bornée en latence :
+correspondance titre/artiste tolérante aux variantes courantes (article initial
+« The », ponctuation compacte `AC/DC` ↔ `ACDC`, suffixes entre parenthèses du
+titre), plan de requêtes borné pour les extraits officiels (requête complète,
+titre seul, puis les mêmes requêtes sur Deezer forcé), avec la requête
+complète lancée seule puis les variantes restantes en parallèle lorsqu'elle ne
+trouve rien et sans échec fournisseur ; les candidats d'un même lot SHALL être
+résolus par fenêtres bornées (4 candidats maximum en parallèle, chacun avec un
+instantané du registre anti-doublon) puis fusionnés/dédoublonnés dans l'ordre
+déterministe des propositions, sans jamais dépasser 4 résolutions simultanées
+ni relancer une résolution déjà effectuée. Le mode chanson SHALL disposer d'un appel LLM de réserve supplémentaire
 par rapport au mode thème (budget proportionnel au mode thème + 1, plafonné à
 10, un réglage explicite restant prioritaire). Un lot dont la réponse est du
 JSON invalide/tronqué ou ne respecte pas le schéma SHALL être retenté de façon
@@ -161,9 +189,10 @@ format « Titre — Artiste » lorsque la référence n'a pas pu être identifi�
 Chaque génération SHALL émettre un log diagnostique structuré préfixé
 `[ai-quiz]` (succès, succès partiel ou échec) contenant le mode, `mediaMode`, le
 nombre demandé/obtenu, le nombre d'appels LLM, la durée, les sources, le
-décompte des raisons d'écart, la référence bornée et le code d'erreur éventuel,
-sans jamais exposer la clé API ni de secret (valeurs bornées/expurgées). Dans
-l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
+décompte des raisons d'écart, la référence bornée et le code d'erreur éventuel ;
+en génération sans vérification il SHALL inclure `skipVerification: true` et
+`missingAudioCount`, sans jamais exposer la clé API ni de secret (valeurs
+bornées/expurgées). Dans l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
 de référence exclue » et l'aide du mode chanson SHALL indiquer le format
 conseillé « Titre — Artiste » ainsi que la résolution catalogue et l'exclusion
 de la référence.
@@ -211,6 +240,65 @@ de la référence.
   déclenché et la génération image conserve son prompt et son comportement
   dédiés
 
+#### Scenario: Résolution catalogue bornée et parallélisée
+- **WHEN** la requête catalogue complète de la chanson de référence ne trouve
+  rien et que les variantes (titre seul, Deezer forcé) doivent être tentées, ou
+  que le catalogue dépasse le budget de 3,5 s
+- **THEN** les variantes restantes partent en parallèle après la première
+  requête et, en cas de dépassement du budget, la génération continue avec la
+  référence parsée non résolue (`resolved: false`) au lieu d'attendre
+  indéfiniment
+
+#### Scenario: Mode chanson sans vérification des extraits
+- **WHEN** l'hôte lance une génération audio `mode: "song"` avec
+  `skipVerification: true`
+- **THEN** aucun appel catalogue, preview ou YouTube n'est effectué, la saisie
+  est parsée et transmise au LLM avec `resolved: false`, la chanson de
+  référence reste exclue (`reference_excluded`) et les autres manches valides
+  sont conservées sans extrait avec `audioMissing: true` et `missingAudio`
+
+### Requirement: Génération audio sans vérification des extraits (`skipVerification`)
+En mode `mediaMode: "audio"` et avec `skipVerification: true`, le serveur SHALL
+ne lancer **aucune** résolution preview/YouTube ni catalogue de chanson de
+référence : chaque proposition LLM dont le QCM est structurellement valide
+(question, 4 options distinctes et cohérentes, `correctIndex` valide,
+`answerLabel` cohérent, aucun champ image) est conservée comme manche avec
+`youtube: ""`, `audioMissing: true`, sa durée demandée, son QCM et son
+`answerLabel`, sans aucun champ `audioSource`, `preview*` ni URL audio
+arbitraire. Les validations structurelles/sécurité, la déduplication
+(titre/artiste normalisés) et l'exclusion de la chanson de référence restent
+actives. Chaque manche conservée SHALL être listée dans `missingAudio` (`title`,
+`artist`, `detail` contrôlé, `failureCode: "verification_skipped"`,
+`roundIndex` 0-based), `sources` SHALL inclure `unverified` égal au nombre de
+manches sans extrait, la réponse SHALL rester 200 avec le compte de manches
+conservées (aucune manche valide n'est rejetée faute d'extrait) et le log SHALL
+porter `skipVerification: true` et `missingAudioCount` avec une sévérité
+`warn` en présence de manches non vérifiées. `skipVerification` SHALL être
+ignoré en `mediaMode: "image"` : la vérification des images reste stricte. En
+l'absence du flag (ou `false`), le comportement strict historique SHALL rester
+inchangé (une manche sans source audio vérifiée est écartée, 422 si aucune
+manche n'aboutit).
+
+#### Scenario: Manches conservées sans extrait vérifié
+- **WHEN** l'hôte envoie `skipVerification: true` en mode audio et que le LLM
+  propose des morceaux valides (y compris des doublons)
+- **THEN** le serveur répond 200 sans aucun appel preview/YouTube, conserve les
+  manches valides avec `audioMissing: true`, leurs options et `answerLabel`,
+  écarte les doublons, renseigne `missingAudio` (`verification_skipped`),
+  `sources.unverified` et le log `skipVerification`/`missingAudioCount`
+
+#### Scenario: Flag ignoré en mode image
+- **WHEN** la requête combine `mediaMode: "image"` et `skipVerification: true`
+- **THEN** la vérification des images reste stricte et le drapeau n'altère pas
+  le comportement image
+
+#### Scenario: Mode strict par défaut inchangé
+- **WHEN** la requête omet `skipVerification` ou l'envoie à `false` en mode
+  audio
+- **THEN** le serveur vérifie chaque extrait comme auparavant, écarte les
+  morceaux sans source fiable et répond 422 si aucune manche vérifiée n'a pu
+  être produite
+
 ### Requirement: Résolution prioritaire des extraits officiels puis YouTube (mode audio)
 En mode audio, pour chaque candidat, le serveur SHALL d'abord interroger le
 résolveur d'extraits existant (`PreviewService`, iTunes prioritaire puis
@@ -227,7 +315,9 @@ intégration, direct, supprimée) ou **non vérifiable** ne SHALL jamais être
 retenue : le candidat est écarté (`youtube_unavailable` si la validation refuse
 ou reste incertaine, `youtube_failed` si la recherche YouTube échoue). Sans
 source fiable, le morceau SHALL être écarté avec sa raison et ne jamais produire
-de manche sans audio. En mode image, la résolution audio (et les appels
+de manche sans audio, sauf en mode explicite `skipVerification: true` où la
+manche valide est conservée avec `audioMissing: true` et `youtube: ""` sans
+aucune URL audio inventée. En mode image, la résolution audio (et les appels
 preview/YouTube) n'est jamais déclenchée.
 
 #### Scenario: Extrait officiel prioritaire
@@ -252,6 +342,14 @@ preview/YouTube) n'est jamais déclenchée.
 - **THEN** le candidat est écarté avec une raison et aucune manche sans audio
   n'est renvoyée ; si aucune manche audio n'a pu être résolue, l'endpoint
   répond 422
+
+#### Scenario: Candidats résolus par fenêtres parallèles bornées
+- **WHEN** un lot LLM contient plusieurs candidats à résoudre en mode audio
+  (vérification stricte)
+- **THEN** au plus 4 résolutions de candidats sont exécutées en parallèle,
+  les résultats sont fusionnés dans l'ordre déterministe des propositions et
+  les doublons fournisseur/id ou titre/artiste sont écartés avant d'atteindre
+  le nombre demandé, sans dépasser les appels LLM bornés
 
 ### Requirement: Dédoublonnage et remplacement borné
 La génération SHALL demander au LLM des candidats de réserve par lots bornés,
@@ -391,10 +489,16 @@ toute proposition comportant un champ image SHALL être écartée comme
 L'interface hôte SHALL proposer un panneau « Générer un quiz par IA » (mode
 thème ou chanson de référence, sélecteur accessible de type de manches
 `#ai-media-mode` près du nombre de manches avec « Extraits audio (défaut) » et
-« Images sans audio », libellés/aides/durée adaptés au mode choisi, nombre de
+« Images sans audio », case à cocher `#ai-skip-verify` « Ne pas vérifier les
+extraits (génération plus rapide) » visible en mode audio et masquée/décochée
+en mode image avec une aide `#ai-skip-verify-hint` indiquant que les manches
+sont conservées avec un badge « Extrait à compléter » à compléter dans
+l'éditeur, libellés/aides/durée adaptés au mode choisi, nombre de
 manches de 5 à 100 par pas de 5 (défaut 10, maximum 100 indiqué), durée 5–30 s,
 état de chargement, erreurs, indisponibilité sans clé). La requête envoyée
-contient toujours `mediaMode` (`audio` par défaut). Le résultat SHALL
+contient toujours `mediaMode` (`audio` par défaut) et `skipVerification: true`
+uniquement lorsque la case est cochée en mode audio (jamais de `false`
+explicite). Le résultat SHALL
 pré-remplir le constructeur existant (titre, questions, options, bonne réponse,
 extrait officiel ou lien YouTube et sources/lecture en mode audio ; champ Image
 `.r-img`, aperçu `.r-img-preview` avec texte alternatif, question, options et
@@ -406,11 +510,21 @@ Image vidé, le volet Image ouvert, un badge visible dans le rail
 (« Image manquante »), une pastille/avertissement dans le volet d'édition
 (« ⚠ Image manquante » / texte non bloquant), sans bloquer l'enregistrement ;
 saisir une URL d'image `http(s)` valide retire immédiatement le badge et
-l'avertissement. Le résumé de génération et la note du brouillon SHALL indiquer
+l'avertissement. Une manche `audioMissing` SHALL être pré-remplie avec son QCM
+complet, `youtube` vide, le volet Source YouTube ouvert, un badge visible dans
+le rail (« Extrait à compléter »), une pastille/avertissement dans le volet
+d'édition (« ⚠ Extrait à compléter » / texte non bloquant), sans bloquer
+l'enregistrement ; sélectionner un extrait officiel, saisir un lien YouTube ou
+une image valide retire immédiatement le badge et l'avertissement. Le résumé
+de génération et la note du brouillon SHALL indiquer le nombre d'extraits à
+compléter et les numéros de manche (« N extrait(s) à compléter (manche(s) …) »).
+Le résumé de génération et la note du brouillon SHALL indiquer
 le nombre d'images vérifiées et, le cas échéant, les numéros des manches sans
 image (`N image(s) manquante(s) (manche(s) …)`) ; l'enregistrement d'une manche
-sans image reste autorisé, avec un toast d'avertissement listant les manches
-concernées et une manche persistée sans `imageUrl` (quiz pur jouable).
+sans image ou sans audio reste autorisé, avec un toast d'avertissement listant
+les manches concernées et une manche persistée sans `imageUrl` (quiz pur
+jouable) ou sans audio (`youtubeId: ""`, sans champ preview, jouable comme
+question sans son).
 
 #### Scenario: Parcours de génération vers l'éditeur
 - **WHEN** l'hôte saisit un thème et lance la génération
@@ -438,6 +552,19 @@ concernées et une manche persistée sans `imageUrl` (quiz pur jouable).
   d'enregistrement signale l'avertissement sans bloquer, et l'enregistrement
   aboutit (201) en persistant les images saisies et une manche sans `imageUrl`
   pour celles restées vides, avec un toast mentionnant la manche manquante
+
+#### Scenario: Manche sans extrait (audioMissing) éditée ou enregistrée sans blocage
+- **WHEN** l'hôte active « Ne pas vérifier les extraits », lance la génération
+  audio et reçoit des manches `audioMissing`, puis complète l'une ou enregistre
+  en laissant des manches sans extrait
+- **THEN** la requête porte `skipVerification: true`, le résumé et la note du
+  brouillon indiquent les extraits à compléter avec leurs numéros de manche,
+  chaque manche concernée affiche un badge « Extrait à compléter » dans le rail
+  et un avertissement/pastille dans le volet avec les champs QCM éditables, la
+  barre d'enregistrement signale l'avertissement sans bloquer, et
+  l'enregistrement aboutit (201) en persistant une manche sans audio (toast
+  mentionnant les manches) ; ajouter un extrait officiel, un lien YouTube ou
+  une image retire l'avertissement
 
 #### Scenario: Erreur de génération
 - **WHEN** l'API renvoie une erreur (503, 422, 502, réseau)

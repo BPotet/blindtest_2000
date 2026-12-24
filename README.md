@@ -103,10 +103,13 @@ inclus et ce qui viendra ensuite.
   OpenAI-compatible) propose les morceaux/visuels et le QCM, puis le serveur
   **vérifie chaque source** (iTunes/Deezer en priorité puis YouTube pour l'audio ;
   résolveur d'images sûr avec anti-SSRF pour les images) et ouvre un
-  **brouillon éditable** dans le constructeur. Aucune URL non vérifiée n'est
-  utilisée ; si une image reste introuvable, la manche est conservée sans image
-  avec un badge « Image manquante » à compléter dans l'éditeur. Rien n'est
-  enregistré sans relecture.
+  **brouillon éditable** dans le constructeur. Une option explicite « Ne pas
+  vérifier les extraits » (audio uniquement) saute cette vérification pour une
+  génération plus rapide : les manches sont conservées sans extrait avec un
+  badge « Extrait à compléter » à compléter dans l'éditeur. Aucune URL non
+  vérifiée n'est utilisée ou inventée ; si une image reste introuvable, la
+  manche est conservée sans image avec un badge « Image manquante » à compléter
+  dans l'éditeur. Rien n'est enregistré sans relecture.
   Voir [Génération de quiz par IA](#-génération-de-quiz-par-ia).
 - **Éditeur en 3 volets et assistant IA persisté** : sur desktop ≥ 1280 px,
   le constructeur affiche côte à côte le rail « Structure & quiz » (manches,
@@ -271,40 +274,62 @@ libellé « Durée des extraits » ou « Durée des manches » selon le mode).
 Le serveur demande à un LLM (API
 **OpenAI-compatible**, appel HTTP natif sans SDK) des morceaux/visuels et un
 QCM, valide strictement la réponse, puis **résout chaque source** (audio ou
-image vérifiée) avant de renvoyer un brouillon.
+image vérifiée) avant de renvoyer un brouillon — sauf si l'option « Ne pas
+vérifier les extraits » (`skipVerification: true`, mode audio) est cochée :
+les manches sont alors conservées sans extrait résolu avec un badge « Extrait à
+compléter ».
 
 - **Mode chanson de référence** (`mode: "song"`, audio) : le serveur identifie
   d'abord la chanson de départ via iTunes/Deezer (titre, artiste, album, genre,
   année) en essayant la saisie complète, le titre seul puis Deezer
   explicitement si la recherche complète ne correspond à rien ; format conseillé
   « Titre — Artiste » (l'ordre inverse et « par »/« by » sont aussi acceptés).
+  La première requête catalogue part seule, les variantes restantes partent en
+  parallèle et un budget global de 3,5 s bascule sur la saisie parsée non
+  résolue (`resolutionError`) pour ne jamais bloquer sur la chanson de départ.
   La référence résolue est transmise au prompt du LLM avec des consignes
   dédiées (même univers musical, titres/artistes exacts, pas de faces B
   obscures ni de variantes) et la chanson de référence elle-même est écartée des
   manches (`reference_excluded`). Si le catalogue ne trouve rien, la génération
-  continue avec la référence parsée non résolue (`resolved: false`). Le mode
-  chanson bénéficie d'un appel LLM de réserve supplémentaire (budget thème + 1,
-  plafonné à 10) et les lots au JSON invalide/tronqué ou au schéma hors contrat
-  sont retentés dans la limite du budget avec un rappel de tentative. Chaque
-  génération émet un log structuré `[ai-quiz]` (mode, compte, appels LLM,
-  durée, sources, raisons d'écart, référence bornée, code d'erreur) sans jamais
-  exposer la clé API.
+  continue avec la référence parsée non résolue (`resolved: false`). En mode
+  `skipVerification: true`, aucun appel catalogue n'est lancé : la saisie parsée
+  est transmise avec `resolved: false` pour guider l'IA et exclure la référence.
+  Le mode chanson bénéficie d'un appel LLM de réserve supplémentaire (budget
+  thème + 1, plafonné à 10) et les lots au JSON invalide/tronqué ou au schéma
+  hors contrat sont retentés dans la limite du budget avec un rappel de
+  tentative. En vérification stricte, les candidats sont résolus par fenêtres
+  bornées (4 candidats maximum en parallèle, instantané du registre anti-doublon
+  par candidat) puis fusionnés dans l'ordre déterministe des propositions ; les
+  variantes de recherche preview d'un candidat partent en parallèle si la
+  requête complète ne trouve rien (timeouts et cache de `PreviewService`
+  inchangés). Chaque génération émet un log structuré `[ai-quiz]` (mode,
+  compte, appels LLM, durée, sources, raisons d'écart, référence bornée, code
+  d'erreur, plus `skipVerification`/`missingAudioCount` sans vérification) sans
+  jamais exposer la clé API.
 - **Endpoint** : `POST /api/quizzes/generate` (hôte connecté, limité à
   10 requêtes / minute / IP).
   - Corps : `{ "theme": "Tubes pop des années 80", "mode": "theme" | "song",
-    "mediaMode": "audio" | "image", "count": 10, "durationSeconds": 20 }`
+    "mediaMode": "audio" | "image", "count": 10, "durationSeconds": 20,
+    "skipVerification": false }`
     (`theme` 2–300 caractères, `count` 1–100, `mediaMode` `audio` par défaut,
-    `durationSeconds` 5–30).
+    `skipVerification` booléen optionnel `false` par défaut, mode audio
+    uniquement, `durationSeconds` 5–30).
   - Réponse `200` : `{ title, theme, mode, mediaMode, requestedCount, count,
-    sources: { preview, youtube, image? }, skipped: [{ title, artist, reason,
-    detail }], missingImages: [{ title, artist, detail, failureCode,
-    roundIndex }], rounds: [...] }` (`image` est présent en mode image et compte
-    les seules images vérifiées ; `missingImages` liste les manches conservées
-    sans image). En mode audio, chaque manche contient `audioSource` (`preview`
-    ou `youtube`), les champs preview (`previewProvider`, `previewProviderId`,
-    `previewUrl`, `artworkUrl`, `previewTitle`, `previewArtist`) ou `youtube`
-    (ID vidéo vérifié), `question`, `options`, `correctIndex`, `answerLabel`,
-    `startSeconds`, `durationSeconds`. En mode image, chaque manche contient
+    sources: { preview, youtube, image?, unverified? }, skipped: [{ title,
+    artist, reason, detail }], missingImages: [{ title, artist, detail,
+    failureCode, roundIndex }], missingAudio: [{ title, artist, detail,
+    failureCode, roundIndex }], rounds: [...] }` (`image` est présent en mode
+    image et compte les seules images vérifiées ; `missingImages` liste les
+    manches conservées sans image ; `missingAudio` et `sources.unverified`
+    comptent les manches conservées sans extrait vérifié quand
+    `skipVerification: true`). En mode audio, chaque manche contient
+    `audioSource` (`preview` ou `youtube`), les champs preview
+    (`previewProvider`, `previewProviderId`, `previewUrl`, `artworkUrl`,
+    `previewTitle`, `previewArtist`) ou `youtube` (ID vidéo vérifié),
+    `question`, `options`, `correctIndex`, `answerLabel`, `startSeconds`,
+    `durationSeconds`. En génération sans vérification, la manche contient
+    `youtube: ""`, `audioMissing: true`, le QCM complet et `answerLabel`, sans
+    `audioSource`, champ preview ni URL audio. En mode image, chaque manche contient
     `youtube: ""`, `image` (URL vérifiée) ou `imageMissing: true` (sans champ
     `image`), `question`, 4 `options` cohérentes, `correctIndex`, `answerLabel`,
     `durationSeconds`, sans `audioSource` ni champ preview.
@@ -370,7 +395,14 @@ image vérifiée) avant de renvoyer un brouillon.
   HTTP 200 vides ou inexploitables (jamais 401/403), chaque retry variant la
   requête (rappel système de tentative, abandon de `response_format` après une
   réponse vide/inexploitable) et repli optionnel sur `OPENAI_FALLBACK_MODELS`.
-  Aucune manche sans audio vérifié n'est renvoyée.
+  Aucune manche sans audio vérifié n'est renvoyée par défaut. Avec
+  `skipVerification: true` (mode audio uniquement), aucune résolution
+  preview/YouTube n'est lancée : les manches au QCM valide sont conservées sans
+  extrait (`audioMissing: true`, `youtube: ""`, `missingAudio`,
+  `sources.unverified`), sans jamais inventer d'URL audio, et les manches
+  peuvent être complétées dans l'éditeur ou enregistrées comme questions sans
+  son. En mode image, le flag est ignoré et la vérification des images reste
+  stricte.
 - **Résolution des images (mode image)** : chaque manche exige au moins une
   proposition `imageUrl` (URL directe http(s), alias `image`) ou `imageQuery`
   (recherche libre) et un QCM cohérent (4 options, `answerLabel` cohérent,
@@ -413,16 +445,24 @@ image vérifiée) avant de renvoyer un brouillon.
   sources visibles (badge « Extrait iTunes/Deezer » ou « YouTube ») et extraits
   officiels **écoutables** en mode audio ; en mode image, champ Image
   (`.r-img`), aperçu (`.r-img-preview` avec texte alternatif), options et
-  réponse, sans audio. Le résumé indique les images vérifiées et, le cas
-  échéant, les numéros des manches sans image (« N image(s) manquante(s)
-  (manche(s) …) »). Une manche sans image affiche un badge « Image manquante »
-  dans le rail et un avertissement dans le volet (volet Image ouvert, champ
-  `.r-img` vide), la barre d'enregistrement signale l'avertissement sans
-  bloquer, et saisir une URL d'image valide retire badge et avertissement.
-  L'hôte peut tout modifier puis enregistrer via le flux `POST /api/quizzes`
-  existant (une manche restée sans image est persistée sans `imageUrl` et
-  jouable en quiz pur, avec un toast listant les manches concernées) ; aucun
-  enregistrement automatique.
+  réponse, sans audio. Le panneau propose la case `#ai-skip-verify` « Ne pas
+  vérifier les extraits (génération plus rapide) » en mode audio (masquée et
+  décochée en mode image), avec une aide rappelant que les manches sont
+  conservées avec un badge « Extrait à compléter » ; elle n'envoie
+  `skipVerification: true` que si elle est cochée. Le résumé indique les images
+  vérifiées et, le cas échéant, les numéros des manches sans image (« N
+  image(s) manquante(s) (manche(s) …) ») ainsi que les extraits à compléter
+  (« N extrait(s) à compléter (manche(s) …) »). Une manche sans image affiche un
+  badge « Image manquante » dans le rail et un avertissement dans le volet
+  (volet Image ouvert, champ `.r-img` vide), une manche sans extrait affiche un
+  badge « Extrait à compléter » (rail + volet, volet Source YouTube ouvert,
+  `data-audio-missing="1"`), la barre d'enregistrement signale l'avertissement
+  sans bloquer, et saisir une URL d'image valide (ou choisir un extrait
+  officiel / un lien YouTube ou une image pour une manche sans extrait) retire
+  badge et avertissement. L'hôte peut tout modifier puis enregistrer via le
+  flux `POST /api/quizzes` existant (une manche restée sans image ou sans audio
+  est persistée sans `imageUrl`/audio et jouable en quiz pur, avec un toast
+  listant les manches concernées) ; aucun enregistrement automatique.
 - **Persistance** : aucune migration de schéma ni changement de gameplay : le
   brouillon utilise les champs de manche déjà supportés (`preview*` / `youtube`
   / `imageUrl`, jamais audio et image sur la même manche).

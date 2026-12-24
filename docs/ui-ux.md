@@ -106,7 +106,12 @@ les surfaces).
   visuel, durée des manches, rappel « sans image vérifiée » ; en mode
   « Chanson de référence » audio, l'aide `#ai-theme-hint` indique le format
   conseillé « Titre — Artiste », la résolution de la chanson dans le catalogue
-  iTunes/Deezer et son exclusion des manches), `#ai-count` avec
+  iTunes/Deezer et son exclusion des manches ; la case `#ai-skip-verify`
+  « Ne pas vérifier les extraits (génération plus rapide) » avec l'aide
+  `#ai-skip-verify-hint` n'est visible qu'en mode audio, est masquée/décochée
+  en mode image et adapte l'aide `#ai-theme-hint` — les manches conservées sans
+  extrait portent un badge « Extrait à compléter » dans le rail et un
+  avertissement non bloquant dans le volet), `#ai-count` avec
   les valeurs de 5 à 100 par pas de 5, 10 par défaut et une aide indiquant le
   maximum de 100) et `#toggle-import` (désactivé avec
   description explicite si la clé API YouTube manque). Les panneaux `#ai-panel`,
@@ -134,7 +139,8 @@ les surfaces).
   aperçu `.r-img-preview` avec texte alternatif) et `Question et propositions`
   (pastille `.option-swatch`, radios) ; YouTube est replié
   (`<details class="fold fold--yt">`) et s'ouvre automatiquement si une valeur
-  existe ; à partir de 1760 px les blocs média/formulaire passent en 2
+  existe ou si la manche porte `audioMissing` (pas d'extrait résolu) ; à partir
+  de 1760 px les blocs média/formulaire passent en 2
   colonnes. Le **volet assistant** (`#ai-chat`) occupe la colonne droite. Les
   panneaux `#ai-panel` / `#import-panel` s'ouvrent en overlay centré
   (`body.host-editor-panel-open`) sans perdre le brouillon ; après génération,
@@ -293,7 +299,11 @@ les surfaces).
   (`proposition IA invalide`, `doublon`, `chanson de référence exclue`,
   `aucun extrait vérifié`, `recherche YouTube en échec`, `vidéo YouTube
   indisponible ou non vérifiée`, `image indisponible`), au plus trois détails
-  affichés.
+  affichés ; les manches conservées sans image ou sans extrait sont résumées
+  avec leurs numéros (`N image(s) manquante(s) (manche(s) …)`,
+  `N extrait(s) à compléter (manche(s) …)`), et un toast d'avertissement non
+  bloquant les rappelle à l'enregistrement (« Image manquante — manche … » /
+  « Extrait(s) à compléter — manches … »).
 
 ## Checklist accessibilité
 
@@ -362,6 +372,13 @@ les surfaces).
       `width` pour ne pas repeindre la page à chaque tick ; le sélecteur
       `#ai-media-mode` reste accessible au clavier avec son aide
       `aria-describedby` aux deux thèmes et à 375×812.
+- [ ] **Manches sans extrait (skipVerification)** : la case `#ai-skip-verify`
+      n'est visible qu'en mode audio, est masquée/décochée en mode image et
+      n'envoie `skipVerification: true` que cochée ; les manches `audioMissing`
+      affichent un badge « Extrait à compléter » dans le rail et un
+      avertissement non bloquant dans le volet (volet Source YouTube ouvert,
+      `data-audio-missing="1"`), la barre d'enregistrement et le toast listent
+      les manches concernées, et l'enregistrement reste possible sans blocage.
 - [ ] **Sans spoiler** : les propositions restent masquées tant que l'extrait
       n'a pas réellement démarré (hôte/public), la pochette n'apparaît qu'à la
       révélation.
@@ -371,7 +388,7 @@ les surfaces).
 ```bash
 npm test                                       # unitaires + intégration (dont src/ui-theme.test.ts)
 npm run typecheck
-npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts, e2e/host-sidebar.spec.ts, e2e/ai-chat.spec.ts, e2e/editor-3panes.spec.ts et e2e/ai-quiz.spec.ts (mode image)
+npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts, e2e/host-sidebar.spec.ts, e2e/ai-chat.spec.ts, e2e/editor-3panes.spec.ts et e2e/ai-quiz.spec.ts (modes image et sans vérification)
 ```
 
 Captures de contrôle recommandées (375 px et 1280 px, thème sombre et clair) :
