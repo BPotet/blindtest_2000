@@ -285,8 +285,14 @@ audio ajoutées ou remplacées SHALL être résolues côté serveur selon la mê
 règle que la génération : extraits officiels iTunes/Deezer d'abord
 (correspondance titre/artiste tolérante aux variantes d'édition/featuring,
 accents, alias et artistes multiples, confirmation des contributeurs Deezer,
-plan borné à 8 requêtes avec miroirs Deezer explicites, 12 résultats inspectés
-par recherche), puis recherche YouTube Data API uniquement en repli. Les manches image ajoutées ou remplacées (candidat portant `imageUrl`,
+plan borné à 8 requêtes avec miroirs Deezer explicites, repli Deezer automatique
+si iTunes échoue/est vide ou ne couvre pas assez les tokens significatifs de la
+requête — ex. covers « To the Hellfire » sans « Lorna Shore » — puis
+fusion/reclassement, requête Deezer structurée en complément seulement si la
+recherche libre est vide, appels Deezer espacés et retries bornés avec backoff
+sur HTTP 429/5xx/réseau/quota code 4 en HTTP 200 sans dépasser le timeout
+global, 12 résultats inspectés par recherche), puis recherche YouTube Data API
+uniquement en repli. Les manches image ajoutées ou remplacées (candidat portant `imageUrl`,
 `image` ou `imageQuery`) SHALL être résolues par le résolveur d'images sûr sans
 aucun appel preview/YouTube : URL http(s) ≤ 500 caractères, anti-SSRF avec
 résolution DNS et redirections revérifiées, timeout 5 s, `Content-Type:
@@ -309,7 +315,10 @@ collectif pour une collaboration) afin de maximiser les correspondances.
 Chaque tentative de revalidation preview SHALL être journalisée
 (`ai_chat_revalidation`, `stage: "preview_search"`) avec la requête envoyée,
 le fournisseur effectif, `resultsCount`, `matchingCount`, `code`/`reason`
-(`provider_error`, `no_result`, `no_match`) et le statut de tentative, et le
+(`provider_error`, `no_result`, `no_match`), le statut de tentative et, en cas
+d'erreur fournisseur, `httpStatus`, `providerCode`, `retryable`, le détail par
+fournisseur aplati `providerErrors` et un `detail` contenant la vraie raison
+bornée (ex. `HTTP 200`, `Quota limit exceeded`, code 4), et le
 log final `ai_chat_result` SHALL exposer `details.skipped` (titre, artiste,
 raison, `failureCode` et `roundIndex` éventuels) en plus de `skippedCount`. Pour les images, une manche image ajoutée ou
 remplacée dont le QCM est valide mais dont l'image reste introuvable/refusée
@@ -793,9 +802,11 @@ preview, YouTube, image) et `ai_chat_result` (succès, no-op, résultat de
 `dedupe`/déduplication finale). Les logs SHALL couvrir au minimum :
 - revalidations preview : `stage`, `attempt`/`maxAttempts`, `status`, `query`
   réellement envoyée, fournisseur effectif, `resultsCount`, `matchingCount`,
-  `code`/`reason` (`provider_error`, `no_result`, `no_match`), et dans
-  `ai_chat_result` le récapitulatif `details.skipped` (`title`, `artist`,
-  `reason`, `failureCode`, `roundIndex` éventuel) ;
+  `code`/`reason` (`provider_error`, `no_result`, `no_match`), en cas d'erreur
+  fournisseur `httpStatus`, `providerCode`, `retryable`, `providerErrors` et
+  `detail` avec la vraie raison bornée, et dans `ai_chat_result` le
+  récapitulatif `details.skipped` (`title`, `artist`, `reason`, `failureCode`,
+  `roundIndex` éventuel) ;
 - erreurs HTTP du LLM (statut, tentative, extrait borné du corps), timeout
   (durée), erreur réseau, réponse vide ou fournisseur (`status`, `attempt`,
   `maxAttempts`, `model`, `responseModel`, `provider`, `finishReason`,
@@ -864,6 +875,14 @@ sur stdout (info) ou stderr (warn/error).
   `warningCount`/`warnings` sans `failureType`, tandis que la réponse 200 reste
   honnête (`changed: false`, bilan avec « Points à vérifier », bilan partiel ou
   liste des images manquantes)
+
+#### Scenario: Morceau officiel trouvé sur Deezer malgré des covers iTunes
+- **WHEN** l'assistant ajoute ou remplace une manche « To the Hellfire » /
+  « Lorna Shore » et qu'iTunes ne renvoie que des covers sans Lorna Shore
+- **THEN** le serveur bascule sur Deezer, retente de façon bornée si Deezer
+  répond une erreur de quota, fusionne/reclasse les résultats et applique une
+  manche `preview` Deezer (`1378703412`, titre/artiste exacts), avec les
+  tentatives tracées dans `ai_chat_revalidation`/`ai_chat_result`
 
 ### Requirement: Dédoublonnage explicite des séries, films et jeux vidéo
 L'hôte SHALL pouvoir demander une repasse globale anti-doublons (par exemple

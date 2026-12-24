@@ -195,10 +195,25 @@ iTunes n'empêche pas le repli Deezer. Les candidats d'un même lot SHALL être
 résolus par fenêtres bornées (4 candidats maximum en parallèle, chacun avec un
 instantané du registre anti-doublon) puis fusionnés/dédoublonnés dans l'ordre
 déterministe des propositions, sans jamais dépasser 4 résolutions simultanées
-ni relancer une résolution déjà effectuée. Chaque tentative preview expose une
+ni relancer une résolution déjà effectuée. Le plan de requêtes reste borné à 8 étapes et sa latence bornée : les appels
+Deezer sont espacés et réessayés de façon bornée avec backoff sur HTTP 429,
+HTTP 5xx, erreurs réseau/timeout et erreur de quota Deezer code 4 en HTTP 200
+(cooldown), sans dépasser le timeout global ; une étape Deezer explicite peut
+utiliser en complément une requête structurée bornée
+(`track:"…" artist:"…"`) uniquement si la recherche libre ne renvoie aucun
+résultat exploitable. Sur une étape automatique, un repli Deezer est tenté dès
+qu'iTunes échoue, est vide ou renvoie des résultats qui ne couvrent pas assez
+les tokens significatifs de la requête (seuil 0,75, ex. covers « To the
+Hellfire » sans « Lorna Shore »), puis les catalogues sont fusionnés/reclassés.
+Chaque tentative preview expose une
 requête réellement envoyée, le fournisseur effectif, le nombre de résultats
-(`resultsCount`), le nombre de correspondances (`matchingCount`) et un code
-d'échec (`provider_error`, `no_result`, `no_match`) ; un candidat
+(`resultsCount`), le nombre de correspondances (`matchingCount`), un code
+d'échec (`provider_error`, `no_result`, `no_match`) et, en cas d'erreur
+fournisseur, le statut HTTP réel (`httpStatus`), le code applicatif éventuel
+(`providerCode`), le caractère réessayable (`retryable`) et le détail par
+fournisseur aplati (`providerErrors`, ex. `itunes HTTP 403: … ; deezer HTTP
+200: … Quota limit exceeded (code 4)`), le `detail` contenant la vraie raison
+bornée ; un candidat
 `no_audio_source` porte un `failureCode` agrégé (`provider_error`,
 `no_result` ou `no_match` selon que toutes les tentatives ont échoué, qu'aucune
 n'a renvoyé de résultat ou que seuls des résultats non pertinents ont été
@@ -226,8 +241,10 @@ bornées/expurgées). Le détail diagnostique `details.resolution` SHALL lister,
 l'identité du candidat (`title`, `artist`, `outcome`, `skipReason` et
 `failureCode` éventuel) et les champs de tentative (`stage`, `attempt`,
 `maxAttempts`, `status`, `query`, `provider`, `resultsCount`,
-`matchingCount`, `code`, `reason`, `detail`, `providerId`), afin que les logs
-bornés conservent la requête et la raison exacte d'un échec. Dans l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
+`matchingCount`, `code`, `reason`, `detail`, `providerId`, plus en cas
+d'erreur fournisseur `httpStatus`, `providerCode`, `retryable`,
+`providerErrors`), afin que les logs bornés conservent la requête et la raison
+exacte d'un échec. Dans l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
 de référence exclue » et l'aide du mode chanson SHALL indiquer le format
 conseillé « Titre — Artiste » ainsi que la résolution catalogue et l'exclusion
 de la référence.
@@ -256,13 +273,15 @@ de la référence.
 
 #### Scenario: Repli de recherche preview plus tolérant
 - **WHEN** iTunes renvoie des résultats non pertinents non vides pour la
-  requête complète d'un candidat ou d'une référence
-- **THEN** le serveur retente jusqu'à 4 variantes automatiques (titre nettoyé +
-  artiste simplifié, titre de base seul) et leurs miroirs Deezer explicites
-  (maximum 8 étapes), inspecte jusqu'à 12 résultats par recherche de candidat
-  (5 pour une référence) et accepte les variantes courantes de titre/artiste
-  (article « The », `AC/DC` ↔ `ACDC`/`R.E.M.` ↔ `REM`, suffixe entre
-  parenthèses, alias `pt`/`part`, `vol`/`volume`)
+  requête complète d'un candidat ou d'une référence, ou que leur couverture des
+  tokens significatifs de la requête est faible (ex. covers sans l'artiste)
+- **THEN** le serveur bascule sur Deezer, retente jusqu'à 4 variantes
+  automatiques (titre nettoyé + artiste simplifié, titre de base seul) et leurs
+  miroirs Deezer explicites (maximum 8 étapes, requête structurée seulement en
+  complément d'une recherche libre vide), inspecte jusqu'à 12 résultats par
+  recherche de candidat (5 pour une référence) et accepte les variantes
+  courantes de titre/artiste (article « The », `AC/DC` ↔ `ACDC`/`R.E.M.` ↔
+  `REM`, suffixe entre parenthèses, alias `pt`/`part`, `vol`/`volume`)
 
 #### Scenario: Variantes d'édition, featuring et accents résolus
 - **WHEN** le candidat s'intitule par exemple « Bohemian Rhapsody - Remastered
@@ -283,12 +302,24 @@ de la référence.
 
 #### Scenario: Diagnostics d'échec de résolution
 - **WHEN** aucun extrait officiel n'est trouvé après toutes les variantes et
-  aucune source fiable n'est disponible
+  aucune source fiable n'est disponible (ex. iTunes HTTP 403 et Deezer quota
+  HTTP 200 code 4 après retries)
 - **THEN** le candidat `no_audio_source` porte un `failureCode`
   (`provider_error`, `no_result` ou `no_match`), et le log `[ai-quiz]` contient
   `details.resolution` aplati (une entrée par tentative) avec la requête, le
-  fournisseur effectif, `resultsCount`, `matchingCount` et le code exact, y
-  compris `provider_error` quand iTunes et Deezer échouent
+  fournisseur effectif, `resultsCount`, `matchingCount`, le code exact, et en
+  cas d'erreur fournisseur `httpStatus`, `providerCode`, `retryable`,
+  `providerErrors` et un `detail` contenant la vraie raison (ex. `HTTP 200`,
+  `Quota limit exceeded`, code 4), y compris `provider_error` quand iTunes et
+  Deezer échouent
+
+#### Scenario: Morceau officiel présent sur Deezer mais absent d'iTunes
+- **WHEN** le LLM propose « To the Hellfire » / « Lorna Shore » et qu'iTunes ne
+  renvoie que des covers sans Lorna Shore
+- **THEN** le résolveur bascule sur Deezer, fusionne/reclasse les résultats et
+  crée une manche `preview` Deezer (`1378703412`, titre/artiste exacts, URL
+  `cdnt-preview.dzcdn.net`) sans recourir à YouTube, traces
+  `details.resolution` montrant la tentative `matched` côté Deezer
 
 #### Scenario: Lot LLM illisible retenté
 - **WHEN** un appel LLM renvoie un JSON invalide, tronqué ou un schéma hors

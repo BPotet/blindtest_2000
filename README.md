@@ -312,7 +312,8 @@ compléter ».
   vérification, et `details.resolution` aplati — une entrée par tentative avec
   titre/artiste, `outcome`, `skipReason`, `failureCode`, `stage`, `status`,
   `query`, fournisseur effectif, `resultsCount`, `matchingCount`, `code`,
-  `reason`, `detail`) sans jamais exposer la clé API.
+  `reason`, `detail`, et en cas d'erreur fournisseur `httpStatus`,
+  `providerCode`, `retryable`, `providerErrors`) sans jamais exposer la clé API.
 - **Endpoint** : `POST /api/quizzes/generate` (hôte connecté, limité à
   10 requêtes / minute / IP).
   - Corps : `{ "theme": "Tubes pop des années 80", "mode": "theme" | "song",
@@ -393,9 +394,17 @@ compléter ».
   (jusqu'à 4 variantes automatiques : requête complète d'abord, titre nettoyé
   + artiste brut, titre nettoyé + artiste simplifié, titre de base seul, puis
   leurs miroirs Deezer explicites) quand iTunes renvoie des résultats non
-  pertinents non vides ou échoue ; chaque recherche de candidat inspecte 12
-  résultats. Un candidat écarté faute de source porte `failureCode`
-  (`no_result`, `no_match`, `provider_error`). Les prompts audio demandent des
+  pertinents non vides, échoue, ou ne couvre pas assez les tokens significatifs
+  de la requête (ex. covers « To the Hellfire » sans « Lorna Shore ») ; les
+  résultats des deux catalogues sont alors fusionnés/reclassés. Une étape
+  Deezer explicite peut tenter en complément une requête structurée bornée si
+  la recherche libre ne renvoie rien ; les appels Deezer sont espacés et
+  réessayés de façon bornée (429/5xx/réseau/quota HTTP 200 code 4, cooldown,
+  timeout global). Chaque recherche de candidat inspecte 12 résultats. Un
+  candidat écarté faute de source porte `failureCode`
+  (`no_result`, `no_match`, `provider_error`), et les erreurs fournisseur
+  tracent `httpStatus`, `providerCode`, `retryable`, `providerErrors` et un
+  `detail` avec la vraie raison bornée. Les prompts audio demandent des
   métadonnées catalogue de base (titre sans suffixe `Remastered`/`Live`/`Radio
   Edit`/`featuring`, artiste principal ou collectif pour une collaboration).
   **Seulement si aucun extrait officiel n'est trouvé**, repli sur une recherche
@@ -826,7 +835,9 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   patch vide, champ interdit, manche candidate invalide, > 200 opérations,
   revalidations preview/YouTube/image (`stage`, `attempt`/`maxAttempts`,
   `status`, `query` envoyée, fournisseur effectif, `resultsCount`,
-  `matchingCount`, `code`/`reason` `provider_error`/`no_result`/`no_match`),
+  `matchingCount`, `code`/`reason` `provider_error`/`no_result`/`no_match`,
+  et en cas d'erreur fournisseur `httpStatus`, `providerCode`, `retryable`,
+  `providerErrors` et `detail` avec la vraie raison bornée),
   skips (`preview_validation`, `youtube_validation`, `image_validation`,
   `duplicate`…, avec `failureCode`, et récapitulatif `details.skipped` —
   `title`, `artist`, `reason`, `failureCode`, `roundIndex` — dans
@@ -929,14 +940,29 @@ côté serveur + navigateur, sans yt-dlp, ffmpeg ni stockage R2.
 
 - **Recherche** : dans le constructeur, champ « Extrait officiel 30 s » (ou touche
   Entrée) → `GET /api/previews/search?q=...` (hôte connecté, limité à 30 requêtes
-  / minute / IP). iTunes est interrogé en premier (`media=music`, jusqu'à 25
-  résultats bruts) ; Deezer sert de repli si iTunes ne renvoie rien ou échoue
-  (`limit=25`). La recherche demande 25 résultats au maximum (8 par défaut) pour
-  inspecter au-delà des premières positions, propage les contributeurs Deezer
-  éventuels (`contributors`) et expose un détail borné `/track/{id}` mis en
-  cache pour confirmer un featuring. Les versions manifestement non officielles
-  (covers, karaoké, tribute, remix, etc.) sont filtrées ou reléguées, et les
-  résultats sont mis en cache 5 min en mémoire (200 entrées max).
+  / minute / IP). La recherche éditeur interroge **iTunes et Deezer en
+  parallèle** (`media=music`/`limit=25` côté iTunes, `limit=25` côté Deezer),
+  fusionne et reclasse les deux catalogues pour qu'iTunes ne masque pas un
+  morceau officiel présent sur Deezer (ex. « To the Hellfire » / Lorna Shore :
+  iTunes ne renvoie que des covers, Deezer expose le titre officiel
+  `1378703412`). En résolution automatique, iTunes reste prioritaire mais
+  Deezer est tenté dès qu'iTunes échoue/est vide ou que ses résultats ne
+  couvrent pas assez les tokens significatifs de la requête (seuil 0,75,
+  mots-outils ignorés), puis les résultats sont fusionnés/reclassés ; les
+  étapes Deezer explicites peuvent utiliser en complément une requête
+  structurée `track:"…" artist:"…"` seulement si la recherche libre est vide.
+  Les appels Deezer sont espacés et réessayés de façon bornée avec backoff sur
+  HTTP 429/5xx/réseau/timeout et sur l'erreur de quota renvoyée en HTTP 200
+  (`Quota limit exceeded`, code 4, avec cooldown et `Retry-After` plafonné),
+  sans dépasser le timeout global. La recherche demande 25 résultats au maximum
+  (8 par défaut) pour inspecter au-delà des premières positions, propage les
+  contributeurs Deezer éventuels (`contributors`) et expose un détail borné
+  `/track/{id}` mis en cache pour confirmer un featuring. Les versions
+  manifestement non officielles (covers, karaoké, tribute, remix, etc.) sont
+  filtrées ou reléguées, et les résultats sont mis en cache 5 min en mémoire
+  (200 entrées max). En cas d'échec fournisseur, l'erreur expose le fournisseur,
+  le statut HTTP réel, le code applicatif, `retryable` et `providerErrors` avec
+  la vraie raison bornée.
 - **Sélection** : un clic sur un résultat remplit la manche (fournisseur + ID,
   titre/artiste, pochette, URL d'aperçu) et lance l'écoute dans l'éditeur. La
   réponse révélée est pré-remplie si elle était vide.
@@ -964,7 +990,7 @@ côté serveur + navigateur, sans yt-dlp, ffmpeg ni stockage R2.
 | Extrait | M4A/AAC, ~30,0 s | MP3, ~30,0 s |
 | CORS / HTTPS | `access-control-allow-origin: *`, HTTPS, Range supporté | idem |
 | Lecture Chromium | `play()` résolu, `currentTime` avance, `canPlayType` = `probably` | idem |
-| Recherches réelles | Français, Noël, anglais, anime : majoritairement bons résultats ; couvertures/derivatives parfois en tête, souvent corrigés en ajoutant l'artiste | Bons résultats sur les mêmes requêtes |
+| Recherches réelles | Français, Noël, anglais, anime : majoritairement bons résultats ; couvertures/derivatives parfois en tête, souvent corrigés en ajoutant l'artiste ; peut renvoyer HTTP 403 en rafale. Cas mesuré : « To the Hellfire Lorna Shore » ne renvoie que 3 covers sans Lorna Shore | Bons résultats sur les mêmes requêtes ; expose « To the Hellfire » / Lorna Shore (`1378703412`, ISRC `GBDHC2124401`) avec aperçu `cdnt-preview.dzcdn.net` ; quota par rafale en HTTP 200 (`Quota limit exceeded`, code 4) récupéré après ~4,5 s, d'où espacement + retries bornés |
 | Jeux vidéo | Officiels souvent trouvés avec l'artiste (`Toby Fox Megalovania`, `Persona 5 Last Surprise Lyn`, `Hollow Knight City of Tears Christopher Larkin`, `Minecraft Sweden C418`) ; Nintendo (Zelda/Mario) : surtout covers/arrangements | Repli utile selon les titres |
 | Expiration | URL stable (rafraîchie si absente) | Jeton `hdnea` ~900 s → **rafraîchissement par ID obligatoire** |
 
@@ -992,8 +1018,10 @@ npm run typecheck # vérification TypeScript
   embed, mur anti-bot localisé, cache, timeouts/erreurs), moteur de partie
   (lobby, verrouillage au 1er tap, scoring cumulé, reconnexion, isolation des
   salles), résolveur d'extraits iTunes/Deezer (filtrage des covers, cache,
-  timeouts, erreurs, rafraîchissement Deezer), validation des manches preview et
-  mapping du formulaire.
+  timeouts, erreurs, rafraîchissement Deezer, repli Deezer sur couverture
+  faible, fusion éditeur, retries 429/5xx/quota code 4 et métadonnées d'erreur ;
+  fixtures JSON réelles iTunes/Deezer pour Lorna Shore / « To the Hellfire »),
+  validation des manches preview et mapping du formulaire.
 - **Intégration** : une partie complète jouée via de vrais clients Socket.IO
   (création de salle, arrivée de 2 joueurs, réponses, scoring serveur, classement,
   isolation de deux salles simultanées), l'authentification hôte et le CRUD des
