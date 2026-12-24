@@ -1097,11 +1097,79 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(result.count).toBe(1);
     expect(result.applied.added).toBe(0);
     expect(result.skipped[0]).toMatchObject({
-      reason: 'duplicate_across_quiz',
-      failureCode: 'duplicate_across_quiz',
+      reason: 'duplicate',
+      failureCode: 'duplicate_round',
+      conflictOccurrences: 2,
     });
     expect(result.changed).toBe(false);
     expect(result.reply).toMatch(/doublon/);
+  });
+
+  it('accepte une bonne réponse réutilisée comme leurre puis une bonne réponse après un leurre (règle de 2 occurrences)', async () => {
+    const existing = draftRound({
+      previewTitle: 'La Bohème',
+      previewArtist: 'Charles Aznavour',
+      options: ['La Bohème', 'Emmenez-moi', 'Hier encore', 'For me formidable'],
+      correctIndex: 0,
+      answerLabel: 'Charles Aznavour — La Bohème',
+    });
+    const added = candidate({
+      title: 'Emmenez-moi',
+      artist: 'Charles Aznavour',
+      options: ['Emmenez-moi', 'La Bohème', 'Sur ma vie', 'À ma fille'],
+      correctIndex: 0,
+      answerLabel: 'Charles Aznavour — Emmenez-moi',
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai ajouté Emmenez-moi.",
+        operations: [{ op: 'add', rounds: [added] }],
+      }),
+    );
+    const previews = previewFetch({
+      itunes: [
+        {
+          match: 'emmenez',
+          track: itunesTrack({
+            trackId: 902,
+            trackName: 'Emmenez-moi',
+            artistName: 'Charles Aznavour',
+            previewUrl: 'https://audio.test/emmenez.m4a',
+          }),
+        },
+      ],
+    });
+    const previewService = new PreviewService({
+      fetchFn: previews as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      rng: () => 0.999999,
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+
+    const result = await chat.chat({
+      message: 'Ajoute Emmenez-moi',
+      draft: emptyDraft([existing]),
+    });
+
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+    expect(result.changed).toBe(true);
+    expect(result.applied.added).toBe(1);
+    expect(result.skipped).toEqual([]);
+    expect(result.warnings).toEqual([]);
+    expect(result.rounds.map((round) => round.answerLabel)).toEqual([
+      'Charles Aznavour — La Bohème',
+      'Charles Aznavour — Emmenez-moi',
+    ]);
+    const options = result.rounds.flatMap((round) => round.options);
+    expect(options.filter((option) => optionDuplicateKey(option) === optionDuplicateKey('Emmenez-moi'))).toHaveLength(2);
+    expect(options.filter((option) => optionDuplicateKey(option) === optionDuplicateKey('La Bohème'))).toHaveLength(2);
   });
 
   it('préserve les manches existantes sans appel réseau supplémentaire', async () => {
@@ -3890,7 +3958,7 @@ describe('AiQuizChat — manches image sans audio', () => {
     expect(previewFetchMock).not.toHaveBeenCalled();
   });
 
-  it('répare un add qui réutilise le titre d’une autre manche (même en variante) avant de l’appliquer', async () => {
+  it('répare un add qui réutilise une manche existante (même titre variante et même artiste) avant de l’appliquer', async () => {
     const blueBirdRound = {
       youtube: '',
       image: 'https://images.test/existing.png',
@@ -3902,27 +3970,22 @@ describe('AiQuizChat — manches image sans audio', () => {
       answerLabel: 'Toshiki Kadomatsu — Blue Bird',
     };
     const badAdd = imageCandidate({
-      title: 'Take On Me',
-      artist: 'a-ha',
+      title: 'Blue Bird (Live)',
+      artist: 'Toshiki Kadomatsu',
       question: 'Quel est ce morceau ?',
-      options: ['Take On Me', 'Blue Bird', 'The Sun Always Shines on T.V.', 'Hunting High and Low'],
+      options: ['Blue Bird (Live)', 'Take On Me', 'Stay With Me', 'Merry-Go-Round'],
       correctIndex: 0,
-      answerLabel: 'a-ha — Take On Me',
-      imageUrl: 'https://images.test/takeonme.png',
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird (Live)',
+      imageUrl: 'https://images.test/bluebird-live.png',
     });
     const badAddVariant = imageCandidate({
-      title: 'Take On Me',
-      artist: 'a-ha',
+      title: 'Blue Bird (Remastered)',
+      artist: 'Toshiki Kadomatsu',
       question: 'Quel est ce morceau ?',
-      options: [
-        'Take On Me',
-        'Blue Bird (Live)',
-        'The Sun Always Shines on T.V.',
-        'Hunting High and Low',
-      ],
+      options: ['Blue Bird (Remastered)', 'Take On Me', 'Stay With Me', 'Merry-Go-Round'],
       correctIndex: 0,
-      answerLabel: 'a-ha — Take On Me',
-      imageUrl: 'https://images.test/takeonme.png',
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird (Remastered)',
+      imageUrl: 'https://images.test/bluebird-remaster.png',
     });
     const repairedAdd = imageCandidate({
       title: 'Take On Me',
@@ -3943,19 +4006,19 @@ describe('AiQuizChat — manches image sans audio', () => {
       .fn()
       .mockResolvedValueOnce(
         llmReply({
-          reply: "J'ai ajouté Take On Me.",
+          reply: "J'ai ajouté Blue Bird (Live).",
           operations: [{ op: 'add', rounds: [badAdd] }],
         }),
       )
       .mockResolvedValueOnce(
         llmReply({
-          reply: "J'ai ajouté Take On Me.",
+          reply: "J'ai ajouté Blue Bird (Remastered).",
           operations: [{ op: 'add', rounds: [badAddVariant] }],
         }),
       )
       .mockResolvedValueOnce(
         llmReply({
-          reply: "J'ai ajouté Take On Me avec des propositions distinctes.",
+          reply: "J'ai ajouté Take On Me.",
           operations: [{ op: 'add', rounds: [repairedAdd] }],
         }),
       );
@@ -3984,8 +4047,6 @@ describe('AiQuizChat — manches image sans audio', () => {
         'Stay on These Roads',
       ],
     });
-    const allOptions = result.rounds.flatMap((round) => round.options);
-    expect(new Set(allOptions.map(optionDuplicateKey)).size).toBe(allOptions.length);
     for (const callIndex of [1, 2]) {
       const repairBody = JSON.parse(
         String((llmFetch.mock.calls[callIndex] as unknown as [string, RequestInit])[1].body),
@@ -3998,15 +4059,15 @@ describe('AiQuizChat — manches image sans audio', () => {
       expect(repairMessage).toMatch(/manche 1 « Blue Bird »/);
       expect(repairMessage).toMatch(/quasi identiques/);
     }
-    const attemptLogs = logs.filter((entry) => entry.code === 'duplicate_across_quiz_repair_attempt');
+    const attemptLogs = logs.filter((entry) => entry.code === 'duplicate_round_repair_attempt');
     expect(attemptLogs).toHaveLength(2);
     expect(attemptLogs[0]?.details).toMatchObject({
       attempt: 1,
       maxAttempts: 5,
       issues: [
         expect.objectContaining({
-          kind: 'duplicate_across_quiz',
-          conflictText: 'Blue Bird',
+          kind: 'duplicate_round',
+          conflictText: 'Blue Bird (Live)',
           conflictingText: 'Blue Bird',
           conflictingKind: 'title',
           conflictingRoundIndex: 0,
@@ -4015,7 +4076,7 @@ describe('AiQuizChat — manches image sans audio', () => {
       ],
     });
     expect(attemptLogs[1]?.details).toMatchObject({ attempt: 2, maxAttempts: 5 });
-    expect(logs.find((entry) => entry.code === 'duplicate_across_quiz_repaired')?.details).toMatchObject({
+    expect(logs.find((entry) => entry.code === 'duplicate_round_repaired')?.details).toMatchObject({
       attempts: 2,
       maxAttempts: 5,
     });
@@ -4039,13 +4100,13 @@ describe('AiQuizChat — manches image sans audio', () => {
       answerLabel: 'Toshiki Kadomatsu — Blue Bird',
     };
     const badAdd = imageCandidate({
-      title: 'Ride on Time',
-      artist: 'Tatsuro Yamashita',
+      title: 'Blue Bird (Remastered)',
+      artist: 'Toshiki Kadomatsu',
       question: 'Quel est ce morceau ?',
-      options: ['Ride on Time', 'Take On Me', 'Stay With Me', 'Merry-Go-Round'],
+      options: ['Blue Bird (Remastered)', 'Take On Me', 'Stay With Me', 'Merry-Go-Round'],
       correctIndex: 0,
-      answerLabel: 'Tatsuro Yamashita — Ride on Time',
-      imageUrl: 'https://images.test/ride.png',
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird (Remastered)',
+      imageUrl: 'https://images.test/bluebird-remaster.png',
     });
     const validUpdate = {
       op: 'update',
@@ -4055,7 +4116,7 @@ describe('AiQuizChat — manches image sans audio', () => {
     const logs: AiChatLogEntry[] = [];
     const llmFetch = vi.fn(async () =>
       llmReply({
-        reply: "J'ai ajouté Ride on Time et reformulé la question.",
+        reply: "J'ai ajouté Blue Bird (Remastered) et reformulé la question.",
         operations: [{ op: 'add', rounds: [badAdd] }, validUpdate],
       }),
     );
@@ -4065,7 +4126,7 @@ describe('AiQuizChat — manches image sans audio', () => {
     });
 
     const result = await chat.chat({
-      message: 'Ajoute Ride on Time',
+      message: 'Ajoute Blue Bird (Remastered)',
       draft: emptyDraft([blueBirdRound]),
     });
 
@@ -4080,57 +4141,60 @@ describe('AiQuizChat — manches image sans audio', () => {
     });
     expect(result.skipped).toEqual([
       expect.objectContaining({
-        title: 'Ride on Time',
-        reason: 'duplicate_across_quiz',
-        failureCode: 'duplicate_across_quiz',
+        title: 'Blue Bird (Remastered)',
+        reason: 'duplicate',
+        failureCode: 'duplicate_round',
         roundIndex: 1,
         conflictRoundIndex: 0,
         conflictRoundTitle: 'Blue Bird',
-        conflictText: 'Ride on Time',
-        conflictKind: 'option',
+        conflictText: 'Blue Bird',
+        conflictKind: 'title',
+        conflictOccurrences: 2,
       }),
     ]);
     expect(result.skipped[0]!.detail).toMatch(/manche 1 « Blue Bird »/);
     expect(result.warnings).toEqual([
       expect.objectContaining({
-        code: 'duplicate_across_quiz',
+        code: 'duplicate_round',
         operation: 'add',
         operationIndex: 0,
         roundIndex: 1,
         conflictRoundIndex: 0,
         conflictRoundTitle: 'Blue Bird',
-        conflictText: 'Ride on Time',
-        conflictKind: 'option',
+        conflictText: 'Blue Bird',
+        conflictKind: 'title',
+        conflictOccurrences: 2,
       }),
     ]);
     expect(result.reply).toMatch(/doublon/i);
     expect(imageFetch).not.toHaveBeenCalled();
     expect(previewFetchMock).not.toHaveBeenCalled();
 
-    const attemptLogs = logs.filter((entry) => entry.code === 'duplicate_across_quiz_repair_attempt');
+    const attemptLogs = logs.filter((entry) => entry.code === 'duplicate_round_repair_attempt');
     expect(attemptLogs).toHaveLength(5);
     expect(attemptLogs.map((entry) => entry.details?.attempt)).toEqual([1, 2, 3, 4, 5]);
     for (const attemptLog of attemptLogs) {
       expect(attemptLog.details).toMatchObject({ maxAttempts: 5 });
     }
-    const failureLog = logs.find((entry) => entry.code === 'duplicate_across_quiz_repair_failed');
+    const failureLog = logs.find((entry) => entry.code === 'duplicate_round_repair_failed');
     expect(failureLog?.details).toMatchObject({
       attempts: 5,
       maxAttempts: 5,
       initialIssueCount: 1,
     });
-    const skippedLog = logs.find((entry) => entry.code === 'skipped_duplicate_across_quiz');
+    const skippedLog = logs.find((entry) => entry.code === 'skipped_duplicate');
     expect(skippedLog).toMatchObject({
       event: 'ai_chat_failure',
       level: 'warn',
       failureType: 'duplicate',
       details: expect.objectContaining({
-        reason: 'duplicate_across_quiz',
-        failureCode: 'duplicate_across_quiz',
+        reason: 'duplicate',
+        failureCode: 'duplicate_round',
         conflictRoundIndex: 0,
         conflictRoundTitle: 'Blue Bird',
-        conflictText: 'Ride on Time',
-        conflictKind: 'option',
+        conflictText: 'Blue Bird',
+        conflictKind: 'title',
+        conflictOccurrences: 2,
       }),
     });
     const resultLog = logs.find((entry) => entry.code === 'applied');
@@ -4460,7 +4524,7 @@ describe('AiQuizChat — manches image sans audio', () => {
         conflictRoundTitle: 'Morceau 1',
         conflictText: 'Leurre Partagé',
         conflictKind: 'option',
-        conflictOccurrences: 2,
+        conflictOccurrences: 3,
       }),
     ]);
     expect(result.skipped[0]!.detail).toMatch(/duplicate_option_limit/);
@@ -4470,7 +4534,7 @@ describe('AiQuizChat — manches image sans audio', () => {
         operation: 'add',
         operationIndex: 0,
         roundIndex: 2,
-        conflictOccurrences: 2,
+        conflictOccurrences: 3,
       }),
     ]);
     const sharedKey = optionDuplicateKey('Leurre Partagé');
@@ -4501,7 +4565,7 @@ describe('AiQuizChat — manches image sans audio', () => {
           kind: 'duplicate_option_limit',
           conflictText: 'Leurre Partagé (Live)',
           conflictingText: 'Leurre Partagé',
-          occurrenceCount: 2,
+          occurrenceCount: 3,
           limitExceeded: true,
         }),
       ],
@@ -4514,7 +4578,7 @@ describe('AiQuizChat — manches image sans audio', () => {
     expect(logs.find((entry) => entry.code === 'skipped_duplicate_option_limit')?.details).toMatchObject({
       reason: 'duplicate_option_limit',
       failureCode: 'duplicate_option_limit',
-      conflictOccurrences: 2,
+      conflictOccurrences: 3,
     });
     expect(logs.find((entry) => entry.code === 'applied')?.details).toMatchObject({
       duplicateRepairAttempts: 5,

@@ -77,10 +77,19 @@ export const AI_QUIZ_MIN_DURATION_SECONDS = 5;
 export const AI_QUIZ_MAX_DURATION_SECONDS = 30;
 export const AI_QUIZ_DEFAULT_DURATION_SECONDS = 20;
 export const AI_QUIZ_MAX_THEME_LENGTH = 300;
-export const AI_MAX_CANDIDATES = 15;
+export const AI_MAX_CANDIDATES = 30;
+/**
+ * Taille de lot historique (15 manches) utilisée pour dimensionner le budget
+ * d'appels LLM : le plafond reste proportionné à la demande (40 manches = 8
+ * appels, 100 manches = 12) même si un appel peut désormais demander jusqu'à
+ * 30 candidats pour couvrir une génération de 25 manches en un seul appel.
+ */
+export const AI_LLM_BUDGET_BATCH_SIZE = 15;
 export const AI_DEFAULT_MAX_LLM_CALLS = AI_DEFAULT_MAX_RETRIES + 1;
 export const AI_MAX_LLM_CALLS = 15;
 export const AI_DEFAULT_TIMEOUT_MS = 45_000;
+/** Timeout d'une tentative LLM de génération (lot jusqu'à 30 candidats). */
+export const AI_GENERATION_TIMEOUT_MS = 60_000;
 /** Garde-fou de durée totale d'une chaîne de tentatives HTTP (retries + replis). */
 export const AI_DEFAULT_TOTAL_TIMEOUT_MS = 120_000;
 /** Budget maximal de résolution de la chanson de référence (au-delà : fallback parsé). */
@@ -140,7 +149,7 @@ export interface QuizGeneratorOptions {
   youtubeSearch?: YouTubeSearcher | null;
   /** Vérificateur de disponibilité/audio YouTube (injectable pour les tests). */
   youtubeValidator: YouTubeValidator;
-  /** Timeout d'un appel LLM (ms). Défaut : 45 s (lots bornés). */
+  /** Timeout d'un appel LLM (ms). Défaut : 60 s pour la génération (lots jusqu'à 30 candidats). */
   timeoutMs?: number;
   /** Durée totale maximale d'une chaîne de tentatives/retries (ms). Défaut : 120 s. */
   totalTimeoutMs?: number;
@@ -153,8 +162,8 @@ export interface QuizGeneratorOptions {
   /**
    * Nombre total d'appels LLM max (lots successifs bornés). Par défaut :
    * 6 appels (1 lot initial + 5 retries de validation), augmenté d'un appel
-   * de réserve par lot de 15 manches au-delà (40 manches = 8, 100 = 12,
-   * plafonné à 15), plus 1 en mode chanson de référence.
+   * de réserve par lot historique de 15 manches au-delà (40 manches = 8,
+   * 100 = 12, plafonné à 15), plus 1 en mode chanson de référence.
    */
   maxLlmCalls?: number;
   /** Résolveur d'images (injectable pour les tests). */
@@ -199,7 +208,6 @@ export interface GeneratedRound {
 export type SkipReason =
   | 'invalid_llm_round'
   | 'duplicate'
-  | 'duplicate_across_quiz'
   | 'duplicate_option_limit'
   | 'reference_excluded'
   | 'no_audio_source'
@@ -222,7 +230,7 @@ export interface SkippedCandidate {
   /** Texte déjà présent dans l'autre manche (titre ou option). */
   conflictText?: string;
   conflictKind?: 'option' | 'title';
-  /** Nombre d'occurrences existantes du texte en conflit (2 pour une limite atteinte). */
+  /** Nombre total d'occurrences en comptant l'occurrence refusée (3 pour une limite atteinte). */
   conflictOccurrences?: number;
 }
 
@@ -315,7 +323,6 @@ function buildNoRoundsAudioMessage(
   const labels: Record<SkipReason, string> = {
     invalid_llm_round: 'proposition IA invalide',
     duplicate: 'doublon',
-    duplicate_across_quiz: 'doublon entre manches du quiz',
     duplicate_option_limit: 'limite de 2 occurrences par proposition dépassée',
     reference_excluded: 'chanson de référence exclue',
     no_audio_source: 'aucun extrait officiel ni repli YouTube',
@@ -339,6 +346,23 @@ function buildNoRoundsAudioMessage(
 
 export type QuizGenerationLogEvent = 'ai_quiz_generation';
 
+export interface QuizGenerationBatchTiming {
+  index: number;
+  candidateCount: number;
+  missing: number;
+  llmMs: number;
+  resolutionMs: number;
+  produced: number;
+}
+
+export interface QuizGenerationTimings {
+  referenceMs: number;
+  llmMs: number;
+  resolutionMs: number;
+  totalMs: number;
+  batches: QuizGenerationBatchTiming[];
+}
+
 export interface QuizGenerationLogEntry {
   ts?: string;
   event: QuizGenerationLogEvent;
@@ -351,6 +375,7 @@ export interface QuizGenerationLogEntry {
   /** Plafond d'appels LLM effectivement accordé à la demande. */
   maxLlmCalls?: number;
   durationMs?: number;
+  timings?: QuizGenerationTimings;
   sources?: { preview: number; youtube: number; image?: number; unverified?: number };
   skipVerification?: boolean;
   missingAudioCount?: number;
@@ -1226,7 +1251,7 @@ export const SYSTEM_PROMPT = [
   "- Propose des morceaux réels et connus, variés, sans doublon de morceau (même titre/artiste).",
   "- 4 propositions distinctes par manche, une seule bonne réponse, correctIndex entre 0 et 3. Place la bonne réponse à une position variée (jamais systématiquement la première) : le serveur mélange ensuite uniformément les 4 propositions et remappe correctIndex.",
   "- AUCUN DOUBLON NI QUASI-DOUBLON DANS LES 4 PROPOSITIONS : les 4 options doivent être 4 textes strictement distincts, sans jamais répéter le même titre ni proposer deux variantes proches du même morceau ou de la même œuvre (par exemple jamais « Blue Bird » deux fois ni « Blue Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou une autre variante d'édition/casse/ponctuation). La bonne réponse n'apparaît qu'une seule fois parmi les 4 propositions ; les 3 autres sont de vraies mauvaises réponses distinctes. Si tu ne trouves pas 4 titres réellement distincts et plausibles, choisis un autre morceau/œuvre plutôt que de répéter une proposition.",
-  "- DOUBLONS INTER-MANCHES LIMITÉS : aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques. Une même proposition-leurre (texte normalisé : casse, accents, ponctuation, suffixes d'édition « Remastered », « Live », « Deluxe »… et « feat. ») peut donc être réutilisée au maximum 2 fois dans deux manches différentes, mais sa 3e occurrence est interdite. En revanche, le titre de chaque manche et la bonne réponse restent strictement uniques dans tout le quiz : pas deux manches sur le même morceau/œuvre, et une bonne réponse ne doit jamais réapparaître comme leurre dans une autre manche. Avant de répondre, vérifie que chaque titre de manche et la bonne réponse sont uniques, et qu'aucune proposition n'apparaît plus de 2 fois dans tout le quiz généré.",
+  "- DOUBLONS INTER-MANCHES LIMITÉS : aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques. Toutes les propositions comptent dans cette limite, qu'elles soient bonnes réponses ou leurres (texte normalisé : casse, accents, ponctuation, suffixes d'édition « Remastered », « Live », « Deluxe »… et « feat. ») : une proposition peut donc être réutilisée jusqu'à 2 fois au total dans deux manches différentes — par exemple comme leurre puis comme bonne réponse, ou comme bonne réponse puis comme leurre — mais sa 3e occurrence est interdite. En revanche, deux manches ne doivent jamais porter le même morceau/œuvre (même titre canonique et même artiste) : n'utilise jamais deux fois le même couple titre/artiste pour des manches différentes. Avant de répondre, vérifie qu'aucune proposition n'apparaît plus de 2 fois dans tout le quiz généré et qu'aucune manche ne répète le même titre avec le même artiste.",
   "- Les 4 propositions doivent être dans le même format homogène : des titres de morceaux seuls, SANS nom d'artiste. L'artiste ne va que dans le champ artist et dans answerLabel au format « Artiste — Titre ».",
   "- Exemple cohérent : pour title « La vie en rose » et artist « Édith Piaf », options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »] (jamais « Édith Piaf — La vie en rose » parmi les options), correctIndex 0, answerLabel « Édith Piaf — La vie en rose ».",
   "- La proposition correcte et answerLabel doivent contenir le titre du morceau ; la proposition correcte ne doit jamais être la seule à contenir le nom de l'artiste.",
@@ -1251,7 +1276,7 @@ export const IMAGE_SYSTEM_PROMPT = [
   "- N'utilise jamais de champ audio (youtube, previewUrl, audioSource, etc.) et ne promets aucun extrait sonore.",
   "- 4 propositions distinctes par manche, une seule bonne réponse, correctIndex entre 0 et 3, question et answerLabel en français cohérents avec la bonne proposition. Place la bonne réponse à une position variée (jamais systématiquement la première) : le serveur mélange ensuite uniformément les 4 propositions et remappe correctIndex.",
   "- AUCUN DOUBLON NI QUASI-DOUBLON DANS LES 4 PROPOSITIONS : les 4 options doivent être 4 textes strictement distincts, sans jamais répéter la même réponse ni proposer deux variantes proches de la même œuvre/franchise (par exemple jamais « Blue Bird » deux fois ni « Blue Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou une autre variante d'édition/casse/ponctuation). La bonne réponse n'apparaît qu'une seule fois parmi les 4 propositions ; les 3 autres sont de vraies mauvaises réponses distinctes. Si tu ne trouves pas 4 réponses réellement distinctes et plausibles, choisis un autre sujet plutôt que de répéter une proposition.",
-  "- DOUBLONS INTER-MANCHES LIMITÉS : aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques. Une même proposition-leurre (texte normalisé : casse, accents, ponctuation, suffixes d'édition « Remastered », « Live », « Deluxe »… et « feat. ») peut donc être réutilisée au maximum 2 fois dans deux manches différentes, mais sa 3e occurrence est interdite. En revanche, le titre de chaque manche et la bonne réponse restent strictement uniques dans tout le quiz : pas deux manches sur le même morceau/œuvre, et une bonne réponse ne doit jamais réapparaître comme leurre dans une autre manche. Avant de répondre, vérifie que chaque titre de manche et la bonne réponse sont uniques, et qu'aucune proposition n'apparaît plus de 2 fois dans tout le quiz généré.",
+  "- DOUBLONS INTER-MANCHES LIMITÉS : aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques. Toutes les propositions comptent dans cette limite, qu'elles soient bonnes réponses ou leurres (texte normalisé : casse, accents, ponctuation, suffixes d'édition « Remastered », « Live », « Deluxe »… et « feat. ») : une proposition peut donc être réutilisée jusqu'à 2 fois au total dans deux manches différentes — par exemple comme leurre puis comme bonne réponse, ou comme bonne réponse puis comme leurre — mais sa 3e occurrence est interdite. En revanche, deux manches ne doivent jamais porter le même morceau/œuvre (même titre canonique et même artiste) : n'utilise jamais deux fois le même couple titre/artiste pour des manches différentes. Avant de répondre, vérifie qu'aucune proposition n'apparaît plus de 2 fois dans tout le quiz généré et qu'aucune manche ne répète le même titre avec le même artiste.",
   "- Les 4 propositions doivent rester homogènes (mêmes formats, sans préfixe de catégorie dans une seule option). La bonne proposition et answerLabel doivent contenir le champ title.",
   "- L'image est uniquement un indice visuel : elle ne doit pas contenir le texte de la réponse, le titre ni answerLabel (pas de fuite de la réponse).",
   "- Les leurres doivent être plausibles (même thème, époque, lieu ou catégorie) et différents de la bonne réponse.",
@@ -1346,7 +1371,7 @@ export const DUPLICATE_OPTIONS_RETRY_NOTE =
   'La tentative précédente contenait des propositions QCM en double ou quasi identiques (même titre répété, variante d’édition, de casse ou de ponctuation). Pour chaque manche, renvoie 4 propositions strictement distinctes et sans ambiguïté (par exemple ne répète jamais « Blue Bird » ni « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou toute autre variante) et n’indique la bonne réponse qu’une seule fois.';
 
 export const DUPLICATE_ACROSS_QUIZ_RULE =
-  "aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques (le titre de chaque manche et la bonne réponse restent strictement uniques : pas deux manches sur le même morceau, et une bonne réponse ne doit jamais réapparaître comme leurre ailleurs)";
+  "aucune proposition ne doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques (toutes options confondues, bonnes réponses et leurres, comptent dans la limite de 2 occurrences : une proposition peut être réutilisée jusqu'à 2 fois au total, y compris comme bonne réponse dans une manche et comme leurre dans une autre, mais jamais 3 fois ; en revanche, deux manches ne doivent jamais porter le même morceau/œuvre, c'est-à-dire le même titre canonique avec le même artiste)";
 
 function formatConflictExample(conflict: QuizOptionConflict): string {
   const existing = conflict.existing;
@@ -1355,6 +1380,10 @@ function formatConflictExample(conflict: QuizOptionConflict): string {
       ? `manche ${existing.roundIndex + 1}${existing.roundTitle ? ` « ${existing.roundTitle} »` : ''}`
       : 'une autre manche du quiz';
   if (conflict.limitExceeded) {
+    const existingCount =
+      conflict.existingOccurrences.length > 0
+        ? conflict.existingOccurrences.length
+        : Math.max(0, conflict.occurrenceCount - 1);
     const occurrences = conflict.existingOccurrences
       .map((owner) =>
         owner.roundIndex !== undefined
@@ -1362,13 +1391,9 @@ function formatConflictExample(conflict: QuizOptionConflict): string {
           : 'autre manche',
       )
       .join(', ');
-    return `« ${conflict.text} » (option) apparaîtrait une ${conflict.occurrenceCount + 1}e fois (déjà ${conflict.occurrenceCount} occurrences : ${occurrences})`;
+    return `« ${conflict.text} » (option) apparaîtrait une ${conflict.occurrenceCount}e fois (déjà ${existingCount} occurrences : ${occurrences})`;
   }
-  const existingLabel =
-    existing.kind === 'title'
-      ? `titre « ${existing.text} »`
-      : `proposition « ${existing.text} »`;
-  return `« ${conflict.text} » (${conflict.kind === 'title' ? 'titre de manche' : 'option'}) déjà présent dans ${where} comme ${existingLabel}`;
+  return `« ${conflict.text} » (manche) est déjà présente dans ${where} avec le même titre canonique et le même artiste`;
 }
 
 /** Rappel ciblé avec exemples dynamiques des conflits inter-manches détectés. */
@@ -1377,12 +1402,27 @@ export function buildDuplicateAcrossQuizRetryNote(
 ): string {
   const examples = conflicts.slice(0, 4).map(formatConflictExample).join(' ; ');
   const hasLimit = conflicts.some((conflict) => conflict.limitExceeded);
+  const hasRound = conflicts.some((conflict) => conflict.conflictReason === 'duplicate_round');
+  const fixes: string[] = [];
+  if (hasLimit) {
+    fixes.push(
+      'Remplace toute 3e occurrence d’une même proposition par une proposition réellement différente (une proposition peut être réutilisée jusqu’à 2 fois au total, comme bonne réponse ou comme leurre).',
+    );
+  }
+  if (hasRound) {
+    fixes.push(
+      'Ne propose jamais deux manches sur le même morceau/œuvre (même titre canonique et même artiste), même avec une variante d’édition.',
+    );
+  }
+  if (fixes.length === 0) {
+    fixes.push(
+      'Choisis des propositions et des manches réellement différentes de tout ce qui existe déjà dans le quiz.',
+    );
+  }
   return [
-    `La tentative précédente dépassait la limite de doublons ou réutilisait un titre/une bonne réponse dans une autre manche du quiz${examples ? ` : ${examples}` : ''}.`,
+    `La tentative précédente dépassait la limite de 2 occurrences d’une proposition ou proposait une manche déjà présente (même titre et même artiste)${examples ? ` : ${examples}` : ''}.`,
     `Rappel impératif : ${DUPLICATE_ACROSS_QUIZ_RULE}, sans variante de casse, d’accents, de ponctuation, d’édition ou de « feat. ».`,
-    hasLimit
-      ? 'Remplace toute 3e occurrence d’une même proposition par un leurre réellement différent ; ne réutilise jamais un titre de manche ni une bonne réponse ailleurs dans le quiz.'
-      : 'Choisis des leurres et des manches réellement différents de tout ce qui existe déjà dans le quiz ; ne réutilise jamais un titre de manche ni une bonne réponse ailleurs, même comme mauvaise proposition.',
+    ...fixes,
   ].join(' ');
 }
 
@@ -1398,9 +1438,14 @@ function quizConflictSkipFields(conflict: QuizOptionConflict): Pick<
   | 'conflictOccurrences'
 > {
   const limit = conflict.limitExceeded;
+  const duplicateRound = conflict.conflictReason === 'duplicate_round';
   return {
-    reason: limit ? 'duplicate_option_limit' : 'duplicate_across_quiz',
-    failureCode: limit ? 'duplicate_option_limit' : 'duplicate_across_quiz',
+    reason: limit ? 'duplicate_option_limit' : 'duplicate',
+    failureCode: limit
+      ? 'duplicate_option_limit'
+      : duplicateRound
+        ? 'duplicate_round'
+        : 'duplicate',
     detail: describeQuizOptionConflict(conflict),
     ...(conflict.existing.roundIndex !== undefined
       ? { conflictRoundIndex: conflict.existing.roundIndex }
@@ -2805,7 +2850,7 @@ export class QuizGenerator {
       model: opts.model,
       baseUrl: opts.baseUrl,
       fetchFn: opts.fetchFn,
-      timeoutMs: opts.timeoutMs,
+      timeoutMs: opts.timeoutMs ?? AI_GENERATION_TIMEOUT_MS,
       totalTimeoutMs: opts.totalTimeoutMs,
       maxRetries: opts.maxRetries,
       retryDelayMs: opts.retryDelayMs,
@@ -2819,15 +2864,18 @@ export class QuizGenerator {
 
   /**
    * Plafond d'appels LLM pour une demande : 6 appels par défaut (1 lot initial
-   * + 5 retries de validation), augmenté d'un appel de réserve par lot de 15
-   * manches au-delà de ce socle (20 manches = 7, 40 = 8, 100 = 12), plafonné à
-   * AI_MAX_LLM_CALLS (15). En mode « chanson de référence », un appel de
-   * réserve supplémentaire est accordé (le serveur exclut la référence et
-   * rejette davantage de candidats). Un réglage explicite reste prioritaire.
+   * + 5 retries de validation), augmenté d'un appel de réserve par lot
+   * historique de 15 manches au-delà de ce socle (20 manches = 7, 40 = 8,
+   * 100 = 12), plafonné à AI_MAX_LLM_CALLS (15). Le budget reste indexé sur
+   * 15 manches (et non 30) pour préserver la marge de réparation des longs
+   * quiz même si un appel peut désormais regrouper jusqu'à 30 candidats. En
+   * mode « chanson de référence », un appel de réserve supplémentaire est
+   * accordé (le serveur exclut la référence et rejette davantage de
+   * candidats). Un réglage explicite reste prioritaire.
    */
   private resolveMaxLlmCalls(requestedCount: number, mode: GenerationMode = 'theme'): number {
     if (this.configuredMaxLlmCalls !== undefined) return this.configuredMaxLlmCalls;
-    const productiveBatches = Math.ceil(requestedCount / AI_MAX_CANDIDATES);
+    const productiveBatches = Math.ceil(requestedCount / AI_LLM_BUDGET_BATCH_SIZE);
     const base = Math.max(
       AI_DEFAULT_MAX_LLM_CALLS,
       productiveBatches + AI_DEFAULT_MAX_RETRIES,
@@ -2882,6 +2930,7 @@ export class QuizGenerator {
     // au LLM et pouvoir l'exclure explicitement des manches. Le mode image ne
     // déclenche jamais d'appel preview/YouTube. En mode « sans vérification »,
     // aucun appel catalogue n'est lancé : la saisie parsée sert de référence.
+    const referenceStartedAt = Date.now();
     const reference =
       mode === 'song' && mediaMode === 'audio'
         ? skipVerification
@@ -2890,6 +2939,7 @@ export class QuizGenerator {
               timeoutMs: AI_REFERENCE_RESOLVE_TIMEOUT_MS,
             })
         : undefined;
+    const referenceMs = Date.now() - referenceStartedAt;
     const referenceLog = reference
       ? {
           input: reference.input.slice(0, 120),
@@ -2949,14 +2999,27 @@ export class QuizGenerator {
       selectedTrackKeys: new Set<string>(),
       selectedYoutubeIds: new Set<string>(),
     };
-    // Registre global (titres de manches + toutes les propositions retenues) :
-    // une proposition-leurre apparaît au maximum 2 fois dans tout le quiz
-    // (jamais 3), tandis que titres de manches et bonnes réponses restent
-    // strictement uniques.
+    // Registre global (manches + toutes les propositions retenues) : une
+    // proposition (bonne réponse ou leurre) apparaît au maximum 2 fois dans
+    // tout le quiz, jamais 3 ; deux manches ne peuvent pas partager le même
+    // titre canonique et le même artiste.
     const quizOptions = new QuizOptionRegistry();
     let duplicateOptionsRejectedCount = 0;
     let duplicateAcrossQuizRejectedCount = 0;
     let duplicateOptionLimitRejectedCount = 0;
+    let duplicateRoundRejectedCount = 0;
+    const timings: QuizGenerationTimings = {
+      referenceMs,
+      llmMs: 0,
+      resolutionMs: 0,
+      totalMs: 0,
+      batches: [],
+    };
+    const timingsSnapshot = (): QuizGenerationTimings => ({
+      ...timings,
+      totalMs: Date.now() - startedAt,
+      batches: timings.batches.map((batch) => ({ ...batch })),
+    });
     const duplicateAcrossQuizConflicts: QuizOptionConflict[] = [];
     const avoid: string[] = [];
     let title = (input.title ?? '').trim().slice(0, 120);
@@ -2968,6 +3031,16 @@ export class QuizGenerator {
     while (rounds.length < requestedCount && llmCalls < maxLlmCalls) {
       const missing = requestedCount - rounds.length;
       const candidateCount = Math.min(AI_MAX_CANDIDATES, firstCallDone ? missing + 2 : missing + 4);
+      const batchTiming: QuizGenerationBatchTiming = {
+        index: timings.batches.length,
+        candidateCount,
+        missing,
+        llmMs: 0,
+        resolutionMs: 0,
+        produced: 0,
+      };
+      const roundsBeforeBatch = rounds.length;
+      const llmStartedAt = Date.now();
       let parsed: ParsedLlmResponse;
       try {
         parsed = await this.callLlm({
@@ -2987,6 +3060,10 @@ export class QuizGenerator {
           // qu'il reste du budget. Les erreurs HTTP/auth/réseau gardent leur
           // traitement existant.
           llmCalls += 1;
+          const failedLlmMs = Date.now() - llmStartedAt;
+          timings.llmMs += failedLlmMs;
+          batchTiming.llmMs += failedLlmMs;
+          timings.batches.push(batchTiming);
           const parseCode =
             err.diagnostic?.code ?? err.diagnostic?.failureType ?? '';
           const retryableFormatError =
@@ -3011,6 +3088,7 @@ export class QuizGenerator {
             llmCalls,
             maxLlmCalls,
             durationMs: Date.now() - startedAt,
+            timings: timingsSnapshot(),
             skippedCount: skipped.length,
             skippedReasons: skipReasonCounts(),
             ...(referenceLog ? { reference: referenceLog } : {}),
@@ -3022,6 +3100,9 @@ export class QuizGenerator {
         }
         throw err;
       }
+      const llmElapsedMs = Date.now() - llmStartedAt;
+      timings.llmMs += llmElapsedMs;
+      batchTiming.llmMs = llmElapsedMs;
       llmCalls += 1;
       retryNote = undefined;
       if (!firstCallDone) {
@@ -3081,11 +3162,7 @@ export class QuizGenerator {
           });
           continue;
         }
-        if (
-          !candidateKey ||
-          triedCandidateKeys.has(candidateKey) ||
-          used.selectedTrackKeys.has(candidateKey)
-        ) {
+        if (!candidateKey) {
           plan.push({
             kind: 'skip',
             skip: {
@@ -3100,21 +3177,19 @@ export class QuizGenerator {
           });
           continue;
         }
-        // Pré-filtre global avant résolution : titre de manche et 4 options
-        // (bonne réponse + leurres) ne doivent exister dans aucune manche déjà
-        // retenue. Le post-résolution revérifie les options effectivement
-        // retenues (normalisées et mélangées) contre tout le quiz retenu.
+        // Pré-filtre global avant résolution : une 3e occurrence d'une option
+        // ou une manche au même titre canonique/artiste est écartée. Une option
+        // en limite reste retentable avec d'autres propositions ; une manche
+        // déjà présente est définitive. Le post-résolution revérifie les
+        // options réellement retenues (normalisées et mélangées).
         const prefilterConflict = quizOptions.findRoundConflict({
           title: candidate.title,
+          artist: candidate.artist,
           options: candidate.options,
           correctIndex: candidate.correctIndex,
         });
         if (prefilterConflict) {
-          // Si seul un leurre/une option est en conflit, le morceau lui-même
-          // reste retentable avec d'autres propositions : on ne le marque pas
-          // comme déjà tenté. Seul un titre de manche déjà pris est définitif.
-          const titleConflict = quizOptions.findConflict(candidate.title, 'title');
-          if (titleConflict) {
+          if (prefilterConflict.conflictReason === 'duplicate_round') {
             triedCandidateKeys.add(candidateKey);
             avoid.push(
               (candidate.artist
@@ -3122,6 +3197,7 @@ export class QuizGenerator {
                 : candidate.title
               ).slice(0, 100),
             );
+            duplicateRoundRejectedCount += 1;
           }
           duplicateAcrossQuizRejectedCount += 1;
           if (prefilterConflict.limitExceeded) duplicateOptionLimitRejectedCount += 1;
@@ -3133,6 +3209,21 @@ export class QuizGenerator {
               title: candidate.title,
               artist: candidate.artist,
               ...quizConflictSkipFields(prefilterConflict),
+            },
+          });
+          continue;
+        }
+        if (triedCandidateKeys.has(candidateKey) || used.selectedTrackKeys.has(candidateKey)) {
+          plan.push({
+            kind: 'skip',
+            skip: {
+              title: candidate.title,
+              artist: candidate.artist,
+              reason: 'duplicate',
+              detail:
+                mediaMode === 'image'
+                  ? 'Sujet déjà proposé ou déjà dans le quiz.'
+                  : 'Morceau déjà proposé ou déjà dans le quiz.',
             },
           });
           continue;
@@ -3153,6 +3244,7 @@ export class QuizGenerator {
       // un dédoublonnage exact entre candidats d'une même fenêtre. En mode
       // « sans vérification », aucune résolution réseau n'est lancée : les
       // manches valides sont conservées telles quelles avec audioMissing.
+      const resolutionStartedAt = Date.now();
       let planIndex = 0;
       while (planIndex < plan.length && rounds.length < requestedCount) {
         const firstPlanned = plan[planIndex];
@@ -3257,6 +3349,38 @@ export class QuizGenerator {
             continue;
           }
           if (resolved.round) {
+            // Post-résolution : contrôle les options réellement retenues
+            // (correcte + leurres après normalisation/mélange) et l'identité
+            // (titre canonique + artiste) de la manche contre tout le quiz.
+            const resolvedConflict = quizOptions.findRoundConflict({
+              title: item.candidate.title,
+              artist: item.candidate.artist,
+              options: resolved.round.options,
+              correctIndex: resolved.round.correctIndex,
+            });
+            if (resolvedConflict) {
+              const conflictSkip: SkippedCandidate = {
+                title: item.candidate.title,
+                artist: item.candidate.artist,
+                ...quizConflictSkipFields(resolvedConflict),
+              };
+              skipped.push(conflictSkip);
+              if (resolvedConflict.conflictReason === 'duplicate_round') {
+                duplicateRoundRejectedCount += 1;
+              } else {
+                // Limite d'options détectée après résolution (propositions
+                // normalisées) : le morceau reste retentable avec d'autres
+                // propositions.
+                const conflictCandidateKey = candidateTrackKey(item.candidate);
+                if (conflictCandidateKey) triedCandidateKeys.delete(conflictCandidateKey);
+              }
+              duplicateAcrossQuizRejectedCount += 1;
+              if (resolvedConflict.limitExceeded) duplicateOptionLimitRejectedCount += 1;
+              duplicateAcrossQuizConflicts.push(resolvedConflict);
+              batchDuplicateAcrossConflicts.push(resolvedConflict);
+              recordResolutionDiagnostic(item.candidate, resolved, 'skipped', conflictSkip);
+              continue;
+            }
             const duplicateDetail = duplicateResolvedRoundDetail(
               resolved.round,
               item.candidate,
@@ -3273,36 +3397,11 @@ export class QuizGenerator {
               recordResolutionDiagnostic(item.candidate, resolved, 'skipped', dupSkip);
               continue;
             }
-            // Post-résolution : contrôle les options réellement retenues
-            // (correcte + leurres après normalisation/mélange) et le titre de
-            // la manche contre tout le quiz déjà retenu.
-            const resolvedConflict = quizOptions.findRoundConflict({
-              title: item.candidate.title,
-              options: resolved.round.options,
-              correctIndex: resolved.round.correctIndex,
-            });
-            if (resolvedConflict) {
-              const conflictSkip: SkippedCandidate = {
-                title: item.candidate.title,
-                artist: item.candidate.artist,
-                ...quizConflictSkipFields(resolvedConflict),
-              };
-              skipped.push(conflictSkip);
-              // Conflit détecté après résolution (options normalisées) : le
-              // morceau peut être retenté avec d'autres propositions.
-              const conflictCandidateKey = candidateTrackKey(item.candidate);
-              if (conflictCandidateKey) triedCandidateKeys.delete(conflictCandidateKey);
-              duplicateAcrossQuizRejectedCount += 1;
-              if (resolvedConflict.limitExceeded) duplicateOptionLimitRejectedCount += 1;
-              duplicateAcrossQuizConflicts.push(resolvedConflict);
-              batchDuplicateAcrossConflicts.push(resolvedConflict);
-              recordResolutionDiagnostic(item.candidate, resolved, 'skipped', conflictSkip);
-              continue;
-            }
             recordResolvedRoundUsage(resolved.round, item.candidate, used);
             quizOptions.addRound({
               roundIndex: rounds.length,
               title: item.candidate.title,
+              artist: item.candidate.artist,
               options: resolved.round.options,
               correctIndex: resolved.round.correctIndex,
             });
@@ -3317,6 +3416,11 @@ export class QuizGenerator {
           }
         }
       }
+      const resolutionElapsedMs = Date.now() - resolutionStartedAt;
+      timings.resolutionMs += resolutionElapsedMs;
+      batchTiming.resolutionMs = resolutionElapsedMs;
+      batchTiming.produced = rounds.length - roundsBeforeBatch;
+      timings.batches.push(batchTiming);
       // Réparation ciblée : si des propositions en double/quasi identiques ou
       // des doublons inter-manches ont été écartés et qu'il manque encore des
       // manches, le prochain appel rappelle explicitement la contrainte avec
@@ -3339,6 +3443,7 @@ export class QuizGenerator {
       intraRoundRejected: duplicateOptionsRejectedCount,
       acrossQuizRejected: duplicateAcrossQuizRejectedCount,
       duplicateOptionLimitRejected: duplicateOptionLimitRejectedCount,
+      duplicateRoundRejected: duplicateRoundRejectedCount,
       maxOptionOccurrences: MAX_QUIZ_OPTION_OCCURRENCES,
       ...(duplicateAcrossQuizConflicts.length > 0
         ? {
@@ -3401,6 +3506,7 @@ export class QuizGenerator {
         llmCalls,
         maxLlmCalls,
         durationMs: Date.now() - startedAt,
+        timings: timingsSnapshot(),
         skippedCount: skipped.length,
         skippedReasons: skipReasonCounts(),
         ...(Object.keys(diagnosticDetails).length > 0 ? { details: diagnosticDetails } : {}),
@@ -3433,6 +3539,7 @@ export class QuizGenerator {
       llmCalls,
       maxLlmCalls,
       durationMs: Date.now() - startedAt,
+      timings: timingsSnapshot(),
       sources,
       ...(skipVerification ? { skipVerification: true } : {}),
       ...(missingAudio.length > 0 ? { missingAudioCount: missingAudio.length } : {}),
