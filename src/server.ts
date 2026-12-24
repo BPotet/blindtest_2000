@@ -23,6 +23,7 @@ import {
   credentialsSchema,
   importYoutubeSchema,
   previewSearchSchema,
+  writeSuggestionSchema,
   youtubeVerifySchema,
   createQuizSchema,
   generateQuizSchema,
@@ -40,6 +41,7 @@ import {
   isPreviewRound,
 } from './game/previews';
 import { describeWriteExpectation } from './game/write-answer';
+import { SuggestionService } from './game/suggestions';
 import { ImageResolver } from './game/images';
 import { parseYouTubeId } from './game/youtube';
 import {
@@ -276,6 +278,8 @@ export function buildServer(
     youtubeApiKey?: string;
     youtubeFetcher?: (playlistId: string) => Promise<PlaylistVideo[]>;
     previewService?: PreviewService;
+    /** Service d'autocomplétion du mode écrit injectable (tests). */
+    suggestionService?: SuggestionService;
     openAiApiKey?: string;
     openAiModel?: string;
     openAiBaseUrl?: string;
@@ -322,6 +326,7 @@ export function buildServer(
       apiKey: youtubeApiKey,
     });
   const previewService = opts.previewService ?? new PreviewService();
+  const suggestionService = opts.suggestionService ?? new SuggestionService();
 
   // Génération IA : active seulement si OPENAI_API_KEY est fournie (ou injectée).
   // La clé reste côté serveur ; l'UI n'apprend que le booléen `aiGeneration`.
@@ -388,6 +393,9 @@ export function buildServer(
   const loginLimiter = createRateLimiter(10, 60_000);
   const registerLimiter = createRateLimiter(10, 60_000);
   const previewSearchLimiter = createRateLimiter(30, 60_000);
+  // Les joueurs partagent souvent la même IP (wifi du lieu) : limite généreuse
+  // par IP, le cache serveur absorbant les requêtes identiques.
+  const writeSuggestionLimiter = createRateLimiter(600, 60_000);
   const youtubeVerifyLimiter = createRateLimiter(300, 60_000);
   const aiGenerateLimiter = createRateLimiter(10, 60_000);
   const aiChatLimiter = createRateLimiter(15, 60_000);
@@ -574,6 +582,26 @@ export function buildServer(
         return;
       }
       res.status(502).json({ error: 'preview_unavailable', message: 'Recherche audio indisponible.' });
+    }
+  });
+
+  // Autocomplétion du mode écrit joueur (champ artiste ou titre). Publique
+  // (les joueurs ne sont pas connectés) et volontairement sans aucun paramètre
+  // de salle/manche : la réponse est dérivée du seul catalogue musical, donc
+  // aucune manche non révélée ne peut fuiter par cet endpoint. En cas de panne
+  // catalogue, le client masque discrètement la liste (saisie libre intacte).
+  app.get('/api/write/suggestions', async (req, res) => {
+    if (!writeSuggestionLimiter(req)) { tooMany(res); return; }
+    const parsed = writeSuggestionSchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'invalid_input', message: 'Recherche invalide (2 caractères minimum).', suggestions: [] });
+      return;
+    }
+    try {
+      const suggestions = await suggestionService.suggest(parsed.data.q, parsed.data.field);
+      res.set('Cache-Control', 'no-store').json({ suggestions });
+    } catch {
+      res.status(502).json({ error: 'suggestions_unavailable', message: 'Suggestions indisponibles.', suggestions: [] });
     }
   });
 

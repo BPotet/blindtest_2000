@@ -313,6 +313,7 @@ export function describeWriteExpectation(question: string): WriteExpectation {
       titleLabel: 'Artiste',
       artistLabel: null,
       hint: 'Écris le nom de l’artiste (les accents et majuscules sont ignorés).',
+      titleSuggest: 'artist',
     };
   }
   if (isWorkAnswerCategory(category)) {
@@ -326,5 +327,7 @@ export function describeWriteExpectation(question: string): WriteExpectation {
     titleLabel: 'Titre',
     artistLabel: 'Artiste',
     hint: 'Saisis l’artiste et le titre du morceau (accents, majuscules et variantes remaster/live ignorés).',
+    titleSuggest: 'title',
+    artistSuggest: 'artist',
   };
 }

@@ -32,6 +32,13 @@ export const previewSearchSchema = z.object({
   q: z.string().trim().min(2).max(120),
 });
 
+// Autocomplétion du mode écrit joueur (artiste ou titre), sans aucune donnée
+// de salle/manche : uniquement une requête catalogue.
+export const writeSuggestionSchema = z.object({
+  q: z.string().trim().min(2).max(80),
+  field: z.enum(['artist', 'title']).default('title'),
+});
+
 // Vérification de disponibilité/audio d'une vidéo YouTube depuis le constructeur.
 export const youtubeVerifySchema = z.object({
   url: z.string().trim().min(1).max(500),

@@ -345,7 +345,414 @@
     };
   }
 
+  // --- Autocomplétion du mode écrit (catalogue public, sans données de salle) --
+  const WRITE_SUGGEST_MIN_CHARS = 2;
+  const WRITE_SUGGEST_DEBOUNCE_MS = 250;
+  const WRITE_SUGGEST_CACHE_TTL_MS = 5 * 60 * 1000;
+  const writeSuggest = { artist: null, title: null, cache: new Map() };
+
+  function normalizeSuggestText(value) {
+    return String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/œ/gi, 'oe')
+      .replace(/æ/gi, 'ae')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  function suggestionCacheGet(key) {
+    const entry = writeSuggest.cache.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) { writeSuggest.cache.delete(key); return null; }
+    return entry.items;
+  }
+
+  function suggestionCacheSet(key, items) {
+    if (writeSuggest.cache.size >= 50) {
+      const oldest = writeSuggest.cache.keys().next().value;
+      if (oldest !== undefined) writeSuggest.cache.delete(oldest);
+    }
+    writeSuggest.cache.set(key, { items, expiresAt: Date.now() + WRITE_SUGGEST_CACHE_TTL_MS });
+  }
+
+  function normalizeSuggestions(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object') continue;
+      const value = typeof entry.value === 'string' ? entry.value.trim() : '';
+      if (!value) continue;
+      const artist = typeof entry.artist === 'string' && entry.artist.trim() ? entry.artist.trim() : undefined;
+      out.push({ value, ...(artist ? { artist } : {}) });
+      if (out.length >= 8) break;
+    }
+    return out;
+  }
+
+  function createWriteSuggestController(els) {
+    const { input, panel, list, state, sr } = els;
+    let field = null;
+    let timer = null;
+    let abort = null;
+    let seq = 0;
+    let items = [];
+    let activeIndex = -1;
+    let isOpen = false;
+    let blurTimer = null;
+    let pendingDown = null;
+    let suppressClick = false;
+
+    function clearTimer() {
+      if (timer) { clearTimeout(timer); timer = null; }
+    }
+    function abortPending() {
+      if (abort) { try { abort.abort(); } catch (_) {} abort = null; }
+      seq += 1;
+    }
+    function setExpanded(expanded) {
+      input.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      if (!expanded) input.removeAttribute('aria-activedescendant');
+    }
+    function close() {
+      clearTimer();
+      abortPending();
+      if (blurTimer) { clearTimeout(blurTimer); blurTimer = null; }
+      pendingDown = null;
+      suppressClick = false;
+      isOpen = false;
+      activeIndex = -1;
+      items = [];
+      list.innerHTML = '';
+      list.hidden = true;
+      if (state) { state.hidden = true; state.textContent = ''; }
+      panel.hidden = true;
+      panel.classList.remove('write-suggest--above');
+      panel.style.maxHeight = '';
+      setExpanded(false);
+    }
+    function positionPanel() {
+      if (!isOpen) return;
+      const rect = input.getBoundingClientRect();
+      const vv = window.visualViewport;
+      const viewportTop = vv && Number.isFinite(vv.offsetTop) ? vv.offsetTop : 0;
+      const viewportHeight = vv && Number.isFinite(vv.height) ? vv.height : window.innerHeight;
+      const viewportBottom = viewportTop + viewportHeight;
+      const spaceBelow = Math.max(0, viewportBottom - rect.bottom - 8);
+      const spaceAbove = Math.max(0, rect.top - viewportTop - 8);
+      const preferAbove = spaceBelow < 160 && spaceAbove > spaceBelow;
+      panel.classList.toggle('write-suggest--above', preferAbove);
+      const available = preferAbove ? spaceAbove : spaceBelow;
+      panel.style.maxHeight = `${Math.round(Math.max(88, Math.min(240, available)))}px`;
+    }
+    function setState(message) {
+      if (!state) return;
+      if (message) {
+        state.textContent = message;
+        state.hidden = false;
+        list.hidden = true;
+      } else {
+        state.hidden = true;
+        state.textContent = '';
+      }
+    }
+    function announce(message) {
+      if (sr) sr.textContent = message;
+    }
+    function renderItems() {
+      list.innerHTML = '';
+      items.forEach((item, index) => {
+        const li = document.createElement('li');
+        li.id = `${list.id}-opt-${index}`;
+        li.className = 'write-suggest__option';
+        li.setAttribute('role', 'option');
+        li.setAttribute('aria-selected', 'false');
+        li.dataset.index = String(index);
+        const valueEl = document.createElement('span');
+        valueEl.className = 'write-suggest__value';
+        valueEl.textContent = item.value;
+        li.appendChild(valueEl);
+        if (item.artist && item.artist !== item.value) {
+          const subEl = document.createElement('span');
+          subEl.className = 'write-suggest__sub';
+          subEl.textContent = item.artist;
+          li.appendChild(subEl);
+        }
+        list.appendChild(li);
+      });
+    }
+    function setActive(index) {
+      if (!items.length) {
+        activeIndex = -1;
+        input.removeAttribute('aria-activedescendant');
+        return;
+      }
+      activeIndex = ((index % items.length) + items.length) % items.length;
+      const options = list.querySelectorAll('.write-suggest__option');
+      options.forEach((el, i) => {
+        const on = i === activeIndex;
+        el.classList.toggle('is-active', on);
+        el.setAttribute('aria-selected', on ? 'true' : 'false');
+        if (on && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+      });
+      const activeEl = options[activeIndex];
+      if (activeEl) input.setAttribute('aria-activedescendant', activeEl.id);
+    }
+    function showItems(nextItems) {
+      items = nextItems;
+      activeIndex = -1;
+      input.removeAttribute('aria-activedescendant');
+      renderItems();
+      if (!items.length) {
+        list.hidden = true;
+        setState('Aucune suggestion');
+        announce('Aucune suggestion.');
+      } else {
+        setState(null);
+        list.hidden = false;
+        const plural = items.length > 1 ? 's' : '';
+        announce(`${items.length} suggestion${plural} disponible${plural}.`);
+      }
+      panel.hidden = false;
+      isOpen = true;
+      setExpanded(true);
+      positionPanel();
+    }
+    function showLoading() {
+      items = [];
+      activeIndex = -1;
+      input.removeAttribute('aria-activedescendant');
+      list.innerHTML = '';
+      list.hidden = true;
+      setState('Recherche…');
+      announce('Recherche de suggestions…');
+      panel.hidden = false;
+      isOpen = true;
+      setExpanded(true);
+      positionPanel();
+    }
+    function showError() {
+      items = [];
+      activeIndex = -1;
+      input.removeAttribute('aria-activedescendant');
+      list.innerHTML = '';
+      list.hidden = true;
+      setState('Suggestions indisponibles');
+      announce('Suggestions indisponibles.');
+      panel.hidden = false;
+      isOpen = true;
+      setExpanded(true);
+      positionPanel();
+    }
+    function choose(index) {
+      const item = items[index];
+      if (!item) return;
+      input.value = item.value;
+      close();
+      if (document.activeElement !== input && !input.disabled) {
+        try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
+      }
+    }
+    function requestSuggestions() {
+      if (!field || input.disabled) { close(); return; }
+      const query = input.value.trim();
+      clearTimer();
+      abortPending();
+      activeIndex = -1;
+      if (query.length < WRITE_SUGGEST_MIN_CHARS) { close(); return; }
+      const key = `${field}:${normalizeSuggestText(query)}`;
+      const cached = suggestionCacheGet(key);
+      if (cached) { showItems(cached); return; }
+      const reqId = seq;
+      timer = setTimeout(() => {
+        timer = null;
+        if (reqId !== seq || !field || input.disabled) return;
+        if (input.value.trim() !== query) return;
+        const controller = new AbortController();
+        abort = controller;
+        showLoading();
+        fetch(`/api/write/suggestions?q=${encodeURIComponent(query)}&field=${encodeURIComponent(field)}`, {
+          signal: controller.signal,
+          headers: { accept: 'application/json' },
+        })
+          .then((res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return res.json();
+          })
+          .then((data) => {
+            if (reqId !== seq) return;
+            if (abort === controller) abort = null;
+            const next = normalizeSuggestions(data && data.suggestions);
+            suggestionCacheSet(key, next);
+            showItems(next);
+          })
+          .catch((err) => {
+            if (err && err.name === 'AbortError') return;
+            if (reqId !== seq) return;
+            if (abort === controller) abort = null;
+            showError();
+          });
+      }, WRITE_SUGGEST_DEBOUNCE_MS);
+    }
+    function onInput() {
+      requestSuggestions();
+    }
+    function reopen() {
+      if (isOpen || !field || input.disabled) return;
+      const query = input.value.trim();
+      if (query.length < WRITE_SUGGEST_MIN_CHARS) return;
+      const cached = suggestionCacheGet(`${field}:${normalizeSuggestText(query)}`);
+      if (cached) showItems(cached);
+      else requestSuggestions();
+    }
+    function onKeydown(e) {
+      if (e.key === 'Escape') {
+        if (isOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          close();
+        }
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!isOpen && field && input.value.trim().length >= WRITE_SUGGEST_MIN_CHARS) {
+          const cached = suggestionCacheGet(`${field}:${normalizeSuggestText(input.value)}`);
+          if (cached) showItems(cached);
+          else requestSuggestions();
+        }
+        if (!isOpen || !items.length) return;
+        e.preventDefault();
+        if (e.key === 'ArrowDown') setActive(activeIndex < 0 ? 0 : activeIndex + 1);
+        else setActive(activeIndex < 0 ? items.length - 1 : activeIndex - 1);
+        return;
+      }
+      if (e.key === 'Enter' && isOpen && activeIndex >= 0 && items[activeIndex]) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        choose(activeIndex);
+      }
+    }
+    function optionFromEvent(e) {
+      const target = e.target;
+      if (!target || typeof target.closest !== 'function') return null;
+      return target.closest('.write-suggest__option');
+    }
+    input.addEventListener('input', onInput);
+    input.addEventListener('focus', reopen);
+    // Après Échap, un clic/tap dans le champ réaffiche les suggestions en cache
+    // sans refaire d'appel réseau.
+    input.addEventListener('click', reopen);
+    input.addEventListener('keydown', onKeydown);
+    input.addEventListener('blur', () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      const tryClose = () => {
+        blurTimer = null;
+        // Un doigt/pointeur est posé sur une option : ne pas fermer avant le
+        // clic de sélection (sinon le clic retomberait sur le bouton Valider).
+        if (pendingDown) {
+          blurTimer = setTimeout(tryClose, 120);
+          return;
+        }
+        if (document.activeElement !== input) close();
+      };
+      blurTimer = setTimeout(tryClose, 180);
+    });
+    list.addEventListener('pointerdown', (e) => {
+      const li = optionFromEvent(e);
+      if (!li) return;
+      if (blurTimer) { clearTimeout(blurTimer); blurTimer = null; }
+      suppressClick = false;
+      pendingDown = { index: Number(li.dataset.index), x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+      // Souris : garder le focus dans le champ pendant le clic. Tactile : on
+      // laisse le navigateur gérer le scroll (pan) de la liste.
+      if (e.pointerType === 'mouse') e.preventDefault();
+    });
+    list.addEventListener('pointermove', (e) => {
+      if (!pendingDown) return;
+      if (Math.hypot(e.clientX - pendingDown.x, e.clientY - pendingDown.y) > 10) {
+        pendingDown = null;
+        suppressClick = true;
+      }
+    });
+    list.addEventListener('pointerup', (e) => {
+      if (!pendingDown) return;
+      if (pendingDown.pointerId !== e.pointerId) { pendingDown = null; return; }
+      // La sélection se fait dans le gestionnaire click : le panneau reste
+      // affiché jusqu'au clic, donc le clic touche bien l'option et ne peut pas
+      // atterrir sur le bouton Valider après fermeture du panneau.
+      pendingDown = null;
+    });
+    list.addEventListener('pointercancel', () => { pendingDown = null; suppressClick = true; });
+    list.addEventListener('pointerleave', () => {
+      if (pendingDown) { pendingDown = null; suppressClick = true; }
+    });
+    list.addEventListener('click', (e) => {
+      if (suppressClick) { suppressClick = false; pendingDown = null; return; }
+      pendingDown = null;
+      const li = optionFromEvent(e);
+      if (!li) return;
+      const idx = Number(li.dataset.index);
+      if (isOpen && items[idx]) {
+        e.preventDefault();
+        choose(idx);
+      }
+    });
+    window.addEventListener('resize', positionPanel);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', positionPanel);
+
+    function setField(nextField) {
+      close();
+      field = nextField === 'artist' || nextField === 'title' ? nextField : null;
+      if (field) {
+        input.setAttribute('role', 'combobox');
+        input.setAttribute('aria-autocomplete', 'list');
+        input.setAttribute('aria-haspopup', 'listbox');
+        input.setAttribute('aria-controls', list.id);
+        input.setAttribute('aria-expanded', 'false');
+        input.dataset.suggestField = field;
+      } else {
+        input.removeAttribute('role');
+        input.removeAttribute('aria-autocomplete');
+        input.removeAttribute('aria-haspopup');
+        input.removeAttribute('aria-controls');
+        input.removeAttribute('aria-expanded');
+        input.removeAttribute('aria-activedescendant');
+        delete input.dataset.suggestField;
+      }
+    }
+    return { setField, close };
+  }
+
+  function initWriteSuggestions() {
+    const configs = [
+      {
+        key: 'artist', input: '#q-write-artist', panel: '#q-write-artist-panel',
+        list: '#q-write-artist-list', state: '#q-write-artist-state', sr: '#q-write-artist-sr',
+      },
+      {
+        key: 'title', input: '#q-write-title', panel: '#q-write-title-panel',
+        list: '#q-write-title-list', state: '#q-write-title-state', sr: '#q-write-title-sr',
+      },
+    ];
+    configs.forEach((cfg) => {
+      const input = $(cfg.input);
+      const panel = $(cfg.panel);
+      const list = $(cfg.list);
+      if (!input || !panel || !list) return;
+      writeSuggest[cfg.key] = createWriteSuggestController({
+        input, panel, list, state: $(cfg.state), sr: $(cfg.sr),
+      });
+    });
+  }
+
+  function closeWriteSuggestions() {
+    if (writeSuggest.artist) writeSuggest.artist.close();
+    if (writeSuggest.title) writeSuggest.title.close();
+  }
+
   function disableWriteForm() {
+    closeWriteSuggestions();
     const f = writeFormEls();
     if (f.artist) f.artist.disabled = true;
     if (f.title) f.title.disabled = true;
@@ -360,6 +767,7 @@
   }
 
   function hideWriteForm() {
+    closeWriteSuggestions();
     const f = writeFormEls();
     if (f.form) f.form.hidden = true;
     if (f.teamVotes) { f.teamVotes.hidden = true; f.teamVotes.textContent = ''; }
@@ -386,6 +794,22 @@
       f.artist.placeholder = showArtist ? 'Ex. Daft Punk' : '';
     }
     if (f.hint) f.hint.textContent = e.hint || 'Saisis l’artiste et le titre du morceau.';
+    // Autocomplétion catalogue : artiste → artistes, titre de morceau → titres.
+    // Pas de suggestions pour une année ou une œuvre (film/série/jeu/album) :
+    // le catalogue musical serait hors sujet.
+    if (writeSuggest.artist) {
+      const artistField = showArtist ? (e.artistSuggest || 'artist') : null;
+      writeSuggest.artist.setField(artistField);
+    }
+    if (writeSuggest.title) {
+      let titleField = e.titleSuggest;
+      if (titleField === undefined) {
+        if (e.titleLabel === 'Année' || /œuvre/i.test(e.titleLabel || '')) titleField = null;
+        else if (e.titleLabel === 'Artiste') titleField = 'artist';
+        else titleField = 'title';
+      }
+      writeSuggest.title.setField(titleField || null);
+    }
   }
 
   function renderWriteTeamVotes(voters) {
@@ -430,6 +854,7 @@
     hideAudioFallback();
     const options = $('#q-options');
     if (options) options.innerHTML = '';
+    closeWriteSuggestions();
     const wf = writeFormEls();
     if (wf.form) {
       wf.form.hidden = true;
@@ -1259,12 +1684,19 @@
     if (state.teamLocked) return;
     socket.emit(BT_EVENTS.PLAYER_TEAM_LOCK);
   };
+  // Initialisé avant les écouteurs du formulaire pour qu'Entrée sur une
+  // suggestion soit interceptée avant le passage au champ suivant / l'envoi.
+  initWriteSuggestions();
   $('#q-write-form').addEventListener('submit', (e) => {
     e.preventDefault();
+    closeWriteSuggestions();
     submitWritten();
   });
   $('#q-write-artist')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); const t = $('#q-write-title'); if (t) t.focus(); }
+    if (e.key === 'Enter' && !e.defaultPrevented) {
+      e.preventDefault();
+      const t = $('#q-write-title'); if (t) t.focus();
+    }
   });
   // Le tap sur ce bouton fournit le « geste » requis pour l'autoplay mobile.
   $('#player-audio-btn').onclick = () => {

@@ -88,13 +88,29 @@
           <p id="q-write-hint" class="hint center"></p>
           <div id="q-write-artist-field" class="write-answer__field">
             <label for="q-write-artist" id="q-write-artist-label">Artiste</label>
-            <input id="q-write-artist" name="artist" type="text" maxlength="120" autocomplete="off"
-                   autocapitalize="off" spellcheck="false" enterkeyhint="next" />
+            <div class="write-answer__combo">
+              <input id="q-write-artist" name="artist" type="text" maxlength="120" autocomplete="off"
+                     autocapitalize="off" spellcheck="false" enterkeyhint="next" />
+              <div id="q-write-artist-panel" class="write-suggest" hidden>
+                <ul id="q-write-artist-list" class="write-suggest__list" role="listbox"
+                    aria-label="Suggestions pour Artiste"></ul>
+                <div id="q-write-artist-state" class="write-suggest__state" role="status" aria-live="polite" hidden></div>
+              </div>
+              <span id="q-write-artist-sr" class="sr-only" role="status" aria-live="polite"></span>
+            </div>
           </div>
           <div class="write-answer__field">
             <label for="q-write-title" id="q-write-title-label">Titre</label>
-            <input id="q-write-title" name="title" type="text" maxlength="120" autocomplete="off"
-                   autocapitalize="off" spellcheck="false" enterkeyhint="done" />
+            <div class="write-answer__combo">
+              <input id="q-write-title" name="title" type="text" maxlength="120" autocomplete="off"
+                     autocapitalize="off" spellcheck="false" enterkeyhint="done" />
+              <div id="q-write-title-panel" class="write-suggest" hidden>
+                <ul id="q-write-title-list" class="write-suggest__list" role="listbox"
+                    aria-label="Suggestions pour Titre"></ul>
+                <div id="q-write-title-state" class="write-suggest__state" role="status" aria-live="polite" hidden></div>
+              </div>
+              <span id="q-write-title-sr" class="sr-only" role="status" aria-live="polite"></span>
+            </div>
           </div>
           <button id="q-write-submit" type="submit" class="btn btn--lg btn--success">Valider ma réponse</button>
           <div id="q-write-team-votes" class="hint write-answer__team" hidden></div>

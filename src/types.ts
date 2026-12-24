@@ -12,6 +12,10 @@ export interface WriteExpectation {
   titleLabel: string;
   artistLabel: string | null;
   hint: string;
+  /** Autocomplétion catalogue du champ titre (absent = pas de suggestions). */
+  titleSuggest?: 'title' | 'artist';
+  /** Autocomplétion catalogue du champ artiste (absent = pas de suggestions). */
+  artistSuggest?: 'artist';
 }
 
 /** Fournisseur d'extrait officiel de 30 s (iTunes Search API / Deezer). */
