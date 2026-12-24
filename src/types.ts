@@ -23,6 +23,11 @@ export interface PreviewSearchResult {
   providerId: string;
   title: string;
   artist: string;
+  album?: string;
+  /** Genre principal fourni par le catalogue (iTunes notamment). */
+  genre?: string;
+  /** Année de sortie quand le catalogue la fournit. */
+  year?: number;
   artworkUrl?: string;
   previewUrl: string;
   duration?: number;

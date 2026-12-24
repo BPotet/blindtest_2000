@@ -42,9 +42,19 @@ interface RawItem {
   title: string;
   artist: string;
   album: string;
+  genre?: string;
+  year?: number;
   artworkUrl?: string;
   previewUrl: string;
   duration?: number;
+}
+
+function parseYear(value: unknown): number | undefined {
+  if (typeof value !== 'string' && typeof value !== 'number') return undefined;
+  const match = /\b(1[5-9]\d{2}|20\d{2})\b/.exec(String(value));
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  return Number.isFinite(year) ? year : undefined;
 }
 
 const DERIVATIVE_RE =
@@ -136,6 +146,9 @@ function rankItems(query: string, items: RawItem[], maxResults: number): Preview
       providerId: item.providerId,
       title: item.title,
       artist: item.artist,
+      album: item.album || undefined,
+      ...(item.genre ? { genre: item.genre } : {}),
+      ...(item.year !== undefined ? { year: item.year } : {}),
       artworkUrl: item.artworkUrl,
       previewUrl: item.previewUrl,
       duration: item.duration,
@@ -159,12 +172,19 @@ function mapItunesResult(raw: Record<string, unknown>): RawItem | null {
   const previewUrl = typeof raw.previewUrl === 'string' ? raw.previewUrl : '';
   if (!providerId || !title || !artist || !previewUrl) return null;
   const ms = typeof raw.trackTimeMillis === 'number' ? raw.trackTimeMillis : undefined;
+  const genre =
+    typeof raw.primaryGenreName === 'string' && raw.primaryGenreName.trim()
+      ? raw.primaryGenreName.trim()
+      : undefined;
+  const year = parseYear(raw.releaseDate);
   return {
     provider: 'itunes',
     providerId,
     title,
     artist,
     album: typeof raw.collectionName === 'string' ? raw.collectionName : '',
+    ...(genre ? { genre } : {}),
+    ...(year !== undefined ? { year } : {}),
     artworkUrl: normaliseArtwork(typeof raw.artworkUrl100 === 'string' ? raw.artworkUrl100 : undefined),
     previewUrl,
     duration: ms ? Math.max(1, Math.round(ms / 1000)) : undefined,
@@ -182,12 +202,14 @@ function mapDeezerResult(raw: Record<string, unknown>): RawItem | null {
   const album = albumObj && typeof albumObj.title === 'string' ? albumObj.title : '';
   const artwork = albumObj && typeof albumObj.cover_medium === 'string' ? albumObj.cover_medium : undefined;
   const duration = typeof raw.duration === 'number' ? raw.duration : undefined;
+  const year = parseYear(raw.release_date);
   return {
     provider: 'deezer',
     providerId: String(id),
     title,
     artist,
     album,
+    ...(year !== undefined ? { year } : {}),
     artworkUrl: artwork,
     previewUrl,
     duration,
@@ -316,12 +338,20 @@ export class PreviewService {
     });
   }
 
-  /** Recherche un morceau : iTunes d'abord, Deezer seulement si iTunes échoue/vide. */
-  async search(rawQuery: string, limit?: number): Promise<PreviewSearchResult[]> {
+  /**
+   * Recherche un morceau : iTunes d'abord, Deezer seulement si iTunes échoue/vide.
+   * `opts.provider` force un fournisseur précis (ex. repli Deezer quand iTunes
+   * renvoie des résultats non pertinents pour un candidat donné).
+   */
+  async search(
+    rawQuery: string,
+    limit?: number,
+    opts: { provider?: PreviewProvider } = {},
+  ): Promise<PreviewSearchResult[]> {
     const query = rawQuery.trim().slice(0, 120);
     if (query.length < 2) return [];
     const max = Math.min(Math.max(limit ?? this.maxResults, 1), 12);
-    const key = `${normalizePreviewText(query)}:${max}`;
+    const key = `${opts.provider ?? 'auto'}:${normalizePreviewText(query)}:${max}`;
     const cached = this.getCachedSearch(key);
     if (cached) return cached.slice(0, max);
     const pending = this.inflight.get(key);
@@ -330,20 +360,24 @@ export class PreviewService {
     const promise = (async () => {
       let itunesItems: RawItem[] = [];
       let itunesError: unknown = null;
-      try {
-        itunesItems = await this.searchItunes(query);
-      } catch (err) {
-        itunesError = err;
+      if (opts.provider !== 'deezer') {
+        try {
+          itunesItems = await this.searchItunes(query);
+        } catch (err) {
+          itunesError = err;
+        }
+        const itunesRanked = rankItems(query, itunesItems, max);
+        if (itunesRanked.length > 0) return itunesRanked;
       }
-      const itunesRanked = rankItems(query, itunesItems, max);
-      if (itunesRanked.length > 0) return itunesRanked;
 
-      try {
-        const deezerItems = await this.searchDeezer(query);
-        const deezerRanked = rankItems(query, deezerItems, max);
-        if (deezerRanked.length > 0) return deezerRanked;
-      } catch (err) {
-        if (!itunesError) itunesError = err;
+      if (opts.provider !== 'itunes') {
+        try {
+          const deezerItems = await this.searchDeezer(query);
+          const deezerRanked = rankItems(query, deezerItems, max);
+          if (deezerRanked.length > 0) return deezerRanked;
+        } catch (err) {
+          if (!itunesError) itunesError = err;
+        }
       }
       if (itunesError) throw new PreviewUnavailableError();
       return [];
@@ -397,6 +431,9 @@ export class PreviewService {
       providerId: raw.providerId,
       title: raw.title,
       artist: raw.artist,
+      album: raw.album || undefined,
+      ...(raw.genre ? { genre: raw.genre } : {}),
+      ...(raw.year !== undefined ? { year: raw.year } : {}),
       artworkUrl: raw.artworkUrl,
       previewUrl: raw.previewUrl,
       duration: raw.duration,

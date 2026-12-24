@@ -218,6 +218,67 @@ describe('PreviewService.search', () => {
     const results = await service.search('Song', 1);
     expect(results).toHaveLength(1);
   });
+
+  it('propage les métadonnées catalogue iTunes (album, genre, année)', async () => {
+    const fetchFn = vi.fn(async () =>
+      jsonResponse({
+        results: [
+          itunesTrack({
+            primaryGenreName: 'Rock',
+            releaseDate: '1975-10-31T07:00:00Z',
+          }),
+        ],
+      }),
+    );
+    const service = new PreviewService({ fetchFn: fetchFn as unknown as typeof fetch });
+    const [first] = await service.search('Queen Bohemian Rhapsody');
+    expect(first).toMatchObject({
+      provider: 'itunes',
+      album: 'A Night At The Opera',
+      genre: 'Rock',
+      year: 1975,
+    });
+  });
+
+  it('propage l année Deezer et omet les métadonnées absentes ou invalides', async () => {
+    const fetchFn = vi.fn(async () =>
+      jsonResponse({
+        data: [
+          deezerTrack({ release_date: '1999-05-04' }),
+          deezerTrack({ id: 2, release_date: 'inconnue' }),
+        ],
+      }),
+    );
+    const service = new PreviewService({ fetchFn: fetchFn as unknown as typeof fetch });
+    const results = await service.search('Song', 2, { provider: 'deezer' });
+    expect(results[0]).toMatchObject({ provider: 'deezer', year: 1999 });
+    expect(results[0].genre).toBeUndefined();
+    expect(results[1].year).toBeUndefined();
+  });
+
+  it('force un fournisseur précis sans tenter l autre', async () => {
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      expect(url).toContain('api.deezer.com/search');
+      expect(url).not.toContain('itunes.apple.com');
+      return jsonResponse({ data: [deezerTrack()] });
+    });
+    const service = new PreviewService({ fetchFn: fetchFn as unknown as typeof fetch });
+    const results = await service.search('Queen Bohemian Rhapsody', 5, { provider: 'deezer' });
+    expect(results).toHaveLength(1);
+    expect(results[0].provider).toBe('deezer');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('force iTunes seul sans repli Deezer', async () => {
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      expect(String(input)).toContain('itunes.apple.com/search');
+      return jsonResponse({ results: [] });
+    });
+    const service = new PreviewService({ fetchFn: fetchFn as unknown as typeof fetch });
+    await expect(service.search('Queen Bohemian Rhapsody', 5, { provider: 'itunes' })).resolves.toEqual([]);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('PreviewService.resolve — rafraîchissement Deezer', () => {
