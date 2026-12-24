@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
+  QuizOptionRegistry,
+  describeQuizOptionConflict,
   findDuplicateOptions,
   hasDuplicateOptions,
   optionDuplicateKey,
@@ -155,5 +157,82 @@ describe('détection des doublons et quasi-doublons d’options QCM', () => {
     expect(hasDuplicateOptions(['Blue Bird', 'Blue Bird (Part 1)', 'Ride on Time', 'Sparkle'])).toBe(
       false,
     );
+  });
+});
+
+
+describe('QuizOptionRegistry — garde-fou anti-doublon inter-manches', () => {
+  it('détecte un titre ou une proposition déjà présent dans une autre manche, variantes comprises', () => {
+    const registry = new QuizOptionRegistry([
+      {
+        roundIndex: 0,
+        title: 'Blue Bird',
+        options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+      },
+      {
+        roundIndex: 1,
+        title: 'Take On Me',
+        options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'],
+      },
+    ]);
+
+    const decoyConflict = registry.findRoundConflict({
+      title: 'Plastic Love',
+      options: ['Plastic Love', 'Dance Dance Dance', 'Windy Summer', "Love Talkin'"],
+    });
+    expect(decoyConflict).toMatchObject({
+      text: 'Plastic Love',
+      kind: 'option',
+      existing: {
+        roundIndex: 0,
+        roundTitle: 'Blue Bird',
+        text: 'Plastic Love',
+        kind: 'option',
+      },
+    });
+    expect(describeQuizOptionConflict(decoyConflict!)).toContain('manche 1 « Blue Bird »');
+
+    const variantConflict = registry.findRoundConflict({
+      title: 'Autre morceau',
+      options: ['Autre morceau', 'Blue Bird (Live)', 'Autre encore', 'Encore un'],
+    });
+    expect(variantConflict).toMatchObject({
+      text: 'Blue Bird (Live)',
+      kind: 'option',
+      existing: { text: 'Blue Bird', kind: 'title', roundTitle: 'Blue Bird' },
+    });
+
+    const titleConflict = registry.findRoundConflict({
+      title: 'Sparkle (Remastered)',
+      options: ['Morceau X', 'Morceau Y', 'Morceau Z', 'Morceau W'],
+    });
+    expect(titleConflict).toMatchObject({
+      text: 'Sparkle (Remastered)',
+      kind: 'title',
+      existing: { text: 'Sparkle', kind: 'option', roundTitle: 'Blue Bird' },
+    });
+  });
+
+  it('ignore la manche elle-même via excludeRoundIndex et reste insensible au clone', () => {
+    const registry = new QuizOptionRegistry([
+      { roundIndex: 0, title: 'Blue Bird', options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'] },
+      { roundIndex: 1, title: 'Take On Me', options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'] },
+    ]);
+    expect(
+      registry.findRoundConflict(
+        { title: 'Blue Bird', options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'] },
+        { excludeRoundIndex: 0 },
+      ),
+    ).toBeNull();
+
+    const clone = registry.clone();
+    clone.addRound({ roundIndex: 2, title: 'Nouveau', options: ['Nouveau', 'Inédit', 'Autre', 'Encore'] });
+    expect(registry.findConflict('Nouveau', 'title')).toBeNull();
+    expect(clone.findConflict('Nouveau', 'title')).toMatchObject({
+      existing: { roundIndex: 2, text: 'Nouveau', kind: 'title' },
+    });
+    expect(
+      clone.findRoundConflict({ title: 'Take On Me', options: ['Take On Me', 'Hunting High and Low', 'The Sun Always Shines on T.V.', 'Stay on These Roads'] }),
+    ).toMatchObject({ existing: { roundIndex: 1, text: 'Take On Me', kind: 'title' } });
   });
 });

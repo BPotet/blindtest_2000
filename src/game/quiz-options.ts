@@ -87,3 +87,144 @@ export function findDuplicateOptions(options: readonly string[]): DuplicateOptio
 export function hasDuplicateOptions(options: readonly string[]): boolean {
   return findDuplicateOptions(options).length > 0;
 }
+
+export type QuizDuplicateElementKind = 'option' | 'title';
+
+export interface QuizOptionOwner {
+  /** Index 0-based de la manche propriétaire (si connue dans le brouillon simulé). */
+  roundIndex?: number;
+  /** Titre lisible de la manche propriétaire, pour les diagnostics. */
+  roundTitle?: string;
+  /** Texte tel qu'il figure dans le quiz (proposition ou titre de manche). */
+  text: string;
+  kind: QuizDuplicateElementKind;
+}
+
+export interface QuizOptionConflict {
+  /** Clé normalisée commune aux deux occurrences. */
+  key: string;
+  /** Texte entrant qui réutilise une occurrence existante. */
+  text: string;
+  /** Nature de l'élément entrant en conflit. */
+  kind: QuizDuplicateElementKind;
+  /** Occurrence déjà présente dans une autre manche. */
+  existing: QuizOptionOwner;
+}
+
+export interface QuizRoundOptionsSource {
+  roundIndex?: number;
+  title?: string;
+  options: readonly string[];
+}
+
+/**
+ * Registre des titres de manches et de toutes les propositions QCM déjà
+ * présents dans un quiz. Sert au garde-fou anti-doublon inter-manches : un
+ * titre de morceau/œuvre ne peut apparaître qu'une seule fois dans tout le
+ * quiz, y compris comme leurre dans une autre manche, ni sous une variante
+ * d'édition/casse/ponctuation (même clé `optionDuplicateKey`).
+ */
+export class QuizOptionRegistry {
+  private readonly byKey = new Map<string, QuizOptionOwner[]>();
+
+  constructor(rounds: readonly QuizRoundOptionsSource[] = []) {
+    for (const round of rounds) this.addRound(round);
+  }
+
+  clone(): QuizOptionRegistry {
+    const copy = new QuizOptionRegistry();
+    for (const [key, owners] of this.byKey) {
+      copy.byKey.set(
+        key,
+        owners.map((owner) => ({ ...owner })),
+      );
+    }
+    return copy;
+  }
+
+  /** Enregistre un texte (option ou titre de manche) pour une manche donnée. */
+  addText(text: string, owner: Omit<QuizOptionOwner, 'text'>): void {
+    const trimmed = String(text ?? '').trim();
+    const key = optionDuplicateKey(trimmed);
+    if (!key) return;
+    const entry: QuizOptionOwner = { ...owner, text: trimmed };
+    const existing = this.byKey.get(key);
+    if (existing) existing.push(entry);
+    else this.byKey.set(key, [entry]);
+  }
+
+  /** Enregistre le titre et les 4 propositions d'une manche. */
+  addRound(round: QuizRoundOptionsSource): void {
+    const roundTitle = String(round.title ?? '').trim();
+    const meta = {
+      ...(round.roundIndex !== undefined ? { roundIndex: round.roundIndex } : {}),
+      ...(roundTitle ? { roundTitle } : {}),
+    };
+    if (roundTitle) this.addText(roundTitle, { ...meta, kind: 'title' });
+    for (const option of round.options) {
+      this.addText(option, { ...meta, kind: 'option' });
+    }
+  }
+
+  /**
+   * Cherche une occurrence déjà enregistrée pour `text`, hors de la manche
+   * `excludeRoundIndex` (utile pour remplacer/mettre à jour une manche sans la
+   * comparer à elle-même).
+   */
+  findConflict(
+    text: string,
+    kind: QuizDuplicateElementKind,
+    opts: { excludeRoundIndex?: number } = {},
+  ): QuizOptionConflict | null {
+    const trimmed = String(text ?? '').trim();
+    const key = optionDuplicateKey(trimmed);
+    if (!key) return null;
+    const owners = this.byKey.get(key);
+    if (!owners || owners.length === 0) return null;
+    const existing = owners.find(
+      (owner) =>
+        !(
+          opts.excludeRoundIndex !== undefined &&
+          owner.roundIndex !== undefined &&
+          owner.roundIndex === opts.excludeRoundIndex
+        ),
+    );
+    if (!existing) return null;
+    return { key, text: trimmed, kind, existing: { ...existing } };
+  }
+
+  /**
+   * Cherche le premier conflit d'une manche candidate (ses 4 propositions puis
+   * son titre) avec les autres manches du registre.
+   */
+  findRoundConflict(
+    round: { title?: string; options: readonly string[] },
+    opts: { excludeRoundIndex?: number } = {},
+  ): QuizOptionConflict | null {
+    for (const option of round.options) {
+      const conflict = this.findConflict(option, 'option', opts);
+      if (conflict) return conflict;
+    }
+    const title = String(round.title ?? '').trim();
+    if (title) {
+      const conflict = this.findConflict(title, 'title', opts);
+      if (conflict) return conflict;
+    }
+    return null;
+  }
+}
+
+/** Détail lisible d'un conflit inter-manches, sans jamais de jargon seul. */
+export function describeQuizOptionConflict(conflict: QuizOptionConflict): string {
+  const incomingRole = conflict.kind === 'title' ? 'Le titre' : 'La proposition';
+  const existing = conflict.existing;
+  const where =
+    existing.roundIndex !== undefined
+      ? `la manche ${existing.roundIndex + 1}${existing.roundTitle ? ` « ${existing.roundTitle} »` : ''}`
+      : 'une autre manche du quiz';
+  const existingRole =
+    existing.kind === 'title'
+      ? `le titre « ${existing.text} » de ${where}`
+      : `la proposition « ${existing.text} » de ${where} (comme mauvaise proposition ou bonne réponse)`;
+  return `Doublon entre manches du quiz (duplicate_across_quiz) : ${incomingRole.toLowerCase()} « ${conflict.text} » réutilise ${existingRole}. Chaque titre et chaque proposition de tout le quiz doit être unique, y compris comme leurre.`;
+}
