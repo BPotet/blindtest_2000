@@ -92,6 +92,7 @@ describe('Chat IA — désactivé sans OPENAI_API_KEY', () => {
 
   beforeAll(async () => {
     server = buildServer({
+    aiRng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE, authConfig, openAiApiKey: '' });
     await server.quizRepo.upsertUser('admin', hashPassword('admin'));
     await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
@@ -141,6 +142,7 @@ describe('Chat IA — rate limit', () => {
 
   beforeAll(async () => {
     server = buildServer({
+    aiRng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE, authConfig, openAiApiKey: '' });
     await server.quizRepo.upsertUser('admin', hashPassword('admin'));
     await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
@@ -183,6 +185,7 @@ describe('Chat IA — serveur configuré', () => {
   let server: BuiltServer;
   let port: number;
   let cookie: string;
+  let aiRng: () => number = () => 0.999999;
   let llmMode:
     | 'edit'
     | 'error'
@@ -298,6 +301,7 @@ describe('Chat IA — serveur configuré', () => {
       cacheTtlMs: 0,
     });
     server = buildServer({
+      aiRng: () => aiRng(),
     youtubeValidator: ACCEPT_YOUTUBE,
       authConfig,
       openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
@@ -315,6 +319,7 @@ describe('Chat IA — serveur configuré', () => {
 
   beforeEach(() => {
     llmMode = 'edit';
+    aiRng = () => 0.999999;
     llmFetch.mockClear();
     previewFetch.mockClear();
     youtubeSearch.mockClear();
@@ -503,6 +508,65 @@ describe('Chat IA — serveur configuré', () => {
     expect(previewFetch).not.toHaveBeenCalled();
   });
 
+  it('mélange les options ajoutées par le chat et remappe correctIndex', async () => {
+    aiRng = () => 0;
+    const res = await fetch(`http://localhost:${port}/api/quizzes/ai-chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Forwarded-For': '198.51.100.36',
+      },
+      body: JSON.stringify({
+        message: 'Ajoute Bohemian Rhapsody',
+        draft: { title: 'Pixel Mélodies', rounds: [draftRound()] },
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    const added = body.rounds.find(
+      (round: any) => round.answerLabel === 'Queen — Bohemian Rhapsody',
+    );
+    expect(added).toMatchObject({
+      options: ['We Will Rock You', "Don't Stop Me Now", 'Under Pressure', 'Bohemian Rhapsody'],
+      correctIndex: 3,
+      answerLabel: 'Queen — Bohemian Rhapsody',
+    });
+    expect(added.options[added.correctIndex]).toBe('Bohemian Rhapsody');
+  });
+
+  it('mélange aussi les options d’un update du chat et remappe correctIndex', async () => {
+    aiRng = () => 0;
+    llmMode = 'remove_artist';
+    const res = await fetch(`http://localhost:${port}/api/quizzes/ai-chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Forwarded-For': '198.51.100.37',
+      },
+      body: JSON.stringify({
+        message: "Retire l'artiste des options",
+        draft: {
+          title: 'Pixel Mélodies',
+          rounds: [
+            draftRound({
+              options: ['Existing Artist — Existing Song', 'Leurre A', 'Leurre B', 'Leurre C'],
+            }),
+          ],
+        },
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.rounds[0]).toMatchObject({
+      options: ['Leurre A', 'Leurre B', 'Leurre C', 'Existing Song'],
+      correctIndex: 3,
+      answerLabel: 'Existing Artist — Existing Song',
+    });
+    expect(body.rounds[0].options[body.rounds[0].correctIndex]).toBe('Existing Song');
+  });
+
   it('applique une reformulation de questions sur plusieurs manches sans toucher aux options ni revalider leur format', async () => {
     llmMode = 'reformulate_questions';
     const draft = {
@@ -682,6 +746,7 @@ describe('Chat IA — variantes réalistes de réponse LLM', () => {
       cacheTtlMs: 0,
     });
     server = buildServer({
+      aiRng: () => 0.999999,
       authConfig,
       openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
       openAiModel: 'gpt-chat-test',
@@ -947,6 +1012,7 @@ describe('Chat IA — serveur configuré (cohérence question/propositions)', ()
       cacheTtlMs: 0,
     });
     server = buildServer({
+      aiRng: () => 0.999999,
       authConfig,
       openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
       openAiModel: 'gpt-chat-test',
@@ -1417,6 +1483,7 @@ describe('Chat IA — serveur configuré (mode image)', () => {
       cacheTtlMs: 0,
     });
     server = buildServer({
+      aiRng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       authConfig,
       openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
@@ -1614,6 +1681,7 @@ describe('Chat IA — diagnostics structurés, logs corrélés et doublons', () 
       cacheTtlMs: 0,
     });
     server = buildServer({
+      aiRng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       authConfig,
       openAiApiKey: apiKey,

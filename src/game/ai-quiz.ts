@@ -6,6 +6,7 @@ import {
 } from './previews';
 import { cleanTitle, type YouTubeSearchResult } from './youtube-import';
 import { ImageResolver } from './images';
+import { shuffleOptionsWithAnswer, type RandomFn } from './quiz-options';
 import type { YouTubeValidator } from './youtube-availability';
 import type { PreviewProvider, PreviewSearchResult } from '../types';
 import {
@@ -147,6 +148,8 @@ export interface QuizGeneratorOptions {
   imageResolver?: ImageResolver;
   /** Logger structuré des diagnostics de génération (optionnel). */
   logger?: QuizGenerationLogger;
+  /** Aléa injectable pour le mélange des propositions (tests déterministes). */
+  rng?: RandomFn;
 }
 
 export interface GeneratedRound {
@@ -1190,7 +1193,7 @@ export const SYSTEM_PROMPT = [
   '{"title":"Titre du quiz (max 120 caractères)","rounds":[{"title":"Titre exact du morceau","artist":"Artiste","question":"Question QCM courte","options":["Titre du morceau","Autre titre","Autre titre","Autre titre"],"correctIndex":0,"answerLabel":"Artiste — Titre"}]}',
   'Règles :',
   "- Propose des morceaux réels et connus, variés, sans doublon de morceau (même titre/artiste).",
-  "- 4 propositions distinctes par manche, une seule bonne réponse, correctIndex entre 0 et 3.",
+  "- 4 propositions distinctes par manche, une seule bonne réponse, correctIndex entre 0 et 3. Place la bonne réponse à une position variée (jamais systématiquement la première) : le serveur mélange ensuite uniformément les 4 propositions et remappe correctIndex.",
   "- Les 4 propositions doivent être dans le même format homogène : des titres de morceaux seuls, SANS nom d'artiste. L'artiste ne va que dans le champ artist et dans answerLabel au format « Artiste — Titre ».",
   "- Exemple cohérent : pour title « La vie en rose » et artist « Édith Piaf », options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »] (jamais « Édith Piaf — La vie en rose » parmi les options), correctIndex 0, answerLabel « Édith Piaf — La vie en rose ».",
   "- La proposition correcte et answerLabel doivent contenir le titre du morceau ; la proposition correcte ne doit jamais être la seule à contenir le nom de l'artiste.",
@@ -1213,7 +1216,7 @@ export const IMAGE_SYSTEM_PROMPT = [
   "- Chaque manche est une manche IMAGE SANS AUDIO : fournis au moins un champ parmi imageUrl (URL directe http(s) d'une image réelle) ou imageQuery (requête précise pour trouver une image libre sur Wikimedia Commons/Openverse). Le serveur vérifie l'image avant de retenir la manche.",
   "- imageQuery doit rester court et simple (2 à 5 mots, sans nom de réalisateur ni année, sans ponctuation complexe) pour maximiser les chances de trouver une image libre : par exemple « Terminator film », « Tron Legacy film », « Tour Eiffel Paris ». Le serveur essaie aussi automatiquement le titre seul.",
   "- N'utilise jamais de champ audio (youtube, previewUrl, audioSource, etc.) et ne promets aucun extrait sonore.",
-  "- 4 propositions distinctes par manche, une seule bonne réponse, correctIndex entre 0 et 3, question et answerLabel en français cohérents avec la bonne proposition.",
+  "- 4 propositions distinctes par manche, une seule bonne réponse, correctIndex entre 0 et 3, question et answerLabel en français cohérents avec la bonne proposition. Place la bonne réponse à une position variée (jamais systématiquement la première) : le serveur mélange ensuite uniformément les 4 propositions et remappe correctIndex.",
   "- Les 4 propositions doivent rester homogènes (mêmes formats, sans préfixe de catégorie dans une seule option). La bonne proposition et answerLabel doivent contenir le champ title.",
   "- L'image est uniquement un indice visuel : elle ne doit pas contenir le texte de la réponse, le titre ni answerLabel (pas de fuite de la réponse).",
   "- Les leurres doivent être plausibles (même thème, époque, lieu ou catégorie) et différents de la bonne réponse.",
@@ -2002,8 +2005,10 @@ export async function resolveGeneratedCandidate(params: {
   youtubeSearch: YouTubeSearcher | null;
   youtubeValidator: YouTubeValidator;
   used: UsedTrackRegistry;
-  /** Édition conversationnelle : conserve options/answerLabel tels quels, sans rejet sémantique. */
+  /** Édition conversationnelle : conserve le contenu des options/answerLabel, sans rejet sémantique. */
   relaxSemantics?: boolean;
+  /** Aléa injectable pour le mélange des propositions (tests déterministes). */
+  rng?: RandomFn;
   /** Callback de diagnostic (tentatives preview/YouTube et statuts). */
   onAttempt?: (attempt: ResolutionAttempt) => void;
 }): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate }> {
@@ -2015,6 +2020,7 @@ export async function resolveGeneratedCandidate(params: {
     youtubeValidator,
     used,
     relaxSemantics = false,
+    rng = Math.random,
   } = params;
   const base = { title: candidate.title, artist: candidate.artist };
   const category = expectedAnswerCategory(candidate.question);
@@ -2194,6 +2200,7 @@ export async function resolveGeneratedCandidate(params: {
         },
       };
     }
+    const shuffled = shuffleOptionsWithAnswer(options, candidate.correctIndex, rng);
     const trackKey = normalizePreviewText(`${chosen.title} ${chosen.artist}`);
     used.selectedPreviewIds.add(`${chosen.provider}:${chosen.providerId}`);
     used.selectedTrackKeys.add(trackKey);
@@ -2218,8 +2225,8 @@ export async function resolveGeneratedCandidate(params: {
         startSeconds: 0,
         durationSeconds,
         question: candidate.question,
-        options,
-        correctIndex: candidate.correctIndex,
+        options: shuffled.options,
+        correctIndex: shuffled.correctIndex,
         answerLabel,
       },
     };
@@ -2352,6 +2359,7 @@ export async function resolveGeneratedCandidate(params: {
       },
     };
   }
+  const shuffled = shuffleOptionsWithAnswer(options, candidate.correctIndex, rng);
   const trackKey = normalizePreviewText(`${candidate.title} ${candidate.artist}`);
   used.selectedTrackKeys.add(trackKey);
   used.selectedYoutubeIds.add(ytMatch.videoId);
@@ -2362,8 +2370,8 @@ export async function resolveGeneratedCandidate(params: {
       startSeconds: 0,
       durationSeconds,
       question: candidate.question,
-      options,
-      correctIndex: candidate.correctIndex,
+      options: shuffled.options,
+      correctIndex: shuffled.correctIndex,
       answerLabel,
     },
   };
@@ -2383,12 +2391,21 @@ export async function resolveGeneratedImageCandidate(params: {
   imageResolver: ImageResolver;
   durationSeconds: number;
   used?: UsedTrackRegistry;
-  /** Édition conversationnelle : conserve options/answerLabel tels quels, sans rejet sémantique. */
+  /** Édition conversationnelle : conserve le contenu des options/answerLabel, sans rejet sémantique. */
   relaxSemantics?: boolean;
+  /** Aléa injectable pour le mélange des propositions (tests déterministes). */
+  rng?: RandomFn;
   /** Callback de diagnostic (tentatives de validation d'image et statuts). */
   onAttempt?: (attempt: ResolutionAttempt) => void;
 }): Promise<{ round?: GeneratedRound; skip?: SkippedCandidate; imageFailure?: MissingImage }> {
-  const { candidate, imageResolver, durationSeconds, used, relaxSemantics = false } = params;
+  const {
+    candidate,
+    imageResolver,
+    durationSeconds,
+    used,
+    relaxSemantics = false,
+    rng = Math.random,
+  } = params;
   const base = { title: candidate.title, artist: candidate.artist };
   const notify = (attempt: ResolutionAttempt) => {
     try {
@@ -2466,6 +2483,7 @@ export async function resolveGeneratedImageCandidate(params: {
       },
     };
   }
+  const shuffled = shuffleOptionsWithAnswer(options, candidate.correctIndex, rng);
   const resolved = await imageResolver.resolve({
     ...spec,
     title: candidate.title,
@@ -2489,8 +2507,8 @@ export async function resolveGeneratedImageCandidate(params: {
         startSeconds: 0,
         durationSeconds,
         question: candidate.question,
-        options,
-        correctIndex: candidate.correctIndex,
+        options: shuffled.options,
+        correctIndex: shuffled.correctIndex,
         answerLabel,
       },
       imageFailure: {
@@ -2507,8 +2525,8 @@ export async function resolveGeneratedImageCandidate(params: {
       startSeconds: 0,
       durationSeconds,
       question: candidate.question,
-      options,
-      correctIndex: candidate.correctIndex,
+      options: shuffled.options,
+      correctIndex: shuffled.correctIndex,
       answerLabel,
     },
   };
@@ -2517,10 +2535,12 @@ export async function resolveGeneratedImageCandidate(params: {
 function buildUnverifiedAudioResult(
   candidate: LlmCandidate,
   durationSeconds: number,
+  rng: RandomFn = Math.random,
 ): { round: GeneratedRound; missingAudio: MissingAudio } {
   const answerLabel = (
     candidate.answerLabel.trim() || `${candidate.artist} — ${candidate.title}`
   ).slice(0, 120);
+  const shuffled = shuffleOptionsWithAnswer(candidate.options, candidate.correctIndex, rng);
   return {
     round: {
       youtube: '',
@@ -2528,8 +2548,8 @@ function buildUnverifiedAudioResult(
       startSeconds: 0,
       durationSeconds,
       question: candidate.question,
-      options: [...candidate.options],
-      correctIndex: candidate.correctIndex,
+      options: shuffled.options,
+      correctIndex: shuffled.correctIndex,
       answerLabel,
     },
     missingAudio: {
@@ -2619,6 +2639,7 @@ export class QuizGenerator {
   private readonly client: OpenAiCompatibleClient;
   private readonly configuredMaxLlmCalls: number | undefined;
   private readonly logger: QuizGenerationLogger | undefined;
+  private readonly rng: RandomFn;
 
   constructor(opts: QuizGeneratorOptions) {
     this.previewService = opts.previewService;
@@ -2626,6 +2647,7 @@ export class QuizGenerator {
     this.youtubeValidator = opts.youtubeValidator;
     this.imageResolver = opts.imageResolver ?? new ImageResolver();
     this.logger = opts.logger;
+    this.rng = opts.rng ?? Math.random;
     this.client = new OpenAiCompatibleClient({
       apiKey: opts.apiKey,
       model: opts.model,
@@ -2948,7 +2970,10 @@ export class QuizGenerator {
         const windowResults = new Map<number, WindowResolution>();
         if (mediaMode === 'audio' && skipVerification) {
           for (const entry of windowEntries) {
-            windowResults.set(entry.planIndex, buildUnverifiedAudioResult(entry.candidate, durationSeconds));
+            windowResults.set(
+              entry.planIndex,
+              buildUnverifiedAudioResult(entry.candidate, durationSeconds, this.rng),
+            );
           }
         } else {
           const resolvedWindow = await Promise.all(
@@ -2967,6 +2992,7 @@ export class QuizGenerator {
                   imageResolver: this.imageResolver,
                   durationSeconds,
                   used: snapshot,
+                  rng: this.rng,
                   onAttempt: (attempt) => {
                     attempts.push(attempt);
                   },
@@ -2981,6 +3007,7 @@ export class QuizGenerator {
                 youtubeSearch: this.youtubeSearch,
                 youtubeValidator: this.youtubeValidator,
                 used: snapshot,
+                rng: this.rng,
                 onAttempt: (attempt) => {
                   attempts.push(attempt);
                 },

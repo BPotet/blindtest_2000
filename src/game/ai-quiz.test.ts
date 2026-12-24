@@ -125,6 +125,7 @@ function makeGenerator(
     imageResolver?: ImageResolver;
     youtubeValidator?: YouTubeValidator;
     logger?: (entry: QuizGenerationLogEntry) => void;
+    rng?: () => number;
   } = {},
 ) {
   const previewService = new PreviewService({
@@ -135,6 +136,7 @@ function makeGenerator(
     deezerMinIntervalMs: 0,
   });
   return new QuizGenerator({
+    rng: opts.rng ?? (() => 0.999999),
     youtubeValidator: opts.youtubeValidator ?? ACCEPT_YOUTUBE,
     apiKey: 'sk-test-secret',
     model: 'modele-test',
@@ -182,7 +184,7 @@ function cataloguePreviewFetch(indices: number[]) {
 function makeCatalogueGenerator(
   llmFetch: ReturnType<typeof vi.fn>,
   indices: number[],
-  opts: { maxLlmCalls?: number; timeoutMs?: number } = {},
+  opts: { maxLlmCalls?: number; timeoutMs?: number; rng?: () => number } = {},
 ) {
   const previewService = new PreviewService({
     fetchFn: cataloguePreviewFetch(indices) as unknown as typeof fetch,
@@ -192,6 +194,7 @@ function makeCatalogueGenerator(
     deezerMinIntervalMs: 0,
   });
   return new QuizGenerator({
+    rng: opts.rng ?? (() => 0.999999),
     youtubeValidator: ACCEPT_YOUTUBE,
     apiKey: 'sk-test-secret',
     model: 'modele-test',
@@ -605,6 +608,7 @@ describe('QuizGenerator — résolution des extraits', () => {
     const previews = previewFetch({ itunes: [], deezer: [deezerTrack()] });
     const previewService = new PreviewService({ fetchFn: previews as unknown as typeof fetch });
     const generator = new QuizGenerator({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       previewService,
@@ -1191,6 +1195,7 @@ describe('QuizGenerator — génération audio sans vérification des extraits',
       previewSearch?: ReturnType<typeof vi.fn>;
       imageResolver?: ImageResolver;
       logger?: (entry: QuizGenerationLogEntry) => void;
+      rng?: () => number;
     } = {},
   ) {
     const previewSearch = opts.previewSearch ?? vi.fn(async () => {
@@ -1200,6 +1205,7 @@ describe('QuizGenerator — génération audio sans vérification des extraits',
       throw new Error('La recherche YouTube ne doit pas être appelée sans vérification.');
     });
     const generator = new QuizGenerator({
+      rng: opts.rng ?? (() => 0.999999),
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       model: 'modele-test',
@@ -1457,6 +1463,7 @@ describe('QuizGenerator — latence bornée (référence, candidats, timeout)', 
       llmReply(envelope([1, 2, 3, 4, 5, 6].map((i) => batchCandidate(i)))),
     );
     const generator = new QuizGenerator({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       model: 'modele-test',
@@ -1528,6 +1535,7 @@ describe('QuizGenerator — manches image sans audio', () => {
       cacheTtlMs: 0,
     });
     const generator = new QuizGenerator({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       model: 'modele-test',
@@ -1687,6 +1695,7 @@ describe('QuizGenerator — manches image sans audio', () => {
       cacheTtlMs: 0,
     });
     const generator = new QuizGenerator({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1785,6 +1794,10 @@ describe('Prompts IA — compatibilité QCM, mode écrit et déroulement auto', 
     expect(SYSTEM_PROMPT).toMatch(/Une seule réponse doit être possible/i);
     expect(SYSTEM_PROMPT).toMatch(/DÉROULEMENT AUTOMATIQUE/);
     expect(SYSTEM_PROMPT).toMatch(/5 à 30 secondes/);
+    expect(SYSTEM_PROMPT).toMatch(/position variée/i);
+    expect(SYSTEM_PROMPT).toMatch(/jamais systématiquement la première/i);
+    expect(SYSTEM_PROMPT).toMatch(/mélange ensuite uniformément/i);
+    expect(SYSTEM_PROMPT).toMatch(/remappe correctIndex/i);
   });
 
   it('le prompt image impose 4 choix homogènes et une réponse écrite non ambiguë', () => {
@@ -1793,6 +1806,10 @@ describe('Prompts IA — compatibilité QCM, mode écrit et déroulement auto', 
     expect(IMAGE_SYSTEM_PROMPT).toMatch(/homogènes/i);
     expect(IMAGE_SYSTEM_PROMPT).toMatch(/answerLabel/);
     expect(IMAGE_SYSTEM_PROMPT).toMatch(/Une seule réponse doit être possible/i);
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/position variée/i);
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/jamais systématiquement la première/i);
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/mélange ensuite uniformément/i);
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/remappe correctIndex/i);
   });
 
   it('le prompt système du mode chanson ajoute une guidance dédiée sans modifier le prompt thème', () => {
@@ -1824,6 +1841,7 @@ function makeCustomPreviewGenerator(
   opts: {
     maxLlmCalls?: number;
     logger?: (entry: QuizGenerationLogEntry) => void;
+    rng?: () => number;
   } = {},
 ) {
   const previewService = new PreviewService({
@@ -1834,6 +1852,7 @@ function makeCustomPreviewGenerator(
     deezerMinIntervalMs: 0,
   });
   return new QuizGenerator({
+    rng: opts.rng ?? (() => 0.999999),
     youtubeValidator: ACCEPT_YOUTUBE,
     apiKey: 'sk-test-secret',
     model: 'modele-test',
@@ -2784,3 +2803,206 @@ function unknownCandidate() {
     answerLabel: 'Nobody — Inconnu',
   });
 }
+
+function seededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe('QuizGenerator — mélange serveur des propositions QCM', () => {
+  const defaultOptions = [
+    'Bohemian Rhapsody',
+    'We Will Rock You',
+    "Don't Stop Me Now",
+    'Under Pressure',
+  ];
+
+  it('mélange les options d’une manche preview et remappe correctIndex sans altérer answerLabel', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunes: [itunesTrack()] },
+      rng: () => 0,
+    });
+
+    const result = await generator.generate({ theme: 'Queen', count: 1 });
+    const round = result.rounds[0]!;
+    expect(round.options).toEqual([
+      'We Will Rock You',
+      "Don't Stop Me Now",
+      'Under Pressure',
+      'Bohemian Rhapsody',
+    ]);
+    expect(round.correctIndex).toBe(3);
+    expect(round.options[round.correctIndex]).toBe('Bohemian Rhapsody');
+    expect(round.answerLabel).toBe('Queen — Bohemian Rhapsody');
+    expect(round).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '111',
+      previewTitle: 'Bohemian Rhapsody',
+      previewArtist: 'Queen',
+    });
+    expect([...round.options].sort()).toEqual([...defaultOptions].sort());
+  });
+
+  it('mélange aussi après normalisation d’un préfixe artiste et en repli YouTube', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          candidate({
+            options: ['Queen — Bohemian Rhapsody', 'We Will Rock You', "Don't Stop Me Now", 'Under Pressure'],
+          }),
+        ]),
+      ),
+    );
+    const youtubeSearch = vi.fn(async () => [
+      { videoId: 'fJ9rUzIMcZQ', title: 'Queen - Bohemian Rhapsody (Official Video)' },
+    ]);
+    const generator = makeGenerator(llmFetch, {
+      previews: {},
+      youtubeSearch,
+      rng: () => 0,
+    });
+
+    const result = await generator.generate({ theme: 'Queen', count: 1 });
+    const round = result.rounds[0]!;
+    expect(round).toMatchObject({
+      audioSource: 'youtube',
+      youtube: 'fJ9rUzIMcZQ',
+      answerLabel: 'Queen — Bohemian Rhapsody',
+    });
+    expect(round.options).toEqual([
+      'We Will Rock You',
+      "Don't Stop Me Now",
+      'Under Pressure',
+      'Bohemian Rhapsody',
+    ]);
+    expect(round.options[round.correctIndex]).toBe('Bohemian Rhapsody');
+    expect(round.correctIndex).toBe(3);
+  });
+
+  it('mélange les manches image vérifiées comme les manches imageMissing', async () => {
+    const imageFetch = vi.fn(async () =>
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+    const imageResolver = new ImageResolver({
+      fetchFn: imageFetch as unknown as typeof fetch,
+      lookupFn: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]),
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope(
+          [
+            {
+              title: 'Tour Eiffel',
+              artist: 'Paris',
+              question: 'Quel monument est représenté ?',
+              options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+              correctIndex: 0,
+              answerLabel: 'Paris — Tour Eiffel',
+              imageUrl: 'https://images.test/eiffel.png',
+            },
+            {
+              title: 'Louvre',
+              artist: 'Paris',
+              question: 'Quel monument est représenté ?',
+              options: ['Louvre', 'Orsay', 'Pompidou', 'Versailles'],
+              correctIndex: 0,
+              answerLabel: 'Paris — Louvre',
+              imageUrl: 'http://127.0.0.1/secret.png',
+            },
+          ],
+          'Monuments',
+        ),
+      ),
+    );
+    const generator = makeGenerator(llmFetch, {
+      previews: {},
+      maxLlmCalls: 1,
+      imageResolver,
+      rng: () => 0,
+    });
+
+    const result = await generator.generate({
+      theme: 'Monuments',
+      count: 2,
+      mediaMode: 'image',
+    });
+    expect(result.rounds).toHaveLength(2);
+    expect(result.rounds[0]).toMatchObject({
+      image: 'https://images.test/eiffel.png',
+      options: ['Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur', 'Tour Eiffel'],
+      correctIndex: 3,
+      answerLabel: 'Paris — Tour Eiffel',
+    });
+    expect(result.rounds[0]!.options[result.rounds[0]!.correctIndex]).toBe('Tour Eiffel');
+    expect(result.rounds[1]).toMatchObject({
+      imageMissing: true,
+      options: ['Orsay', 'Pompidou', 'Versailles', 'Louvre'],
+      correctIndex: 3,
+      answerLabel: 'Paris — Louvre',
+    });
+    expect(result.rounds[1]!.options[result.rounds[1]!.correctIndex]).toBe('Louvre');
+    expect(result.rounds[1]!.image).toBeUndefined();
+  });
+
+  it('mélange sans vérification (skipVerification) et en mode chanson', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          songCandidate('Somebody To Love', 'Queen', {
+            options: ['Somebody To Love', 'Leurre A', 'Leurre B', 'Leurre C'],
+          }),
+        ]),
+      ),
+    );
+    const generator = makeGenerator(llmFetch, {
+      previews: {},
+      maxLlmCalls: 1,
+      rng: () => 0,
+    });
+
+    const result = await generator.generate({
+      theme: 'Bohemian Rhapsody — Queen',
+      mode: 'song',
+      count: 1,
+      skipVerification: true,
+    });
+    expect(result.rounds[0]).toMatchObject({
+      audioMissing: true,
+      options: ['Leurre A', 'Leurre B', 'Leurre C', 'Somebody To Love'],
+      correctIndex: 3,
+      answerLabel: 'Queen — Somebody To Love',
+    });
+    expect(result.rounds[0]!.options[result.rounds[0]!.correctIndex]).toBe('Somebody To Love');
+    expect(result.sources).toEqual({ preview: 0, youtube: 0, unverified: 1 });
+  });
+
+  it('produit des positions variées sur N générations et conserve la bonne réponse', async () => {
+    const llmFetch = vi.fn(async () => llmReply(envelope([candidate()])));
+    const generator = makeGenerator(llmFetch, {
+      previews: { itunes: [itunesTrack()] },
+      rng: seededRng(2026),
+    });
+    const positions: number[] = [];
+    for (let i = 0; i < 24; i += 1) {
+      const result = await generator.generate({ theme: 'Queen', count: 1 });
+      const round = result.rounds[0]!;
+      expect(round.options).toHaveLength(4);
+      expect([...round.options].sort()).toEqual([...defaultOptions].sort());
+      expect(round.options[round.correctIndex]).toBe('Bohemian Rhapsody');
+      expect(round.answerLabel).toBe('Queen — Bohemian Rhapsody');
+      positions.push(round.correctIndex);
+    }
+    expect(new Set(positions)).toEqual(new Set([0, 1, 2, 3]));
+  });
+});

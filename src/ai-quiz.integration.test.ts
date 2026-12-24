@@ -108,6 +108,7 @@ describe('Génération IA — désactivée sans OPENAI_API_KEY', () => {
 
   beforeAll(async () => {
     server = buildServer({
+    aiRng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE, authConfig, openAiApiKey: '' });
     await server.quizRepo.upsertUser('admin', hashPassword('admin'));
     await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
@@ -171,6 +172,7 @@ describe('Génération IA — rate limit', () => {
 
   beforeAll(async () => {
     server = buildServer({
+    aiRng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE, authConfig, openAiApiKey: '' });
     await server.quizRepo.upsertUser('admin', hashPassword('admin'));
     await new Promise<void>((resolve) => server.httpServer.listen(0, resolve));
@@ -202,6 +204,7 @@ describe('Génération IA — serveur configuré', () => {
   let server: BuiltServer;
   let port: number;
   let cookie: string;
+  let aiRng: () => number = () => 0.999999;
   let llmMode:
     | 'success'
     | 'unauthorized'
@@ -296,6 +299,7 @@ describe('Génération IA — serveur configuré', () => {
       cacheTtlMs: 0,
     });
     server = buildServer({
+      aiRng: () => aiRng(),
     youtubeValidator: ACCEPT_YOUTUBE,
       authConfig,
       openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
@@ -315,6 +319,7 @@ describe('Génération IA — serveur configuré', () => {
 
   beforeEach(() => {
     llmMode = 'success';
+    aiRng = () => 0.999999;
     llmFetch.mockClear();
     youtubeSearch.mockClear();
     previewFetch.mockClear();
@@ -461,6 +466,33 @@ describe('Génération IA — serveur configuré', () => {
     expect(loaded.rounds[1].previewProvider).toBeUndefined();
   });
 
+  it('mélange les propositions et remappe correctIndex dans la réponse HTTP', async () => {
+    aiRng = () => 0;
+    const res = await fetch(`http://localhost:${port}/api/quizzes/generate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Forwarded-For': '198.51.100.35',
+      },
+      body: JSON.stringify({ theme: 'Tubes pop', count: 2, durationSeconds: 18 }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.rounds[0]).toMatchObject({
+      options: ['We Will Rock You', "Don't Stop Me Now", 'Under Pressure', 'Bohemian Rhapsody'],
+      correctIndex: 3,
+      answerLabel: 'Queen — Bohemian Rhapsody',
+    });
+    expect(body.rounds[0].options[body.rounds[0].correctIndex]).toBe('Bohemian Rhapsody');
+    expect(body.rounds[1]).toMatchObject({
+      options: ['The Sun Always Shines on T.V.', 'Hunting High and Low', 'Cry Wolf', 'Take On Me'],
+      correctIndex: 3,
+      answerLabel: 'a-ha — Take On Me',
+    });
+    expect(body.rounds[1].options[body.rounds[1].correctIndex]).toBe('Take On Me');
+  });
+
   it('répond 502 si le service IA renvoie une erreur, sans fuiter la clé', async () => {
     llmMode = 'unauthorized';
     const res = await generate({ theme: 'Années 90', count: 1 });
@@ -550,6 +582,7 @@ describe('Génération IA — mode chanson de référence', () => {
       cacheTtlMs: 0,
     });
     server = buildServer({
+      aiRng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       authConfig,
       openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
@@ -777,6 +810,7 @@ describe('Génération IA — serveur configuré (mode image)', () => {
       cacheTtlMs: 0,
     });
     server = buildServer({
+      aiRng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       authConfig,
       openAiApiKey: 'sk-test-ne-doit-pas-fuiter',
@@ -988,6 +1022,7 @@ describe('Génération IA — variantes de catalogue (Remastered / featuring mul
       cacheTtlMs: 0,
     });
     server = buildServer({
+      aiRng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       authConfig,
       openAiApiKey: 'sk-test-ne-doit-pas-fuiter',

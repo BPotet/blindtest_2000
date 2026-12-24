@@ -682,6 +682,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       baseUrl: 'https://llm.test/v1',
@@ -760,6 +761,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       baseUrl: 'https://llm.test/v1',
@@ -827,6 +829,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -902,6 +905,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -959,6 +963,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
     const logs: AiChatLogEntry[] = [];
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1036,6 +1041,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     });
     const youtubeSearch = vi.fn(async () => [{ videoId: 'djV11Xbc914', title: 'a-ha - Take On Me (Official Video)' }]);
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -1075,6 +1081,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1117,6 +1124,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1178,6 +1186,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1247,6 +1256,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1284,6 +1294,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1299,6 +1310,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       llmReply({ reply: 'Supprime.', operations: [{ op: 'remove', index: 5 }] }),
     );
     const chat2 = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1320,6 +1332,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1341,6 +1354,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1374,6 +1388,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1429,6 +1444,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1493,6 +1509,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1531,6 +1548,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
         llmReply({ reply: 'Modification.', operations: [{ op: 'update', index: 0, patch }] }),
       );
       const chat = new AiQuizChat({
+        rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
         apiKey: 'sk-test',
         baseUrl: 'https://llm.test/v1',
@@ -1666,6 +1684,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1733,6 +1752,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1776,6 +1796,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     const run = async (payload: unknown) => {
       const llmFetch = vi.fn(async () => llmReply(payload));
       const chat = new AiQuizChat({
+        rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
         apiKey: 'sk-test',
         baseUrl: 'https://llm.test/v1',
@@ -1832,6 +1853,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
     const run = async (reply: string, operations: unknown[]) => {
       const llmFetch = vi.fn(async () => llmReply({ reply, operations }));
       const chat = new AiQuizChat({
+        rng: () => 0.999999,
         youtubeValidator: ACCEPT_YOUTUBE,
         apiKey: 'sk-test',
         baseUrl: 'https://llm.test/v1',
@@ -1910,6 +1932,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -1991,6 +2014,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
         cacheTtlMs: 0,
       });
       const chat = new AiQuizChat({
+        rng: () => 0.999999,
         youtubeValidator: ACCEPT_YOUTUBE,
         apiKey: 'sk-test',
         baseUrl: 'https://llm.test/v1',
@@ -2074,6 +2098,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -2156,6 +2181,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -2220,6 +2246,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -2346,6 +2373,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -2410,6 +2438,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -2445,6 +2474,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -2495,6 +2525,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -2543,6 +2574,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -2586,6 +2618,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
         }),
       );
       const chat = new AiQuizChat({
+        rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
         apiKey: 'sk-test',
         baseUrl: 'https://llm.test/v1',
@@ -2706,6 +2739,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
       fetchFn: llmFetch as unknown as typeof fetch,
@@ -2772,6 +2806,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
         }),
       );
       const chat = new AiQuizChat({
+        rng: () => 0.999999,
         apiKey: 'sk-test',
         baseUrl: 'https://llm.test/v1',
         fetchFn: llmFetch as unknown as typeof fetch,
@@ -2865,6 +2900,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
         }),
       );
       const chat = new AiQuizChat({
+        rng: () => 0.999999,
         apiKey: 'sk-test',
         baseUrl: 'https://llm.test/v1',
         fetchFn: llmFetch as unknown as typeof fetch,
@@ -2964,6 +3000,7 @@ describe('AiQuizChat — édition conversationnelle', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -3064,6 +3101,7 @@ describe('AiQuizChat — manches image sans audio', () => {
       previewFetch?: ReturnType<typeof vi.fn>;
       youtubeSearch?: ReturnType<typeof vi.fn>;
       imageResolverOptions?: ImageResolverOptions;
+      rng?: () => number;
     } = {},
   ) {
     const previewFetchMock =
@@ -3076,6 +3114,7 @@ describe('AiQuizChat — manches image sans audio', () => {
       cacheTtlMs: 0,
     });
     const chat = new AiQuizChat({
+      rng: overrides.rng ?? (() => 0.999999),
     youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       baseUrl: 'https://llm.test/v1',
@@ -4048,6 +4087,7 @@ describe('AiQuizChat — dédoublonnage des œuvres et budget', () => {
       }),
     );
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       baseUrl: 'https://llm.test/v1',
@@ -4107,6 +4147,7 @@ describe('AiQuizChat — dédoublonnage des œuvres et budget', () => {
       });
     const llmFetch = vi.fn(async () => llmReply({ reply: 'Rien à modifier.', operations: [] }));
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -4133,6 +4174,7 @@ describe('AiQuizChat — dédoublonnage des œuvres et budget', () => {
   it('documente dedupe et le budget généreux d’opérations dans le prompt', async () => {
     const llmFetch = vi.fn(async () => llmReply({ reply: 'Rien à modifier.', operations: [] }));
     const chat = new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test',
       baseUrl: 'https://llm.test/v1',
@@ -4169,6 +4211,7 @@ describe('AiQuizChat — logs structurés, corrélation et revalidations', () =>
     apiKey?: string;
   }) =>
     new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: opts.apiKey ?? 'sk-test-secret-logs',
       baseUrl: 'https://llm.test/v1',
@@ -4653,6 +4696,7 @@ describe('AiQuizChat — logs structurés, corrélation et revalidations', () =>
 describe('AiQuizChat — demandes de masse et plafond d’opérations', () => {
   const makeChat = (llmFetch: unknown) =>
     new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-mass',
       baseUrl: 'https://llm.test/v1',
@@ -4825,6 +4869,7 @@ describe('AiQuizChat — fiabilité des réponses LLM (200 vides, reasoning, rep
     } = {},
   ) {
     return new AiQuizChat({
+      rng: () => 0.999999,
       youtubeValidator: ACCEPT_YOUTUBE,
       apiKey: 'sk-test-secret',
       model: opts.model ?? 'modele-principal',
@@ -5144,5 +5189,217 @@ describe('Prompt chat IA — compatibilité QCM et mode écrit', () => {
     expect(CHAT_SYSTEM_PROMPT).toMatch(/answerLabel/);
     expect(CHAT_SYSTEM_PROMPT).toMatch(/Une seule réponse doit être possible/i);
     expect(CHAT_SYSTEM_PROMPT).toMatch(/previewTitle\/previewArtist/);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/position variée/i);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/jamais systématiquement la première/i);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/mélange ensuite uniformément/i);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/remappe correctIndex/i);
+  });
+});
+
+describe('AiQuizChat — mélange serveur des propositions QCM', () => {
+  function makeShuffleChat(
+    llmFetch: ReturnType<typeof vi.fn>,
+    opts: {
+      rng?: () => number;
+      previewFetchMock?: ReturnType<typeof vi.fn>;
+      imageResolver?: ImageResolver;
+    } = {},
+  ) {
+    const previewService = new PreviewService({
+      fetchFn: (opts.previewFetchMock ?? previewFetch({})) as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    return new AiQuizChat({
+      rng: opts.rng ?? (() => 0),
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test-secret',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      imageResolver: opts.imageResolver,
+      maxRetries: 0,
+    });
+  }
+
+  it('mélange un ajout et un remplacement LLM en conservant answerLabel et les métadonnées preview', async () => {
+    const previewFetchMock = previewFetch({
+      itunes: [{ match: 'bohemian', track: itunesTrack() }],
+    });
+    const addFetch = vi.fn(async () =>
+      llmReply({ reply: 'Ajouté.', operations: [{ op: 'add', rounds: [candidate()] }] }),
+    );
+    const added = await makeShuffleChat(addFetch, { previewFetchMock }).chat({
+      message: 'Ajoute Bohemian Rhapsody',
+      draft: emptyDraft(),
+    });
+    expect(added.rounds[0]).toMatchObject({
+      options: ['We Will Rock You', "Don't Stop Me Now", 'Under Pressure', 'Bohemian Rhapsody'],
+      correctIndex: 3,
+      answerLabel: 'Queen — Bohemian Rhapsody',
+      previewTitle: 'Bohemian Rhapsody',
+      previewArtist: 'Queen',
+    });
+    expect(added.rounds[0]!.options[added.rounds[0]!.correctIndex]).toBe('Bohemian Rhapsody');
+    expect(added.warnings).toEqual([]);
+
+    const replaceFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Remplacée.',
+        operations: [{ op: 'replace', index: 0, round: candidate() }],
+      }),
+    );
+    const replaced = await makeShuffleChat(replaceFetch, { previewFetchMock }).chat({
+      message: 'Remplace la manche',
+      draft: emptyDraft([draftRound()]),
+    });
+    expect(replaced.rounds[0]).toMatchObject({
+      options: ['We Will Rock You', "Don't Stop Me Now", 'Under Pressure', 'Bohemian Rhapsody'],
+      correctIndex: 3,
+      answerLabel: 'Queen — Bohemian Rhapsody',
+      previewTitle: 'Bohemian Rhapsody',
+      previewArtist: 'Queen',
+    });
+    expect(replaced.rounds[0]!.options[replaced.rounds[0]!.correctIndex]).toBe('Bohemian Rhapsody');
+    expect(replaced.warnings).toEqual([]);
+  });
+
+  it('mélange un update avec options, remappe correctIndex et ne fausse pas les avertissements', async () => {
+    const round = draftRound({
+      previewTitle: 'La vie en rose',
+      previewArtist: 'Édith Piaf',
+      answerLabel: 'Édith Piaf — La vie en rose',
+      options: ['La vie en rose', 'Non, je ne regrette rien', 'La Bohème', 'Sous le ciel de Paris'],
+      correctIndex: 0,
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Options réordonnées.',
+        operations: [
+          {
+            op: 'update',
+            index: 0,
+            patch: {
+              options: ['Non, je ne regrette rien', 'La vie en rose', 'La Bohème', 'Sous le ciel de Paris'],
+              correctIndex: 1,
+            },
+          },
+        ],
+      }),
+    );
+    const result = await makeShuffleChat(llmFetch).chat({
+      message: 'Réordonne les options',
+      draft: emptyDraft([round]),
+    });
+    expect(result.rounds[0]).toMatchObject({
+      options: ['La vie en rose', 'La Bohème', 'Sous le ciel de Paris', 'Non, je ne regrette rien'],
+      correctIndex: 0,
+      answerLabel: 'Édith Piaf — La vie en rose',
+    });
+    expect(result.rounds[0]!.options[result.rounds[0]!.correctIndex]).toBe('La vie en rose');
+    expect(result.warnings).toEqual([]);
+
+    const mixedFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Format mélangé.',
+        operations: [
+          {
+            op: 'update',
+            index: 0,
+            patch: {
+              options: [
+                'Queen — Bohemian Rhapsody',
+                'We Will Rock You',
+                "Don't Stop Me Now",
+                'Under Pressure',
+              ],
+              correctIndex: 0,
+            },
+          },
+        ],
+      }),
+    );
+    const mixed = await makeShuffleChat(mixedFetch).chat({
+      message: 'Remets le format avec artiste',
+      draft: emptyDraft([draftRound()]),
+    });
+    expect(mixed.rounds[0]).toMatchObject({
+      options: [
+        'We Will Rock You',
+        "Don't Stop Me Now",
+        'Under Pressure',
+        'Queen — Bohemian Rhapsody',
+      ],
+      correctIndex: 3,
+      answerLabel: 'Queen — Bohemian Rhapsody',
+    });
+    expect(mixed.rounds[0]!.options[mixed.rounds[0]!.correctIndex]).toBe(
+      'Queen — Bohemian Rhapsody',
+    );
+    expect(mixed.warnings).toEqual([
+      expect.objectContaining({ code: 'option_format', operation: 'update' }),
+    ]);
+    expect(mixed.reply).toMatch(/Points à vérifier/);
+  });
+
+  it('ne mélange pas les options lors d’un update qui ne fournit pas options', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Question reformulée.',
+        operations: [{ op: 'update', index: 0, patch: { question: 'Quel est ce titre ?' } }],
+      }),
+    );
+    const round = draftRound();
+    const result = await makeShuffleChat(llmFetch, { rng: () => 0 }).chat({
+      message: 'Reformule la question',
+      draft: emptyDraft([round]),
+    });
+    expect(result.rounds[0]!.options).toEqual(round.options);
+    expect(result.rounds[0]!.correctIndex).toBe(round.correctIndex);
+    expect(result.rounds[0]!.question).toBe('Quel est ce titre ?');
+  });
+
+  it('mélange une manche image ajoutée par le chat', async () => {
+    const imageFetch = vi.fn(async () =>
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+    const imageResolver = new ImageResolver({
+      fetchFn: imageFetch as unknown as typeof fetch,
+      lookupFn: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]),
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Ajoutée.',
+        operations: [
+          {
+            op: 'add',
+            rounds: [
+              {
+                title: 'Tour Eiffel',
+                artist: 'Paris',
+                question: 'Quel monument est représenté ?',
+                options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+                correctIndex: 0,
+                answerLabel: 'Paris — Tour Eiffel',
+                imageUrl: 'https://images.test/eiffel.png',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const result = await makeShuffleChat(llmFetch, { imageResolver }).chat({
+      message: 'Ajoute la Tour Eiffel en image',
+      draft: emptyDraft(),
+    });
+    expect(result.rounds[0]).toMatchObject({
+      options: ['Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur', 'Tour Eiffel'],
+      correctIndex: 3,
+      answerLabel: 'Paris — Tour Eiffel',
+      image: 'https://images.test/eiffel.png',
+    });
+    expect(result.rounds[0]!.options[result.rounds[0]!.correctIndex]).toBe('Tour Eiffel');
   });
 });

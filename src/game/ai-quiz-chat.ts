@@ -39,6 +39,7 @@ import {
   type LlmGenerationDiagnostic,
 } from './ai-chat-diagnostics';
 import { ImageResolver } from './images';
+import { shuffleOptionsWithAnswer, type RandomFn } from './quiz-options';
 import { YouTubeAvailabilityValidator, type YouTubeValidator } from './youtube-availability';
 import { PreviewService, normalizePreviewText } from './previews';
 import { parseYouTubeId } from './youtube';
@@ -195,6 +196,8 @@ export interface AiQuizChatOptions {
   imageResolver?: ImageResolver;
   /** Logger structuré des diagnostics (injectable pour les tests). */
   logger?: AiChatLogger;
+  /** Aléa injectable pour le mélange des propositions (tests déterministes). */
+  rng?: RandomFn;
 }
 
 /** Contexte de corrélation d'une requête de chat (requestId, compte, portée, logger). */
@@ -1485,7 +1488,7 @@ export const CHAT_SYSTEM_PROMPT = [
   "Règles :",
   `- La playlist résultante doit contenir entre 1 et ${AI_QUIZ_MAX_ROUNDS} manches. Les index sont 0-based (manche 1 = index 0).`,
   "- Applique toujours les demandes d'édition légitimes avec les opérations adaptées : reformuler ou préciser les questions (update de `question` sur toutes les manches concernées, sans toucher aux options ni à answerLabel quand le type de réponse attendu ne change pas), changer le titre, déplacer/réordonner, retirer, changer une image, adapter les propositions. Ne refuse pas une demande légitime par principe.",
-  "- Pour chaque manche ajoutée ou remplacée : 4 propositions distinctes, une seule bonne réponse, correctIndex entre 0 et 3. Pour la question par défaut qui demande le morceau (« Quel est ce morceau ? »), answerLabel est au format « Artiste — Titre » et la proposition correcte doit contenir le titre du morceau. Les 4 propositions ont le même format homogène : par défaut des titres de morceaux seuls, SANS nom d'artiste (l'artiste ne va que dans artist et answerLabel) ; la proposition correcte ne doit jamais être la seule à contenir l'artiste. Exemple : options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »], answerLabel « Édith Piaf — La vie en rose ».",
+  "- Pour chaque manche ajoutée ou remplacée : 4 propositions distinctes, une seule bonne réponse, correctIndex entre 0 et 3. Place la bonne réponse à une position variée (jamais systématiquement la première) ; le serveur mélange ensuite uniformément les 4 propositions et remappe correctIndex. Pour la question par défaut qui demande le morceau (« Quel est ce morceau ? »), answerLabel est au format « Artiste — Titre » et la proposition correcte doit contenir le titre du morceau. Les 4 propositions ont le même format homogène : par défaut des titres de morceaux seuls, SANS nom d'artiste (l'artiste ne va que dans artist et answerLabel) ; la proposition correcte ne doit jamais être la seule à contenir l'artiste. Exemple : options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »], answerLabel « Édith Piaf — La vie en rose ».",
   "- COMPATIBILITÉ QCM ET MODE ÉCRIT : toute manche ajoutée, remplacée ou mise à jour doit rester exploitable en QCM 4 choix (exactement 4 options distinctes et homogènes, même format, une seule bonne réponse, correctIndex entre 0 et 3) comme en saisie écrite (title = titre complet et exact du morceau ou de l'œuvre, artist = artiste ou compositeur fiable et complet quand il s'applique, answerLabel non ambigu, complet et cohérent avec title et artist, directement utilisable comme réponse attendue en mode écrit). Une seule réponse doit être possible : pas de réponse multiple ni de variantes ambiguës dans answerLabel. Conserve les valeurs exactes de title et artist qui alimentent les métadonnées previewTitle/previewArtist des manches résolues.",
   "- Pour une manche ajoutée ou remplacée dont la question demande explicitement une œuvre (film, série, jeu vidéo, album…), ne mets pas les noms d'œuvres dans title ni artist : title reste le titre exact du morceau, artist le compositeur ou l'artiste du morceau, les 4 options sont uniquement les titres homogènes des œuvres (sans suffixe « Theme »/« OST » ni format « Œuvre — Morceau »), correctIndex désigne l'œuvre correcte, et answerLabel suit « Œuvre — Titre du morceau (Artiste) ». N'inverse jamais title (morceau) et artist (œuvre) : pour le thème du film Tenet, écris title « The Plan », artist « Ludwig Göransson », options [« Tenet », « Dunkerque », « Memento », « Insomnia »], answerLabel « Tenet — The Plan (Ludwig Göransson) ».",
   "- Pour update : les 4 propositions doivent former un format homogène (même format pour les 4, non vides et distinctes). Par défaut, ce sont des titres seuls ; si l'utilisateur demande explicitement un autre format homogène (noms d'artistes, noms de jeux vidéo, œuvres, etc.), fournis les 4 propositions dans ce format et mets answerLabel en cohérence (par exemple « Artiste — Jeu » ou le nom du jeu suivi du titre) afin que la bonne proposition corresponde à la réponse révélée. La proposition correcte ne doit pas être la seule à porter un artiste ou un qualificatif discriminant.",
@@ -2203,6 +2206,7 @@ export class AiQuizChat {
   private readonly imageResolver: ImageResolver;
   private readonly client: OpenAiCompatibleClient;
   private readonly logger?: AiChatLogger;
+  private readonly rng: RandomFn;
 
   constructor(opts: AiQuizChatOptions) {
     this.previewService = opts.previewService;
@@ -2210,6 +2214,7 @@ export class AiQuizChat {
     this.youtubeValidator = opts.youtubeValidator ?? new YouTubeAvailabilityValidator();
     this.imageResolver = opts.imageResolver ?? new ImageResolver();
     this.logger = opts.logger;
+    this.rng = opts.rng ?? Math.random;
     this.client = new OpenAiCompatibleClient({
       apiKey: opts.apiKey,
       model: opts.model,
@@ -2495,6 +2500,7 @@ export class AiQuizChat {
                 durationSeconds: 20,
                 used,
                 relaxSemantics: true,
+                rng: this.rng,
                 onAttempt: attemptLog,
               })
             : await resolveGeneratedCandidate({
@@ -2505,6 +2511,7 @@ export class AiQuizChat {
                 youtubeValidator: this.youtubeValidator,
                 used,
                 relaxSemantics: true,
+                rng: this.rng,
                 onAttempt: attemptLog,
               });
           if (resolved.skip) {
@@ -2661,6 +2668,7 @@ export class AiQuizChat {
               durationSeconds: current.durationSeconds > 0 ? current.durationSeconds : 20,
               used: tentativeUsed,
               relaxSemantics: true,
+              rng: this.rng,
               onAttempt: attemptLog,
             })
           : await resolveGeneratedCandidate({
@@ -2671,6 +2679,7 @@ export class AiQuizChat {
               youtubeValidator: this.youtubeValidator,
               used: tentativeUsed,
               relaxSemantics: true,
+              rng: this.rng,
               onAttempt: attemptLog,
             });
         if (resolved.skip) {
@@ -2848,9 +2857,10 @@ export class AiQuizChat {
           patch.answerLabel.trim() !== current.answerLabel.trim();
         let nextOptions = current.options.slice();
         if (optionsProvided) {
-          // Les propositions sont appliquées telles qu'envoyées par le LLM
+          // Les propositions conservent leur contenu tel qu'envoyé par le LLM
           // (seuls les espaces de bord sont retirés par le schéma), sans
-          // normalisation ni réécriture avec answerLabel.
+          // normalisation ni réécriture avec answerLabel ; leur ordre est
+          // mélangé uniformément côté serveur plus bas.
           nextOptions = patch.options!.map((option) => option.trim());
         }
         const nextCorrectIndex = patch.correctIndex ?? current.correctIndex;
@@ -2901,11 +2911,14 @@ export class AiQuizChat {
             });
           }
         }
+        const finalQcm = optionsProvided
+          ? shuffleOptionsWithAnswer(nextOptions, nextCorrectIndex, this.rng)
+          : { options: nextOptions, correctIndex: nextCorrectIndex };
         const updatedRound: AiChatRound = {
           ...current,
           question: nextQuestion,
-          options: nextOptions,
-          correctIndex: nextCorrectIndex,
+          options: finalQcm.options,
+          correctIndex: finalQcm.correctIndex,
           answerLabel: nextLabel,
         };
         if (hasImagePatch) {

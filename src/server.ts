@@ -293,6 +293,8 @@ export function buildServer(
     aiChatLogger?: AiChatLogger;
     /** Logger structuré des diagnostics de génération IA (défaut : console [ai-quiz]). */
     aiQuizLogger?: QuizGenerationLogger;
+    /** Aléa injectable pour le mélange des propositions IA (tests déterministes). */
+    aiRng?: () => number;
   } = {},
 ): BuiltServer {
   const app = express();
@@ -356,6 +358,7 @@ export function buildServer(
         youtubeValidator,
         imageResolver,
         logger: aiQuizLogger,
+        ...(opts.aiRng ? { rng: opts.aiRng } : {}),
       }
     : null;
   const quizGenerator = aiGeneratorOptions ? new QuizGenerator(aiGeneratorOptions) : null;
