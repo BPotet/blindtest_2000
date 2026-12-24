@@ -83,6 +83,7 @@ async function clueSnapshot(target: Page, base: string) {
       filter: cs.filter,
       transitionProperty: cs.transitionProperty,
       transitionDuration: cs.transitionDuration,
+      activeAnimations: typeof sharp.getAnimations === 'function' ? sharp.getAnimations().length : 0,
       willChange: cs.willChange,
       blurTag: blur.tagName,
       blurFilter: bs.filter,
@@ -340,14 +341,19 @@ test('indice visuel progressif : deux couches fluides et net à 0 restant (mobil
   const initial = await clueSnapshot(player, 'q-image');
   expect(initial.sharpHidden).toBe(false);
   expect(initial.frameHidden).toBe(false);
-  expect(initial.opacity).toBe(0);
+  // L'animation linéaire a déjà démarré au premier tick : à peine quelques %
+  // d'opacité le temps de lire l'instantané (aucun fondu d'apparition).
+  expect(initial.opacity).toBeLessThan(0.15);
+  expect(initial.activeAnimations).toBeGreaterThanOrEqual(1);
   expect(initial.transitionDuration).toBe('0s');
   expect(initial.filter).toBe('none');
   expect(initial.blurTag).toBe('CANVAS');
   expect(initial.blurFilter).toBe('none');
   expect(initial.blurCanvasWidth).toBeLessThanOrEqual(512);
   expect(initial.blurCanvasWidth).toBeGreaterThan(1);
-  expect(initial.transitionProperty).toBe('opacity');
+  // Plus de transition CSS d'opacité : le dé-floutage est conduit par une
+  // animation temporelle (même rythme en mouvement réduit).
+  expect(initial.transitionProperty).not.toContain('opacity');
   expect(initial.willChange).toBe('opacity');
   expect(initial.framePosition).toBe('relative');
   for (const key of ['x', 'y', 'width', 'height'] as const) {
@@ -357,8 +363,9 @@ test('indice visuel progressif : deux couches fluides et net à 0 restant (mobil
   expect(initial.sharpRect.width).toBeGreaterThan(100);
   expect(initial.sharpRect.height).toBeGreaterThan(50);
 
-  // Milieu de manche : l'opacité progresse (transition compositeur), jamais
-  // le filtre flou de l'image nette, et le calque flou reste statique.
+  // Milieu de manche : l'opacité progresse via l'animation Web Animations
+  // (couche compositeur, sans transition CSS), jamais le filtre flou de
+  // l'image nette, et le calque flou reste statique.
   await expect.poll(
     async () => (await clueSnapshot(player, 'q-image')).opacity,
     { timeout: 4000 },
@@ -366,7 +373,8 @@ test('indice visuel progressif : deux couches fluides et net à 0 restant (mobil
   const mid = await clueSnapshot(player, 'q-image');
   expect(mid.opacity).toBeGreaterThan(0);
   expect(mid.opacity).toBeLessThan(1);
-  expect(mid.transitionDuration).toBe('1s');
+  expect(mid.transitionDuration).toBe('0s');
+  expect(mid.activeAnimations).toBeGreaterThanOrEqual(1);
   expect(mid.filter).toBe('none');
   expect(mid.blurTag).toBe('CANVAS');
   expect(mid.blurFilter).toBe('none');
@@ -398,6 +406,7 @@ test('indice visuel progressif : deux couches fluides et net à 0 restant (mobil
     expect(done.sharpHidden, base).toBe(false);
     expect(done.opacity, base).toBe(1);
     expect(done.transitionDuration, base).toBe('0s');
+    expect(done.activeAnimations, base).toBe(0);
     expect(done.filter, base).toBe('none');
     expect(done.blurTag, base).toBe('CANVAS');
     expect(done.blurFilter, base).toBe('none');
@@ -423,7 +432,7 @@ test('indice visuel progressif : desktop 1920×1080, calque flou basse résoluti
   }));
   await loginHost(page);
   await createQuiz(page, title, [
-    round('Quel est cet indice ?', ['Alpha', 'Beta'], { image: imageUrl, durationSeconds: 5 }),
+    round('Quel est cet indice ?', ['Alpha', 'Beta'], { image: imageUrl, durationSeconds: 8 }),
   ]);
   const code = await openLobbyFor(page, title, { manualReveal: true });
 
@@ -435,9 +444,30 @@ test('indice visuel progressif : desktop 1920×1080, calque flou basse résoluti
   await player.click('#join-btn');
   await expect(player.locator('#screen-wait')).toHaveClass(/screen--active/);
 
+  // Même téléphone en mouvement réduit : la règle globale neutralise les
+  // transitions décoratives, mais le dé-floutage doit garder exactement le
+  // même rythme (c'était la cause du joueur perçu « plus rapide »). Contexte
+  // séparé pour que ce second joueur ne récupère pas la session d'Alice.
+  const reducedCtx = await context.browser()!.newContext();
+  await reducedCtx.route('**/indice-progressif-pc.svg', (r) => r.fulfill({
+    status: 200,
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">' +
+      '<rect width="1600" height="900" fill="#7c3aed"/><circle cx="800" cy="450" r="300" fill="#f59e0b"/></svg>',
+  }));
+  const reduced = await reducedCtx.newPage();
+  await reduced.emulateMedia({ reducedMotion: 'reduce' });
+  await blockYouTube(reduced);
+  await reduced.setViewportSize({ width: 375, height: 812 });
+  await reduced.goto(`/join?code=${code}`);
+  await reduced.fill('#join-pseudo', 'Bob');
+  await reduced.click('#join-btn');
+  await expect(reduced.locator('#screen-wait')).toHaveClass(/screen--active/);
+
   await page.click('#start-game');
   await expect(page.locator('#round-image-frame')).toBeVisible({ timeout: 15000 });
   await expect(player.locator('#q-image-frame')).toBeVisible({ timeout: 15000 });
+  await expect(reduced.locator('#q-image-frame')).toBeVisible({ timeout: 15000 });
   await expect.poll(
     async () => (await clueSnapshot(page, 'round-image')).blurCanvasWidth,
     { timeout: 5000 },
@@ -456,11 +486,28 @@ test('indice visuel progressif : desktop 1920×1080, calque flou basse résoluti
   for (const key of ['x', 'y', 'width', 'height'] as const) {
     expect(initial.blurRect[key], key).toBeCloseTo(initial.frameRect[key], 0);
   }
-  expect(initial.opacity).toBe(0);
+  expect(initial.opacity).toBeLessThan(0.15);
   expect(initial.filter).toBe('none');
 
-  // Milieu de manche : l'hôte 1920 et le joueur 375 progressent tous deux
-  // (même rythme), et la barre hôte passe par transform sans repeindre la page.
+  // Flou initial proportionnel à l'image affichée : même flou relatif sur PC
+  // 1920 et mobile 375 (un rayon fixe de 20 px paraissait 2,7× plus faible sur
+  // PC, d'où un dé-floutage perçu plus lent).
+  const blurMetrics = (target: Page, base: string) =>
+    target.evaluate((id) => {
+      const rect = document.getElementById(id)!.getBoundingClientRect();
+      const w = window as unknown as { App: { clueBlurRadius(a: number, b: number): number } };
+      const radius = w.App.clueBlurRadius(rect.width, rect.height);
+      return { width: rect.width, radius, ratio: radius / Math.hypot(rect.width, rect.height) };
+    }, base);
+  const hostBlur = await blurMetrics(page, 'round-image');
+  const playerBlur = await blurMetrics(player, 'q-image');
+  expect(hostBlur.ratio).toBeCloseTo(0.055, 3);
+  expect(playerBlur.ratio).toBeCloseTo(0.055, 3);
+  expect(hostBlur.radius / playerBlur.radius).toBeGreaterThan(2.5);
+
+  // Milieu de manche : l'hôte 1920, le joueur 375 et le joueur en mouvement
+  // réduit progressent au même rythme, et la barre hôte passe par transform
+  // sans repeindre la page.
   await expect.poll(
     async () => (await clueSnapshot(page, 'round-image')).opacity,
     { timeout: 4000 },
@@ -472,6 +519,10 @@ test('indice visuel progressif : desktop 1920×1080, calque flou basse résoluti
   expect(playerMid.opacity).toBeGreaterThan(0);
   expect(playerMid.opacity).toBeLessThan(1);
   expect(hostMid.blurFilter).toBe('none');
+  expect(hostMid.transitionProperty).not.toContain('opacity');
+  expect(hostMid.activeAnimations).toBeGreaterThanOrEqual(1);
+  await expect.poll(async () => (await progressSnapshot(page, 'round-bar')).scale, { timeout: 4000 })
+    .toBeLessThan(0.999);
   const hostBar = await progressSnapshot(page, 'round-bar');
   expect(hostBar.inlineWidth).toBe('');
   expect(hostBar.transitionProperty).toBe('transform');
@@ -479,25 +530,49 @@ test('indice visuel progressif : desktop 1920×1080, calque flou basse résoluti
   expect(hostBar.inlineTransform).toMatch(/^scaleX\(0\.\d+\)$/);
   expect(hostBar.computedWidth).toBeCloseTo(hostBar.wrapWidth, 0);
 
-  // Fin du temps (0 restant) : les deux écrans finissent nets sans transition.
+  // Comparaison multi-instants des trois vues : courbe linéaire identique
+  // (tolérance 0,08 pour le décalage de réception socket de quelques ms).
+  const samples: Array<{ host: number; player: number; reduced: number }> = [];
+  for (let i = 0; i < 3; i++) {
+    await page.waitForTimeout(650);
+    const [h, p, r] = await Promise.all([
+      clueSnapshot(page, 'round-image'),
+      clueSnapshot(player, 'q-image'),
+      clueSnapshot(reduced, 'q-image'),
+    ]);
+    samples.push({ host: h.opacity, player: p.opacity, reduced: r.opacity });
+  }
+  for (const sample of samples) {
+    expect(sample.host).toBeGreaterThan(0.1);
+    expect(sample.host).toBeLessThan(0.98);
+    expect(Math.abs(sample.player - sample.host)).toBeLessThanOrEqual(0.08);
+    expect(Math.abs(sample.reduced - sample.host)).toBeLessThanOrEqual(0.08);
+  }
+
+  // Fin du temps (0 restant) : les trois écrans finissent nets sans transition.
   await expect.poll(
     async () => (await clueSnapshot(page, 'round-image')).opacity,
-    { timeout: 9000 },
+    { timeout: 12000 },
   ).toBe(1);
-  await expect.poll(
-    async () => (await clueSnapshot(player, 'q-image')).opacity,
-    { timeout: 9000 },
-  ).toBe(1);
-  for (const [target, base] of [[page, 'round-image'], [player, 'q-image']] as const) {
+  for (const target of [player, reduced]) {
+    await expect.poll(
+      async () => (await clueSnapshot(target, 'q-image')).opacity,
+      { timeout: 12000 },
+    ).toBe(1);
+  }
+  for (const [target, base] of [[page, 'round-image'], [player, 'q-image'], [reduced, 'q-image']] as const) {
     const done = await clueSnapshot(target, base);
     expect(done.opacity, base).toBe(1);
-    expect(done.transitionDuration, base).toBe('0s');
+    // 0s partout ; en mouvement réduit la règle globale force 0.01ms (1e-05s).
+    expect(Number.parseFloat(done.transitionDuration), base).toBeLessThanOrEqual(0.01);
+    expect(done.activeAnimations, base).toBe(0);
     expect(done.filter, base).toBe('none');
     expect(done.blurFilter, base).toBe('none');
   }
-  for (const [target, barId] of [[page, 'round-bar'], [player, 'q-bar']] as const) {
+  for (const [target, barId] of [[page, 'round-bar'], [player, 'q-bar'], [reduced, 'q-bar']] as const) {
     expect((await progressSnapshot(target, barId)).inlineTransform, barId).toMatch(/^scaleX\(0(?:\.0+)?\)$/);
   }
+  await reducedCtx.close();
 });
 
 test("accueil hôte : groupes de quiz, menus d'actions et bloc Nouveau quiz", async ({ page }) => {
