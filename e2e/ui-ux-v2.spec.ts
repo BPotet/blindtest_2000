@@ -68,7 +68,7 @@ async function openLobbyFor(page: Page, title: string, opts: { manualReveal?: bo
 async function clueSnapshot(target: Page, base: string) {
   return target.evaluate((idBase) => {
     const sharp = document.getElementById(idBase)!;
-    const blur = document.getElementById(`${idBase}-blur`)!;
+    const blur = document.getElementById(`${idBase}-blur`) as HTMLCanvasElement;
     const frame = document.getElementById(`${idBase}-frame`)!;
     const cs = getComputedStyle(sharp);
     const bs = getComputedStyle(blur);
@@ -84,13 +84,38 @@ async function clueSnapshot(target: Page, base: string) {
       transitionProperty: cs.transitionProperty,
       transitionDuration: cs.transitionDuration,
       willChange: cs.willChange,
+      blurTag: blur.tagName,
       blurFilter: bs.filter,
+      blurCanvasWidth: blur.width,
+      blurCanvasHeight: blur.height,
       framePosition: fs.position,
       sharpRect: { x: sr.x, y: sr.y, width: sr.width, height: sr.height },
       blurRect: { x: br.x, y: br.y, width: br.width, height: br.height },
       frameRect: { x: fr.x, y: fr.y, width: fr.width, height: fr.height },
     };
   }, base);
+}
+
+// Instantané de la barre de progression : elle doit être pilotée par
+// `transform: scaleX(...)` (couche compositeur) sans toucher à sa largeur CSS.
+async function progressSnapshot(target: Page, barId: string) {
+  return target.evaluate((id) => {
+    const bar = document.getElementById(id)!;
+    const wrap = bar.closest('.progress')!;
+    const cs = getComputedStyle(bar);
+    const br = bar.getBoundingClientRect();
+    const wr = wrap.getBoundingClientRect();
+    return {
+      inlineTransform: bar.style.transform,
+      inlineWidth: bar.style.width,
+      computedWidth: Number.parseFloat(cs.width),
+      transitionProperty: cs.transitionProperty,
+      transformOrigin: cs.transformOrigin,
+      willChange: cs.willChange,
+      wrapWidth: wr.width,
+      scale: wr.width > 0 ? br.width / wr.width : 0,
+    };
+  }, barId);
 }
 
 test('éditeur : cartes de manches, statuts, barre collante et aperçu image', async ({ page }) => {
@@ -305,15 +330,23 @@ test('indice visuel progressif : deux couches fluides et net à 0 restant (mobil
   await expect(page.locator('#round-image-frame')).toBeVisible();
   await expect(present.locator('#p-round-image-frame')).toBeVisible();
 
-  // Départ : la couche nette est masquée sans transition, le calque flou
-  // statique porte le blur(20px) et couvre exactement l'image (mobile 375).
+  // Départ : la couche nette est masquée sans transition, le calque flou est
+  // un canvas pré-flouté (sans filter CSS plein format) qui couvre exactement
+  // l'image (mobile 375).
+  await expect.poll(
+    async () => (await clueSnapshot(player, 'q-image')).blurCanvasWidth,
+    { timeout: 5000 },
+  ).toBeGreaterThan(1);
   const initial = await clueSnapshot(player, 'q-image');
   expect(initial.sharpHidden).toBe(false);
   expect(initial.frameHidden).toBe(false);
   expect(initial.opacity).toBe(0);
   expect(initial.transitionDuration).toBe('0s');
   expect(initial.filter).toBe('none');
-  expect(initial.blurFilter).toBe('blur(20px)');
+  expect(initial.blurTag).toBe('CANVAS');
+  expect(initial.blurFilter).toBe('none');
+  expect(initial.blurCanvasWidth).toBeLessThanOrEqual(512);
+  expect(initial.blurCanvasWidth).toBeGreaterThan(1);
   expect(initial.transitionProperty).toBe('opacity');
   expect(initial.willChange).toBe('opacity');
   expect(initial.framePosition).toBe('relative');
@@ -335,7 +368,24 @@ test('indice visuel progressif : deux couches fluides et net à 0 restant (mobil
   expect(mid.opacity).toBeLessThan(1);
   expect(mid.transitionDuration).toBe('1s');
   expect(mid.filter).toBe('none');
-  expect(mid.blurFilter).toBe('blur(20px)');
+  expect(mid.blurTag).toBe('CANVAS');
+  expect(mid.blurFilter).toBe('none');
+  expect(mid.blurCanvasWidth).toBeLessThanOrEqual(512);
+  expect(mid.blurCanvasWidth).toBeGreaterThan(1);
+
+  // Les barres hôte/joueur/public progressent par transform: scaleX (couche
+  // compositeur), sans jamais modifier leur largeur CSS en layout.
+  for (const [target, barId] of [[page, 'round-bar'], [player, 'q-bar'], [present, 'p-round-bar']] as const) {
+    await expect.poll(async () => (await progressSnapshot(target, barId)).scale, { timeout: 4000 })
+      .toBeLessThan(0.999);
+    const bar = await progressSnapshot(target, barId);
+    expect(bar.inlineWidth, barId).toBe('');
+    expect(bar.transitionProperty, barId).toBe('transform');
+    expect(bar.transformOrigin, barId).toMatch(/^0px\b/);
+    expect(bar.willChange, barId).toBe('transform');
+    expect(bar.inlineTransform, barId).toMatch(/^scaleX\(0\.\d+\)$/);
+    expect(bar.computedWidth, barId).toBeCloseTo(bar.wrapWidth, 0);
+  }
 
   // Fin du temps (0 restant) : net instantanément sur hôte, joueur et écran public.
   await expect.poll(
@@ -349,11 +399,105 @@ test('indice visuel progressif : deux couches fluides et net à 0 restant (mobil
     expect(done.opacity, base).toBe(1);
     expect(done.transitionDuration, base).toBe('0s');
     expect(done.filter, base).toBe('none');
-    expect(done.blurFilter, base).toBe('blur(20px)');
+    expect(done.blurTag, base).toBe('CANVAS');
+    expect(done.blurFilter, base).toBe('none');
+    expect(done.blurCanvasWidth, base).toBeLessThanOrEqual(512);
+  }
+  for (const [target, barId] of [[page, 'round-bar'], [player, 'q-bar'], [present, 'p-round-bar']] as const) {
+    expect((await progressSnapshot(target, barId)).inlineTransform, barId).toMatch(/^scaleX\(0(?:\.0+)?\)$/);
   }
   expect(await player.evaluate(() => (
     document.documentElement.scrollWidth - document.documentElement.clientWidth
   ))).toBeLessThanOrEqual(0);
+});
+
+test('indice visuel progressif : desktop 1920×1080, calque flou basse résolution et barres composited', async ({ page, context }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const title = `Indice progressif PC ${Date.now()}`;
+  const imageUrl = 'https://example.test/indice-progressif-pc.svg';
+  await context.route('**/indice-progressif-pc.svg', (r) => r.fulfill({
+    status: 200,
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">' +
+      '<rect width="1600" height="900" fill="#7c3aed"/><circle cx="800" cy="450" r="300" fill="#f59e0b"/></svg>',
+  }));
+  await loginHost(page);
+  await createQuiz(page, title, [
+    round('Quel est cet indice ?', ['Alpha', 'Beta'], { image: imageUrl, durationSeconds: 5 }),
+  ]);
+  const code = await openLobbyFor(page, title, { manualReveal: true });
+
+  const player = await context.newPage();
+  await blockYouTube(player);
+  await player.setViewportSize({ width: 375, height: 812 });
+  await player.goto(`/join?code=${code}`);
+  await player.fill('#join-pseudo', 'Alice');
+  await player.click('#join-btn');
+  await expect(player.locator('#screen-wait')).toHaveClass(/screen--active/);
+
+  await page.click('#start-game');
+  await expect(page.locator('#round-image-frame')).toBeVisible({ timeout: 15000 });
+  await expect(player.locator('#q-image-frame')).toBeVisible({ timeout: 15000 });
+  await expect.poll(
+    async () => (await clueSnapshot(page, 'round-image')).blurCanvasWidth,
+    { timeout: 5000 },
+  ).toBeGreaterThan(1);
+
+  // Grand écran : le canvas flou reste plafonné à 512 px de bord le plus long
+  // (pas de filter: blur(20px) plein format 1600×900) et couvre le cadre.
+  const initial = await clueSnapshot(page, 'round-image');
+  expect(initial.blurTag).toBe('CANVAS');
+  expect(initial.blurFilter).toBe('none');
+  expect(initial.blurCanvasWidth).toBeLessThanOrEqual(512);
+  expect(initial.blurCanvasHeight).toBeLessThanOrEqual(512);
+  expect(initial.blurCanvasWidth).toBeGreaterThan(1);
+  expect(initial.sharpRect.width).toBeGreaterThan(500);
+  expect(initial.framePosition).toBe('relative');
+  for (const key of ['x', 'y', 'width', 'height'] as const) {
+    expect(initial.blurRect[key], key).toBeCloseTo(initial.frameRect[key], 0);
+  }
+  expect(initial.opacity).toBe(0);
+  expect(initial.filter).toBe('none');
+
+  // Milieu de manche : l'hôte 1920 et le joueur 375 progressent tous deux
+  // (même rythme), et la barre hôte passe par transform sans repeindre la page.
+  await expect.poll(
+    async () => (await clueSnapshot(page, 'round-image')).opacity,
+    { timeout: 4000 },
+  ).toBeGreaterThan(0.05);
+  const hostMid = await clueSnapshot(page, 'round-image');
+  const playerMid = await clueSnapshot(player, 'q-image');
+  expect(hostMid.opacity).toBeGreaterThan(0);
+  expect(hostMid.opacity).toBeLessThan(1);
+  expect(playerMid.opacity).toBeGreaterThan(0);
+  expect(playerMid.opacity).toBeLessThan(1);
+  expect(hostMid.blurFilter).toBe('none');
+  const hostBar = await progressSnapshot(page, 'round-bar');
+  expect(hostBar.inlineWidth).toBe('');
+  expect(hostBar.transitionProperty).toBe('transform');
+  expect(hostBar.willChange).toBe('transform');
+  expect(hostBar.inlineTransform).toMatch(/^scaleX\(0\.\d+\)$/);
+  expect(hostBar.computedWidth).toBeCloseTo(hostBar.wrapWidth, 0);
+
+  // Fin du temps (0 restant) : les deux écrans finissent nets sans transition.
+  await expect.poll(
+    async () => (await clueSnapshot(page, 'round-image')).opacity,
+    { timeout: 9000 },
+  ).toBe(1);
+  await expect.poll(
+    async () => (await clueSnapshot(player, 'q-image')).opacity,
+    { timeout: 9000 },
+  ).toBe(1);
+  for (const [target, base] of [[page, 'round-image'], [player, 'q-image']] as const) {
+    const done = await clueSnapshot(target, base);
+    expect(done.opacity, base).toBe(1);
+    expect(done.transitionDuration, base).toBe('0s');
+    expect(done.filter, base).toBe('none');
+    expect(done.blurFilter, base).toBe('none');
+  }
+  for (const [target, barId] of [[page, 'round-bar'], [player, 'q-bar']] as const) {
+    expect((await progressSnapshot(target, barId)).inlineTransform, barId).toMatch(/^scaleX\(0(?:\.0+)?\)$/);
+  }
 });
 
 test("accueil hôte : groupes de quiz, menus d'actions et bloc Nouveau quiz", async ({ page }) => {
