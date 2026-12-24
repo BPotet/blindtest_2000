@@ -307,9 +307,10 @@ compléter ».
   `skipVerification: true`, aucun appel catalogue n'est lancé : la saisie parsée
   est transmise avec `resolved: false` pour guider l'IA et exclure la référence.
   Le mode chanson bénéficie d'un appel LLM de réserve supplémentaire (budget
-  thème + 1, plafonné à 10) et les lots au JSON invalide/tronqué ou au schéma
-  hors contrat sont retentés dans la limite du budget avec un rappel de
-  tentative. En vérification stricte, les candidats sont résolus par fenêtres
+  thème + 1, plafonné à 15) et les lots au JSON invalide/tronqué, au schéma
+  hors contrat ou en doublon sont retentés jusqu'à 5 fois après la réponse
+  initiale (6 appels au total), avec un rappel de tentative dans la limite du
+  budget et d'un timeout total de 120 s. En vérification stricte, les candidats sont résolus par fenêtres
   bornées (4 candidats maximum en parallèle, instantané du registre anti-doublon
   par candidat) puis fusionnés dans l'ordre déterministe des propositions ; les
   variantes de recherche preview d'un candidat partent en parallèle si la
@@ -322,7 +323,12 @@ compléter ».
   titre/artiste, `outcome`, `skipReason`, `failureCode`, `stage`, `status`,
   `query`, fournisseur effectif, `resultsCount`, `matchingCount`, `code`,
   `reason`, `detail`, et en cas d'erreur fournisseur `httpStatus`,
-  `providerCode`, `retryable`, `providerErrors`) sans jamais exposer la clé API.
+  `providerCode`, `retryable`, `providerErrors`) sans jamais exposer la clé API ;
+  le détail `details.duplicateGuard` expose `llmCalls`, `maxLlmCalls`,
+  `maxValidationRetries: 5`, `maxHttpRetries: 5`, les compteurs
+  `intraRoundRejected`/`acrossQuizRejected` et, en cas de conflit global,
+  `conflicts` bornés à 20 entrées (textes/types en conflit et existants,
+  manche/titre existants).
 - **Endpoint** : `POST /api/quizzes/generate` (hôte connecté, limité à
   10 requêtes / minute / IP).
   - Corps : `{ "theme": "Tubes pop des années 80", "mode": "theme" | "song",
@@ -381,13 +387,24 @@ compléter ».
   prompts audio et image exigent aussi explicitement « AUCUN DOUBLON NI
   QUASI-DOUBLON » parmi les 4 propositions (jamais « Blue Bird » deux fois ni
   « Blue Bird » avec « Blue Bird (Live) » ou « Blue Bird - Remastered 2011 »,
-  la bonne réponse une seule fois, 3 vraies mauvaises réponses distinctes). Côté
-  serveur, un doublon ou quasi-doublon de titre/variante d'édition (après
-  normalisation casse/accents/ponctuation/espaces et suffixes d'édition) est
-  écarté (`invalid_llm_round`) ; si le budget d'appels le permet, un rappel
-  ciblé anti-doublons est ajouté au prompt de la tentative suivante, et le
-  brouillon final ne contient jamais de QCM dupliqué ou ambigu (échec 422 si
-  aucune manche valide). Les URL audio fournies par le LLM ne sont
+  la bonne réponse une seule fois, 3 vraies mauvaises réponses distinctes) ainsi
+  que la règle inter-manches : « aucun titre ne doit pas réapparaître dans une
+  autre manche, même comme mauvaise proposition ; chaque proposition de tout le
+  quiz doit être unique ». Côté serveur, un doublon ou quasi-doublon
+  intra-manche (après normalisation casse/accents/ponctuation/espaces et
+  suffixes d'édition) est écarté (`invalid_llm_round`), et un doublon global
+  (titre de manche, bonne réponse ou leurre déjà présent dans une autre manche,
+  y compris en variante proche, contrôlé avant et après résolution via le
+  registre partagé avec le chat) est écarté avec le diagnostic
+  `duplicate_across_quiz` et des métadonnées de conflit (manche, titre, option),
+  les autres manches valides du lot restant conservées ; si le budget d'appels
+  le permet, un rappel ciblé anti-doublons (intra ou inter-manches, avec
+  exemples dynamiques du conflit) est ajouté au prompt de la tentative
+  suivante, et le brouillon final ne contient jamais de titre ni de QCM dupliqué
+  ou ambigu. Les erreurs de validation/HTTP sont retentées jusqu'à 5 fois après
+  la réponse initiale (6 tentatives au total) dans la limite du budget et d'un
+  timeout total de 120 s (échec 422 si aucune manche valide). Les URL audio
+  fournies par le LLM ne sont
   **jamais** utilisées : seuls les identifiants résolus par les API musicales
   le sont. En mode image, seules les propositions `imageUrl`/`imageQuery`
   validées par le résolveur d'images sûr sont renseignées dans `image` ; une
@@ -449,10 +466,12 @@ compléter ».
   LLM, le serveur demande des lots bornés (au plus 15 candidats par appel) avec
   un timeout de 45 s par tentative, une liste `avoid` complète des morceaux déjà
   tentés (sans troncature à 25) et un nombre d'appels plafonné et proportionné à
-  la demande (2 appels par défaut jusqu'à 15 manches, puis un appel de réserve
-  par lot de 15 candidats : 3 jusqu'à 30, 4 jusqu'à 45, 5 jusqu'à 60, 6 jusqu'à
-  75, 7 jusqu'à 90, 8 jusqu'à 100, plafond explicite 10) ; retries bornés
-  avec backoff exponentiel et jitter sur 429/5xx/réseau/timeout et réponses
+  la demande (6 appels par défaut jusqu'à 15 manches, puis 7 jusqu'à 30, 8
+  jusqu'à 45, 9 jusqu'à 60, 10 jusqu'à 75, 11 jusqu'à 90, 12 jusqu'à 100,
+  plafond explicite 15 ; formule `max(6, ceil(count/15) + 5)`, +1 en mode
+  chanson plafonné à 15) ; retries bornés (5 retries par défaut, soit 6
+  tentatives HTTP au plus, timeout total 120 s) avec backoff exponentiel et
+  jitter sur 429/5xx/réseau/timeout et réponses
   HTTP 200 vides ou inexploitables (jamais 401/403), chaque retry variant la
   requête (rappel système de tentative, abandon de `response_format` après une
   réponse vide/inexploitable) et repli optionnel sur `OPENAI_FALLBACK_MODELS`.
@@ -575,7 +594,8 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
     `content: ""`/`null`, `finish_reason: "length"` sans contenu, absence de
     `choices`, `error` fournisseur dans un corps 200, `reasoning_content` seul
     sans JSON exploitable) ainsi que les 429/5xx/timeouts/erreurs réseau et le
-    JSON de corps invalide sont retryés avec backoff borné ; si
+    JSON de corps invalide sont retryés avec 5 retries par défaut (6 tentatives
+    HTTP au plus), un timeout total de 120 s et un backoff borné ; si
     `reasoning_content` contient le JSON final exploitable, il est utilisé. En
     cas d'épuisement (et des replis éventuels), la route renvoie `502`
     `ai_chat_failed` avec `code`/`failureType` `llm_empty_response` (ou
@@ -640,16 +660,26 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   des options est mélangé uniformément côté serveur avec `correctIndex` remappé
   pour préserver la bonne réponse, et les points à vérifier sont renvoyés dans
   `warnings` et dans `reply`. Exception ciblée : les doublons et quasi-doublons
-  d'options (même titre canonique après casse/accents/ponctuation/espaces et
-  suffixes d'édition, par exemple « Blue Bird » répété ou « Blue Bird (Live) »)
-  déclenchent d'abord une tentative de réparation unique auprès du LLM ; si la
-  réponse réparée est valide avec 4 options strictement distinctes et
-  `answerLabel`/`correctIndex` cohérents, elle est adoptée, sinon seule
-  l'opération fautive (`add` concernée, `replace` ou `update` avec `options`) est
-  écartée (`skipped`, raison `invalid_llm_round`, `failureCode:
-  "duplicate_options"`) avec un avertissement `duplicate_options`, les autres
-  opérations valides restant appliquées — aucune manche aux options dupliquées
-  n'est jamais enregistrée. La génération de quiz conserve de son côté sa
+  d'options intra-manche (même titre canonique après
+  casse/accents/ponctuation/espaces et suffixes d'édition, par exemple
+  « Blue Bird » répété ou « Blue Bird (Live) ») et les doublons inter-manches
+  (titre de manche, bonne réponse ou leurre réutilisé ailleurs dans le quiz,
+  y compris en variante proche) sont contrôlés via le registre partagé avec la
+  génération ; les opérations d'un lot sont simulées séquentiellement
+  (`remove`, `move`, `dedupe`, `add`, `replace`, `update`) pour tenir compte
+  des titres/options libérés ou introduits dans le même lot. Après la réponse
+  initiale, le serveur tente jusqu'à 5 réparations ciblées (6 appels LLM max au
+  total) en rappelant la règle « aucun titre ne doit pas réapparaître dans une
+  autre manche, même comme mauvaise proposition ; chaque proposition de tout le
+  quiz doit être unique » avec des exemples dynamiques du conflit ; si une
+  réponse réparée est valide et sans aucun doublon, elle est adoptée. Sinon
+  seule l'opération fautive est écartée (`skipped`) : intra-manche avec raison
+  `invalid_llm_round`, `failureCode: "duplicate_options"` et avertissement
+  `duplicate_options` ; inter-manches avec raison/failureCode
+  `duplicate_across_quiz`, métadonnées de conflit (`conflictRoundIndex`,
+  `conflictRoundTitle`, `conflictText`, `conflictKind`) et avertissement
+  `duplicate_across_quiz`, les autres opérations valides restant appliquées —
+  aucune manche dupliquée ou ambiguë n'est jamais enregistrée. La génération de quiz conserve de son côté sa
   validation sémantique stricte (voir la section génération ci-dessus). Pour une manche image, le LLM fournit `imageUrl` (URL
   directe http(s) ≤ 500 caractères, alias `image`) ou `imageQuery` (≤ 200
   caractères), `artist` est facultatif, la manche est sans audio (`youtube`
@@ -674,11 +704,15 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   L'héritage » ou « Aux frontières du réel » pour « X-Files : Aux frontières du
   réel » —, strictement distinctes et sans doublon ni quasi-doublon de
   titre/variante (exemple « Blue Bird » répété ou « Blue Bird (Live) », bonne
-  réponse présente une seule fois) et sans ambiguïté (jamais deux déclinaisons
-  d'une même franchise ni un titre et son préfixe/sous-titre comme « Tron » et
-  « Tron : L'héritage » ou « Star Wars » et « Star Wars, épisode V : L'Empire
-  contre-attaque » ; une seule proposition de la franchise de la bonne réponse),
-  sans suffixe « Theme »/« Song »/« OST » parasite, sans
+  réponse présente une seule fois), impose la règle inter-manches « aucun titre
+  ne doit pas réapparaître dans une autre manche, même comme mauvaise
+  proposition ; chaque proposition de tout le quiz doit être unique » (rappelée
+  avec exemples dynamiques dans les messages de réparation) et reste sans
+  ambiguïté (jamais deux déclinaisons d'une même franchise ni un titre et son
+  préfixe/sous-titre comme « Tron » et « Tron : L'héritage » ou « Star Wars » et
+  « Star Wars, épisode V : L'Empire contre-attaque » ; une seule proposition de
+  la franchise de la bonne réponse), sans suffixe « Theme »/« Song »/« OST »
+  parasite, sans
   format « Artiste — Titre »), le
   `correctIndex` et `answerLabel` en cohérence — exemple : « De quel jeu vidéo
   provient ce thème ? » → options « Halo / Mass Effect / The Elder Scrolls /
@@ -795,12 +829,14 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   authentification et propriété, champ audio ou URL interdit, revalidation
   preview/YouTube/image, image refusée sur manche audio, dépassement de
   100 manches, JSON invalide, plafond d'opérations). Pour un doublon ou
-  quasi-doublon d'options, le serveur tente d'abord une réparation ciblée
-  unique (adoptée si elle renvoie une réponse valide sans doublon) puis, à
-  défaut, écarte uniquement l'opération fautive (`skipped` raison
-  `invalid_llm_round`, `failureCode: "duplicate_options"`) avec un
-  avertissement `duplicate_options`, sans jamais enregistrer de QCM dupliqué ou
-  ambigu. Les options fournies par le
+  quasi-doublon d'options intra-manche ou inter-manches, le serveur tente
+  d'abord jusqu'à 5 réparations ciblées (6 appels LLM max au total, adoptée si
+  une réponse ne contient plus aucun doublon) puis, à défaut, écarte uniquement
+  l'opération fautive : intra-manche `skipped` raison `invalid_llm_round`,
+  `failureCode: "duplicate_options"`, avertissement `duplicate_options` ;
+  inter-manches `skipped` raison/failureCode `duplicate_across_quiz` avec
+  métadonnées de conflit et avertissement `duplicate_across_quiz`, sans jamais
+  enregistrer de QCM dupliqué ou ambigu ni corrompre le quiz. Les options fournies par le
   LLM conservent leur contenu tel qu'envoyé (espaces de bord retirés
   uniquement), sans retrait de préfixe artiste ni réécriture avec
   `answerLabel` ; leur ordre est en revanche mélangé uniformément côté serveur
@@ -897,8 +933,13 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   `providerErrors` et `detail` avec la vraie raison bornée),
   skips (`preview_validation`, `youtube_validation`, `image_validation`,
   `duplicate`…, avec `failureCode`, et récapitulatif `details.skipped` —
-  `title`, `artist`, `reason`, `failureCode`, `roundIndex` — dans
-  `ai_chat_result`), échecs d'image appliqués sans image
+  `title`, `artist`, `reason`, `failureCode`, `roundIndex`, et pour un conflit
+  inter-manches `conflictRoundIndex`/`conflictRoundTitle`/`conflictText`/
+  `conflictKind` — dans `ai_chat_result`), tentatives de réparation des
+  doublons (`duplicate_options_repair_attempt`/`duplicate_across_quiz_repair_attempt`,
+  `..._repaired`, `..._repair_failed` avec `attempt`, `maxAttempts: 5`,
+  `llmCallsForRepair`, `initialIssueCount`, conflits, et dans `ai_chat_result`
+  `duplicateRepairAttempts`/`duplicateRepairExhausted`), échecs d'image appliqués sans image
   (`ai_chat_failure`, `failureType: "image_validation"`,
   `code: "image_missing_applied"`, `level: "warn"`, `missingImage: true`,
   `reason: "image_unavailable"`, `failureCode`, `roundIndex`, `detail`,

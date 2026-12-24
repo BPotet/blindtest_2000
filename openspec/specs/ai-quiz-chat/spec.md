@@ -75,9 +75,11 @@ non borné.
 
 ### Requirement: Contrat LLM normalisé puis strict et opérations structurées
 Le serveur SHALL appeler l'API OpenAI-compatible via `fetch` natif (sans SDK),
-avec un timeout borné (45 s par défaut) et des retries bornés (erreurs réseau,
-timeout, 429/5xx, réponses HTTP 200 vides ou inexploitables) avec backoff
-exponentiel et jitter. La réponse texte du LLM SHALL être un objet JSON
+avec un timeout borné (45 s par défaut), un garde-fou de durée totale (120 s par
+défaut) pour la chaîne de tentatives et replis, et 5 retries bornés (1 tentative
+initiale + 5 retries, soit 6 tentatives HTTP au plus ; erreurs réseau, timeout,
+429/5xx, réponses HTTP 200 vides ou inexploitables) avec backoff exponentiel et
+jitter. La réponse texte du LLM SHALL être un objet JSON
 `{ reply, operations }` : `reply` en français (≤ 1200 caractères après
 troncature si nécessaire) et `operations` (200 maximum, borne dure alignée sur 2 × 100 manches)
 composées uniquement de
@@ -122,22 +124,33 @@ opération `add`, `replace` ou `update` en édition conversationnelle : la manch
 ou le patch est appliqué avec le contenu envoyé par le LLM (seuls les espaces de
 bord des chaînes sont retirés), puis les points à vérifier sont renvoyés comme
 avertissements non bloquants (`warnings` et note « Points à vérifier » dans
-`reply`). Exception ciblée pour les doublons et quasi-doublons d'options (même
-titre après normalisation casse/accents/ponctuation/espaces et suffixes
-d'édition reconnus, par exemple « Blue Bird » répété ou « Blue Bird » avec
-« Blue Bird (Live) » ou « Blue Bird - Remastered 2011 ») : après la réponse
-initiale, le serveur SHALL effectuer au plus une tentative de réparation ciblée
-en redemandant au LLM la réponse JSON complète avec 4 propositions strictement
-distinctes, la bonne réponse une seule fois et `answerLabel`/`correctIndex`
-cohérents ; si la réponse réparée est valide et sans doublon, elle est adoptée
-intégralement. Sinon, les opérations fautives (`add` manche concernée, `replace`
-ou `update` fournissant `options`) SHALL être écartées (`skipped`, raison
-`invalid_llm_round`, `failureCode: "duplicate_options"`, détail explicite) avec
-un avertissement `duplicate_options` dans `warnings`/`reply`, sans jamais
-enregistrer de manche aux options dupliquées ou ambiguës ; les autres opérations
-valides restent appliquées. Si la tentative de réparation échoue ou renvoie
-encore un doublon, la réponse initiale sert de repli pour ce traitement par
-opération. Le contenu des options et
+`reply`). Exception ciblée pour les doublons et quasi-doublons d'options et les doublons
+inter-manches : la même règle qu'à la génération SHALL s'appliquer à l'échelle
+de tout le quiz via le registre partagé — aucun titre de manche, aucune bonne
+réponse et aucun leurre ne SHALL réapparaître dans une autre manche, y compris
+sous une variante proche (casse, accents, ponctuation, suffixes d'édition,
+`feat.`, etc.). Les opérations d'un lot SHALL être simulées séquentiellement
+(en tenant compte de `remove`, `move`, `dedupe`, `add`, `replace`, `update`)
+pour vérifier qu'aucune n'introduit de doublon global par rapport aux manches
+existantes et aux autres opérations du même lot. Après la réponse initiale, le
+serveur SHALL effectuer jusqu'à 5 tentatives de réparation ciblée (6 appels LLM
+au maximum au total) en redemandant au LLM la réponse JSON complète avec 4
+propositions strictement distinctes, la bonne réponse une seule fois,
+`answerLabel`/`correctIndex` cohérents et aucun titre/option réutilisé ailleurs
+dans le quiz, en citant des exemples dynamiques du conflit ; si une réponse
+réparée est valide et sans aucun doublon, elle est adoptée intégralement. Si
+les 5 réparations échouent ou renvoient encore un doublon, les opérations
+fautives (`add` manche concernée, `replace` ou `update` fournissant `options` ou
+un titre en conflit) SHALL être écartées sans corrompre le quiz : doublon
+intra-manche → `skipped` raison `invalid_llm_round`, `failureCode:
+"duplicate_options"`, avertissement `duplicate_options` ; doublon
+inter-manches → `skipped` raison `duplicate_across_quiz`, `failureCode:
+"duplicate_across_quiz"`, métadonnées de conflit (`conflictRoundIndex`,
+`conflictRoundTitle`, `conflictText`, `conflictKind`) et avertissement
+`duplicate_across_quiz` explicite dans `warnings`/`reply`, sans jamais
+enregistrer de manche dupliquée ou ambiguë ; les autres opérations valides
+restent appliquées. En cas d'échec, la réponse initiale sert de repli pour ce
+traitement par opération. Le contenu des options et
 `answerLabel` SHALL être conservé tel qu'envoyé (seuls les espaces de bord sont
 retirés par le schéma), sans normalisation abusive ni réécriture des options
 avec `answerLabel` ; un préfixe artiste n'est plus retiré côté serveur.
@@ -180,8 +193,13 @@ contre-attaque ») ; si la réponse appartient à une franchise, une seule
 proposition de cette franchise (la bonne réponse) et les 3 autres issues
 d'œuvres clairement différentes du même type, sans ajouter de garde-fou serveur
 ni de rejet supplémentaire pour ce point précis de proximité de franchise (les
-doublons et quasi-doublons exacts de titre/variante d'édition étant, eux,
-couverts par la réparation ciblée puis l'écart décrits ci-dessus), et documenter
+doublons et quasi-doublons exacts de titre/variante d'édition et les doublons
+inter-manches étant, eux, couverts par la réparation ciblée puis l'écart décrits
+ci-dessus). Le prompt SHALL aussi énoncer explicitement : « aucun titre ne doit
+pas réapparaître dans une autre manche, même comme mauvaise proposition ;
+chaque proposition de tout le quiz doit être unique », et les messages de
+réparation SHALL rappeler cette règle avec des exemples dynamiques du titre et
+de la manche en conflit. Le prompt SHALL documenter
 qu'une manche image est sans audio
 (conversion d'une manche audio via `replace`, ajout d'image sur manche audio
 refusé). Le prompt système SHALL aussi imposer à l'assistant d'appliquer les
@@ -415,20 +433,25 @@ révélée, ou en cas de format mélangé, de bonne réponse incohérente avec l
 titre ou `answerLabel`, de `answerLabel` incohérent avec le titre ou de réponse
 révélée changée, la modification SHALL être appliquée aux champs fournis et les
 points à vérifier SHALL être renvoyés dans un tableau `warnings` (codes
-stables : `question_options_incoherence`, `duplicate_options`, `option_format`,
-`answer_title_mismatch`, `answer_label_mismatch`,
-`answer_label_title_mismatch`, avec `operation`, `operationIndex`, `roundIndex`
-et `title` facultatifs) ainsi que dans `reply` sous forme de note « Points à
-vérifier : … ». Aucune opération `add`, `replace` ou `update` ne SHALL être
+stables : `question_options_incoherence`, `duplicate_options`,
+`duplicate_across_quiz`, `option_format`, `answer_title_mismatch`,
+`answer_label_mismatch`, `answer_label_title_mismatch`, avec `operation`,
+`operationIndex`, `roundIndex`, `title` et, pour un conflit inter-manches,
+`conflictRoundIndex`/`conflictRoundTitle`/`conflictText`/`conflictKind`
+facultatifs) ainsi que dans `reply` sous forme de note « Points à vérifier :
+… ». Aucune opération `add`, `replace` ou `update` ne SHALL être
 rejetée ou écartée pour ces incohérences sémantiques hors doublons/quasi-doublons
 d'options ; une incohérence sémantique hors doublon n'est jamais un `skipped`
 (`incoherent_round` est supprimé) et les modifications restent appliquées
 intégralement, sans valeurs parasites. Pour les doublons/quasi-doublons
-d'options, le serveur SHALL d'abord tenter la réparation ciblée décrite
-ci-dessus puis, si elle échoue, écarter l'opération fautive avec `skipped`
-(`invalid_llm_round`, `failureCode: "duplicate_options"`) et l'avertissement
-`duplicate_options`, sans jamais appliquer ni enregistrer de QCM dupliqué ou
-ambigu. Les contrôles structurels et de sécurité restent bloquants : schéma (4 options
+d'options et les doublons inter-manches, le serveur SHALL d'abord tenter
+jusqu'à 5 réparations ciblées décrites ci-dessus puis, si elles échouent,
+écarter uniquement l'opération fautive : `skipped` raison `invalid_llm_round`
+et `failureCode: "duplicate_options"` avec avertissement `duplicate_options`
+pour un doublon intra-manche, ou `skipped` raison/failureCode
+`duplicate_across_quiz` avec métadonnées de conflit et avertissement
+`duplicate_across_quiz` pour un doublon inter-manches, sans jamais appliquer ni
+enregistrer de QCM dupliqué ou ambigu ni corrompre les autres manches valides. Les contrôles structurels et de sécurité restent bloquants : schéma (4 options
 présentes et bornées, `correctIndex` valide, chaînes bornées), ownership et
 authentification, champs audio/URL interdits, revalidation preview/YouTube/
 image, image refusée sur manche audio, limites de manches, JSON invalide et
@@ -750,14 +773,37 @@ avertissement, sans skip ni image manquante, `reply` SHALL être conservé.
 - **WHEN** un `update`, un `replace` ou une manche d'un `add` fournit 4 options
   contenant des doublons ou quasi-doublons (par exemple « Bloup », « Bloup »,
   « Bloup », « Blip » ou « Blue Bird », « Blue Bird (Live) », …)
-- **THEN** le serveur tente une réparation ciblée unique auprès du LLM ; si la
-  réponse réparée est valide avec 4 propositions strictement distinctes et
-  `answerLabel`/`correctIndex` cohérents, elle est adoptée intégralement ; sinon
-  seule l'opération fautive est écartée (`skipped` raison `invalid_llm_round`,
-  `failureCode: "duplicate_options"`, `roundIndex`), avec un avertissement
-  `duplicate_options` dans `warnings` et `reply` (« Points à vérifier : … »),
-  les autres opérations valides restant appliquées et aucune manche aux options
-  dupliquées ou ambiguës n'étant jamais enregistrée dans le brouillon
+- **THEN** le serveur tente jusqu'à 5 réparations ciblées auprès du LLM (6
+  appels max au total) ; si une réponse réparée est valide avec 4 propositions
+  strictement distinctes et `answerLabel`/`correctIndex` cohérents, elle est
+  adoptée intégralement ; sinon seule l'opération fautive est écartée (`skipped`
+  raison `invalid_llm_round`, `failureCode: "duplicate_options"`,
+  `roundIndex`), avec un avertissement `duplicate_options` dans `warnings` et
+  `reply` (« Points à vérifier : … »), les autres opérations valides restant
+  appliquées et aucune manche aux options dupliquées ou ambiguës n'étant jamais
+  enregistrée dans le brouillon
+
+#### Scenario: Doublon inter-manches (titre ou leurre réutilisé) réparé ou ignoré
+- **WHEN** une opération `add`, `replace` ou `update` réutilise un titre de
+  manche ou une option déjà présente dans une autre manche du brouillon ou
+  introduite par une autre opération du même lot (y compris en variante proche),
+  alors que les autres opérations du lot restent valides
+- **THEN** le serveur simule le lot séquentiellement, tente jusqu'à 5
+  réparations ciblées (6 appels LLM max au total) avec rappel de la règle
+  inter-manches et exemples dynamiques du conflit ; si une réparation ne
+  contient plus aucun doublon elle est adoptée intégralement, sinon l'opération
+  fautive seule est ignorée après 5 tentatives avec `skipped` raison
+  `duplicate_across_quiz`, `failureCode: "duplicate_across_quiz"`, métadonnées
+  de conflit nommant la manche, le titre et l'option, et avertissement
+  `duplicate_across_quiz` explicite dans `warnings`/`reply`, les autres
+  opérations valides étant appliquées et le quiz jamais corrompu
+
+#### Scenario: Simulation séquentielle remove/dedupe puis add
+- **WHEN** un lot retire ou déduplique une manche libérant un titre ou une
+  option puis l'ajoute dans la même réponse
+- **THEN** la simulation séquentielle n'accepte le nouvel ajout que si le titre
+  et l'option sont effectivement libérés à cette étape et aucun doublon global
+  ne subsiste à la fin
 
 #### Scenario: Assistant qui applique au lieu de refuser et ne divulgue pas ses règles
 - **WHEN** l'hôte demande une modification légitime du brouillon (reformulation
@@ -781,8 +827,10 @@ réponse (marqué `usedReasoningFallback` dans les diagnostics de succès) ; un
 raisonnement sans JSON exploitable reste un échec `llm_empty_response`. Le
 client SHALL retryer les réponses vides/déguisées, le JSON invalide de corps
 HTTP, les erreurs fournisseur dans un corps 200, les 429/5xx, les timeouts et
-les erreurs réseau (jamais 401/403) avec un backoff exponentiel borné et un
-jitter ; chaque nouveau retry SHALL varier la requête (rappel système borné
+les erreurs réseau (jamais 401/403) avec 5 retries par défaut (1 tentative
+initiale + 5 retries, soit 6 tentatives au plus), un timeout total de 120 s
+par défaut et un backoff exponentiel borné avec jitter ; chaque nouveau retry
+SHALL varier la requête (rappel système borné
 signalant la tentative, et abandon de `response_format` après une réponse
 vide/inexploitable) pour ne pas renvoyer exactement le même payload
 problématique. Le timeout d'un appel reste borné (45 s par défaut), le
@@ -830,8 +878,8 @@ modifier le brouillon.
 #### Scenario: Retries épuisés
 - **WHEN** toutes les tentatives (et replis éventuels) renvoient une réponse
   200 vide ou inexploitable
-- **THEN** l'API répond 502 `ai_chat_failed` avec
-  `failureType`/`code` `llm_empty_response`,
+- **THEN** l'API répond 502 `ai_chat_failed` après 6 tentatives au plus
+  (`attempt: 6`, `maxAttempts: 6`) avec `failureType`/`code` `llm_empty_response`,
   `message = "Le service d'IA n'a pas répondu (réponse vide), réessaie dans un
   instant."` suivi de `Réf. logs : <requestId>.`, une ligne `ai_chat_failure`
   porte les détails bornés (`finishReason`, `provider`, `usage`,
@@ -892,6 +940,17 @@ preview, YouTube, image) et `ai_chat_result` (succès, no-op, résultat de
   `code`, `message`, `operation`, `operationIndex`, `roundIndex`, `title`) dans
   les détails de `ai_chat_result` au niveau `info`/succès `applied`, sans
   `failureType` ni confusion avec un échec ;
+- doublons : tentatives de réparation (`ai_chat_revalidation`,
+  `failureType: "duplicate"`, codes `duplicate_options_repair_attempt` /
+  `duplicate_across_quiz_repair_attempt`, `duplicate_options_repaired` /
+  `duplicate_across_quiz_repaired`, `duplicate_options_repair_failed` /
+  `duplicate_across_quiz_repair_failed` avec `attempt`, `maxAttempts: 5`,
+  `llmCallsForRepair`, `initialIssueCount` et métadonnées de conflit), skips
+  distinguant `failureCode: "duplicate_options"` (intra-manche) et
+  `failureCode: "duplicate_across_quiz"` (inter-manches, avec
+  `conflictRoundIndex`/`conflictRoundTitle`/`conflictText`/`conflictKind`), et
+  `ai_chat_result` exposant `duplicateRepairAttempts` et
+  `duplicateRepairExhausted` ;
 - limites métier (plus de 100 manches, playlist vide) et erreurs inattendues
   sans exposer de pile brute ni de contenu utilisateur complet.
 
@@ -1206,7 +1265,11 @@ fois ni « Blue Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2
 ou une variante de casse/ponctuation), la bonne réponse n'apparaissant qu'une
 seule fois et les 3 autres étant de vraies mauvaises réponses distinctes ; si
 quatre propositions réellement distinctes sont impossibles, le LLM SHALL changer
-de sujet plutôt que répéter une proposition. Le prompt SHALL aussi rappeler les
+de sujet plutôt que répéter une proposition. Le prompt SHALL aussi imposer la
+règle inter-manches : « aucun titre ne doit pas réapparaître dans une autre
+manche, même comme mauvaise proposition ; chaque proposition de tout le quiz
+doit être unique », et les messages de réparation SHALL la rappeler avec des
+exemples dynamiques du titre et de la manche en conflit. Le prompt SHALL aussi rappeler les
 règles anti-ambiguïté de franchise (jamais deux déclinaisons proches ni un titre
 et son préfixe/sous-titre, par exemple « Tron » et « Tron : L'héritage ») et
 demander de placer la bonne réponse à une position variée (jamais
@@ -1221,8 +1284,11 @@ brouillon pour permettre la validation en mode écrit.
   homogènes et strictement distinctes (aucun doublon ni quasi-doublon de
   titre/variante, exemple « Blue Bird », bonne réponse présente une seule fois),
   de titre complet exact, d'artiste fiable, de `answerLabel` non ambigu
-  compatible avec la saisie écrite, ainsi que de position variée de la bonne
-  réponse et de mélange serveur avec remappage de `correctIndex`
+  compatible avec la saisie écrite, de position variée de la bonne réponse et de
+  mélange serveur avec remappage de `correctIndex`, ainsi que de la règle
+  inter-manches « aucun titre ne doit pas réapparaître dans une autre manche,
+  même comme mauvaise proposition ; chaque proposition de tout le quiz doit être
+  unique »
 
 #### Scenario: Manches éditées par chat restent compatibles écrit
 - **WHEN** l'hôte demande au chat d'ajouter ou remplacer une manche

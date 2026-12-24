@@ -72,13 +72,19 @@ Le serveur SHALL appeler une API OpenAI-compatible via `fetch` natif
 (`OPENAI_API_KEY`, `OPENAI_MODEL` défaut `gpt-4o-mini`, `OPENAI_BASE_URL`
 défaut `https://api.openai.com/v1`), par lots bornés de candidats (au plus 15
 candidats par appel LLM) afin de tenir dans la limite de sortie du modèle et
-dans un timeout adapté (45 s par tentative par défaut), avec nombre de
-tentatives borné (retry uniquement sur erreurs réseau/429/5xx). Le nombre total
-d'appels LLM SHALL être borné et proportionné au nombre demandé : 2 appels par
-défaut jusqu'à 15 manches, puis un appel de réserve par lot de 15 candidats
-(3 appels par défaut jusqu'à 30 manches, 4 jusqu'à 45, 5 jusqu'à 60, 6
-jusqu'à 75, 7 jusqu'à 90 et 8 jusqu'à 100 manches), plafonné à 10 même si un
-réglage explicite est fourni. La sortie SHALL être validée par un
+dans un timeout adapté (45 s par tentative par défaut), avec 5 retries par
+défaut (1 tentative initiale + 5 retries, soit 6 tentatives HTTP au plus) sur
+erreurs réseau/429/5xx, timeout, réponses vides/inexploitables ou JSON/schéma
+invalide, avec backoff/délais bornés et un garde-fou de durée totale (120 s par
+défaut) pour la chaîne complète des tentatives et replis. Le nombre total
+d'appels LLM SHALL être borné et proportionné au nombre demandé :
+`max(6, ceil(count/15) + 5)` (6 appels par défaut jusqu'à 15 manches, puis 7
+jusqu'à 30, 8 jusqu'à 45, 9 jusqu'à 60, 10 jusqu'à 75, 11 jusqu'à 90 et 12
+jusqu'à 100 manches), plafonné à 15 même si un réglage explicite est fourni ;
+en mode chanson de référence, un appel de réserve supplémentaire est accordé
+(+1 plafonné à 15). La validation d'un lot SHALL disposer de 5 tentatives
+supplémentaires après la réponse initiale (6 appels au total), dans la limite
+du budget d'appels et du timeout total. La sortie SHALL être validée par un
 schéma zod strict ; les manches invalides (options vides, dupliquées ou
 quasi identiques, `correctIndex` hors bornes, option correcte incohérente avec
 le titre) SHALL être écartées. Les options QCM finales SHALL être 4
@@ -91,14 +97,27 @@ accents, à la ponctuation et aux espaces, ainsi qu'aux suffixes d'édition
 reconnus (`Remastered`, `Live`, `Deluxe`, `Version`, `feat.`, etc.) : deux
 propositions de même titre canonique (par exemple « Blue Bird » et « Blue
 Bird (Live) » ou « Blue Bird » répété) ne SHALL jamais être retenues dans une
-manche finale. Quand un lot LLM est écarté pour ce motif et qu'il reste des
-manches à produire dans le budget d'appels borné, le serveur SHALL effectuer
-une réparation ciblée en rappelant au LLM, dans le prompt utilisateur suivant,
-d'interdire tout doublon ou quasi-doublon d'options (exemple « Blue Bird »
-répété ou ses variantes) et de n'indiquer la bonne réponse qu'une seule fois ;
-si le budget est épuisé ou que les lots suivants restent invalides, la
-génération SHALL échouer sans jamais produire de brouillon avec des options
-dupliquées ou ambiguës. Le serveur
+manche finale. La même règle SHALL s'appliquer à l'échelle de tout le quiz via
+un registre partagé avec l'édition conversationnelle : aucun titre de manche,
+aucune bonne réponse et aucun leurre ne SHALL réapparaître dans une autre
+manche, y compris sous une variante proche ; le contrôle SHALL couvrir le titre
+de la manche et les 4 options (correcte et leurres) contre toutes les manches
+déjà retenues et entre elles, avant et après résolution. Un candidat en
+conflit avec le quiz SHALL être écarté avec le diagnostic
+`duplicate_across_quiz` et des métadonnées de conflit nommant la manche, le
+titre et l'option en conflit (distinct du rejet intra-manche
+`invalid_llm_round`/`duplicate_options`), tout en conservant les autres manches
+valides du lot ; un doublon global ne SHALL jamais figurer dans un brouillon
+final. Quand un lot LLM est écarté pour un doublon intra-manche ou global et
+qu'il reste des manches à produire dans le budget d'appels borné, le serveur
+SHALL effectuer une réparation ciblée en rappelant au LLM, dans le prompt
+utilisateur suivant, d'interdire tout doublon ou quasi-doublon d'options
+(exemple « Blue Bird » répété ou ses variantes) et, pour un conflit global, de
+ne pas réutiliser le titre ou la proposition en conflit avec des exemples
+dynamiques du titre et de la manche concernés, et de n'indiquer la bonne réponse
+qu'une seule fois ; si le budget est épuisé ou que les lots suivants restent
+invalides, la génération SHALL échouer sans jamais produire de brouillon avec
+des options dupliquées ou ambiguës. Le serveur
 SHALL mélanger uniformément ces 4 propositions (permutation aléatoire uniforme
 de type Fisher-Yates, aléa injectable pour les tests déterministes) et remapper
 `correctIndex` afin que l'option située au nouvel index reste exactement la
@@ -125,7 +144,10 @@ Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou une
 variante de casse/ponctuation), la bonne réponse n'apparaissant qu'une seule
 fois et les 3 autres étant de vraies mauvaises réponses distinctes ; si quatre
 propositions réellement distinctes sont impossibles, le LLM SHALL changer de
-sujet plutôt que répéter une proposition. Les prompts SHALL aussi interdire les
+sujet plutôt que répéter une proposition. Les prompts audio et image SHALL
+aussi énoncer explicitement la règle inter-manches : « aucun titre ne doit pas
+réapparaître dans une autre manche, même comme mauvaise proposition ; chaque
+proposition de tout le quiz doit être unique ». Les prompts SHALL aussi interdire les
 propositions ambiguës ou trop proches : jamais deux déclinaisons, suites,
 préquelles, épisodes ou variantes d'une même franchise ni un titre et son
 préfixe/sous-titre (par exemple pas « Tron » et « Tron : L'héritage », ni
@@ -184,6 +206,37 @@ sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
   comporte 4 propositions strictement distinctes et `answerLabel`/`correctIndex`
   cohérents avec une option unique, ou la génération échoue sans jamais
   retourner de QCM dupliqué ou ambigu
+
+#### Scenario: Doublon global entre deux manches (Blue Bird)
+- **WHEN** un LLM propose « Blue Bird » (titre de manche, bonne réponse ou
+  leurre, y compris en variante proche) dans une manche alors qu'il figure déjà
+  dans une autre manche retenue, dans le même lot ou un lot précédent
+- **THEN** le candidat est écarté avec le diagnostic `duplicate_across_quiz` et
+  des métadonnées nommant la manche, le titre et l'option en conflit, les
+  autres manches valides sont conservées, un rappel ciblé avec des exemples
+  dynamiques du conflit est ajouté à la tentative suivante, et le brouillon
+  final ne contient aucun titre ni aucune proposition en double
+
+#### Scenario: Doublon global entre lots successifs
+- **WHEN** une génération multi-lots (par exemple 40 manches) reçoit dans un
+  lot ultérieur un titre ou une option déjà retenu dans un lot précédent
+- **THEN** le doublon est rejeté avec `duplicate_across_quiz` sans supprimer
+  les manches déjà valides, la génération continue dans le budget d'appels
+  borné et aucune manche ni option dupliquée n'est émise
+
+#### Scenario: Retry jusqu'à la 6e réponse valide
+- **WHEN** le LLM renvoie 5 réponses successives invalides (JSON/schéma ou
+  doublons) puis une réponse valide au 6e appel
+- **THEN** la génération utilise cette 6e réponse et aboutit, avec 5 retries de
+  validation au plus (6 appels) et sans dépasser le budget ni le timeout total
+
+#### Scenario: Quiz long sans doublon ni dépassement de budget
+- **WHEN** l'hôte demande 40 manches et que le LLM renvoie des lots au contenu
+  unique (y compris sur plusieurs lots successifs)
+- **THEN** la génération aboutit à 40 manches sans doublon global ni
+  dépassement du budget d'appels (8 appels par défaut pour 40 manches) et les
+  logs `duplicateGuard` distinguent rejets intra-manche et inter-manches avec
+  les compteurs d'appels
 
 #### Scenario: Demande de 20 à 100 manches
 - **WHEN** l'hôte demande 20, 30, 50, 75 ou 100 manches
@@ -281,9 +334,10 @@ trouvés). Les prompts audio SHALL demander des métadonnées catalogue de base
 (titre sans suffixe `Remastered`/`Live`/`Radio Edit`/`featuring`, artiste
 principal ou collectif pour une collaboration) en plus de l'orthographe exacte. Le mode chanson SHALL disposer d'un appel LLM de réserve supplémentaire
 par rapport au mode thème (budget proportionnel au mode thème + 1, plafonné à
-10, un réglage explicite restant prioritaire). Un lot dont la réponse est du
-JSON invalide/tronqué ou ne respecte pas le schéma SHALL être retenté de façon
-bornée tant que le budget d'appels reste disponible, avec un rappel de tentative
+15, un réglage explicite restant prioritaire). Un lot dont la réponse est du
+JSON invalide/tronqué ou ne respecte pas le schéma SHALL être retenté jusqu'à
+5 fois après la réponse initiale (6 appels au total) tant que le budget
+d'appels et le timeout total (120 s) le permettent, avec un rappel de tentative
 dans le prompt ; les erreurs HTTP/auth/réseau conservent leur traitement
 existant. Si aucune manche n'a pu être produite, l'erreur 422 SHALL conserver le
 message de base et l'inclure dans un bilan enrichi des raisons d'écart
@@ -304,7 +358,13 @@ l'identité du candidat (`title`, `artist`, `outcome`, `skipReason` et
 `matchingCount`, `code`, `reason`, `detail`, `providerId`, plus en cas
 d'erreur fournisseur `httpStatus`, `providerCode`, `retryable`,
 `providerErrors`), afin que les logs bornés conservent la requête et la raison
-exacte d'un échec. Dans l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
+exacte d'un échec. Le détail `details.duplicateGuard` SHALL exposer `llmCalls`,
+`maxLlmCalls`, `maxValidationRetries: 5`, `maxHttpRetries: 5`,
+`intraRoundRejected`, `acrossQuizRejected` et, en cas de conflit global,
+`conflicts` (texte/type en conflit, texte/type existant, manche/titre existants,
+borné à 20 entrées) ; les entrées `skipped` de doublon global portent
+`failureCode: "duplicate_across_quiz"` avec `conflictRoundIndex`,
+`conflictRoundTitle`, `conflictText` et `conflictKind`. Dans l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
 de référence exclue » et l'aide du mode chanson SHALL indiquer le format
 conseillé « Titre — Artiste » ainsi que la résolution catalogue et l'exclusion
 de la référence.
@@ -511,11 +571,14 @@ La génération SHALL demander au LLM des candidats de réserve par lots bornés
 ignorer les doublons (titre/artiste normalisés ou fournisseur+id déjà retenus)
 y compris entre les lots, et si le nombre demandé n'est pas atteint, effectuer
 d'autres lots tant que le plafond d'appels proportionné à la demande n'est pas
-atteint (2 appels par défaut jusqu'à 15 manches, puis un appel de réserve par
-lot de 15 candidats : 3 jusqu'à 30, 4 jusqu'à 45, 5 jusqu'à 60, 6 jusqu'à 75,
-7 jusqu'à 90, 8 jusqu'à 100, plafond explicite 10). Chaque lot SHALL recevoir
-en `avoid` tous les morceaux déjà proposés ou écartés (sans troncature à 25)
-afin de couvrir 100 manches. Une
+atteint (6 appels par défaut jusqu'à 15 manches, puis 7 jusqu'à 30, 8 jusqu'à
+45, 9 jusqu'à 60, 10 jusqu'à 75, 11 jusqu'à 90, 12 jusqu'à 100, plafond
+explicite 15 ; formule `max(6, ceil(count/15) + 5)`, +1 en mode chanson
+plafonné à 15). Chaque lot SHALL recevoir en `avoid` tous les morceaux déjà
+proposés ou écartés (sans troncature à 25) afin de couvrir 100 manches. Le
+dédoublonnage SHALL aussi garantir l'unicité globale des titres de manche et de
+toutes les options (bonnes réponses et leurres) sur l'ensemble du quiz, y
+compris entre lots successifs. Une
 manche résolue SHALL porter titre/artiste (artiste facultatif pour une manche
 image), question, 4 options distinctes cohérentes et homogènes (titres seuls en
 mode audio), `correctIndex` valide, `answerLabel` cohérent et une durée ≤ 30 s.
@@ -743,7 +806,9 @@ ambiguës) ; (f) pour le mode audio, des durées d'extrait et des questions
 cohérentes avec le déroulement automatique ; (g) une position variée de la
 bonne réponse (jamais systématiquement la première) avec la mention que le
 serveur mélange ensuite uniformément les 4 propositions et remappe
-`correctIndex`. Les morceaux/œuvres générés SHALL rester exploitables
+`correctIndex` ; (h) la règle inter-manches explicite « aucun titre ne doit pas
+réapparaître dans une autre manche, même comme mauvaise proposition ; chaque
+proposition de tout le quiz doit être unique ». Les morceaux/œuvres générés SHALL rester exploitables
 en QCM 4 choix comme en saisie écrite « Artiste + Titre » grâce aux métadonnées
 `previewTitle`/`previewArtist` (ou `title`/`artist`) conservées.
 
@@ -753,8 +818,11 @@ en QCM 4 choix comme en saisie écrite « Artiste + Titre » grâce aux métadon
   homogènes et strictement distinctes (aucun doublon ni quasi-doublon de
   titre/variante, exemple « Blue Bird », bonne réponse présente une seule fois),
   de titre complet exact, d'artiste fiable, de `answerLabel` non ambigu et
-  compatible avec la validation écrite, ainsi que de position variée de la
-  bonne réponse et de mélange serveur avec remappage de `correctIndex`
+  compatible avec la validation écrite, de position variée de la bonne réponse
+  et de mélange serveur avec remappage de `correctIndex`, ainsi que de la règle
+  inter-manches « aucun titre ne doit pas réapparaître dans une autre manche,
+  même comme mauvaise proposition ; chaque proposition de tout le quiz doit
+  être unique »
 
 #### Scenario: Manches générées compatibles avec les deux modes
 - **WHEN** une manche est générée par IA puis enregistrée
