@@ -97,27 +97,44 @@ accents, à la ponctuation et aux espaces, ainsi qu'aux suffixes d'édition
 reconnus (`Remastered`, `Live`, `Deluxe`, `Version`, `feat.`, etc.) : deux
 propositions de même titre canonique (par exemple « Blue Bird » et « Blue
 Bird (Live) » ou « Blue Bird » répété) ne SHALL jamais être retenues dans une
-manche finale. La même règle SHALL s'appliquer à l'échelle de tout le quiz via
-un registre partagé avec l'édition conversationnelle : aucun titre de manche,
-aucune bonne réponse et aucun leurre ne SHALL réapparaître dans une autre
-manche, y compris sous une variante proche ; le contrôle SHALL couvrir le titre
-de la manche et les 4 options (correcte et leurres) contre toutes les manches
-déjà retenues et entre elles, avant et après résolution. Un candidat en
-conflit avec le quiz SHALL être écarté avec le diagnostic
-`duplicate_across_quiz` et des métadonnées de conflit nommant la manche, le
-titre et l'option en conflit (distinct du rejet intra-manche
-`invalid_llm_round`/`duplicate_options`), tout en conservant les autres manches
-valides du lot ; un doublon global ne SHALL jamais figurer dans un brouillon
-final. Quand un lot LLM est écarté pour un doublon intra-manche ou global et
-qu'il reste des manches à produire dans le budget d'appels borné, le serveur
-SHALL effectuer une réparation ciblée en rappelant au LLM, dans le prompt
-utilisateur suivant, d'interdire tout doublon ou quasi-doublon d'options
-(exemple « Blue Bird » répété ou ses variantes) et, pour un conflit global, de
-ne pas réutiliser le titre ou la proposition en conflit avec des exemples
-dynamiques du titre et de la manche concernés, et de n'indiquer la bonne réponse
-qu'une seule fois ; si le budget est épuisé ou que les lots suivants restent
-invalides, la génération SHALL échouer sans jamais produire de brouillon avec
-des options dupliquées ou ambiguës. Le serveur
+manche finale. À l'échelle de tout le quiz, la même détection normalisée SHALL s'appliquer via
+un registre partagé avec l'édition conversationnelle : une même
+proposition-leurre (texte normalisé : casse, accents, ponctuation, espaces,
+suffixes d'édition reconnus, `feat.`, etc.) ne SHALL apparaître qu'au maximum
+2 fois sur l'ensemble du quiz, jamais 3 fois (deux manches différentes peuvent
+donc partager un leurre, jamais trois). En revanche, le titre de chaque manche
+et la bonne réponse restent strictement uniques dans tout le quiz : aucun titre
+ne SHALL réapparaître dans une autre manche, aucune bonne réponse ne SHALL être
+réutilisée comme leurre ailleurs (et une nouvelle bonne réponse ne SHALL pas
+réutiliser un leurre ou titre existant). Le contrôle SHALL couvrir le titre de
+la manche et les 4 options (correcte et leurres) contre toutes les manches déjà
+retenues et entre elles, avant et après résolution, en tenant compte du rôle
+(titre, bonne réponse, leurre). Un candidat dont la 3e occurrence (ou plus) d'une
+même proposition-leurre est détectée SHALL être écarté avec le diagnostic
+`duplicate_option_limit` et des métadonnées de conflit nommant les occurrences
+existantes (`occurrenceCount`, `conflictOccurrences`, `limitExceeded: true`,
+`conflictReason: 'option_limit'`) ; un candidat réutilisant un titre de manche
+ou une bonne réponse (ou utilisant un titre/une bonne réponse comme leurre)
+SHALL être écarté avec le diagnostic `duplicate_across_quiz` (`limitExceeded:
+false`, `conflictReason: 'reserved_reuse'`), distinct du rejet intra-manche
+`invalid_llm_round`/`duplicate_options`, tout en conservant les autres manches
+valides du lot ; aucun dépassement de 2 occurrences ni réutilisation réservée ne
+SHALL jamais figurer dans un brouillon final. Le compteur d'occurrences par
+texte normalisé SHALL être mis à jour progressivement après chaque manche
+retenue et couvrir les lots successifs ainsi que les opérations du chat. Quand
+un lot LLM est écarté pour un doublon intra-manche ou global et qu'il reste des
+manches à produire dans le budget d'appels borné, le serveur SHALL effectuer une
+réparation ciblée en rappelant au LLM, dans le prompt utilisateur suivant,
+d'interdire tout doublon ou quasi-doublon d'options (exemple « Blue Bird »
+répété ou ses variantes), de respecter la règle « aucune proposition ne doit
+apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie
+des propositions uniques » et, pour un conflit global, de ne pas réutiliser le
+titre, la bonne réponse ou la proposition en conflit avec des exemples
+dynamiques du titre, de la manche et des occurrences concernées, et de
+n'indiquer la bonne réponse qu'une seule fois ; si le budget est épuisé ou que
+les lots suivants restent invalides, la génération SHALL échouer sans jamais
+produire de brouillon avec des options dupliquées (3 occurrences ou plus),
+ambiguës ou réutilisant une bonne réponse ou un titre. Le serveur
 SHALL mélanger uniformément ces 4 propositions (permutation aléatoire uniforme
 de type Fisher-Yates, aléa injectable pour les tests déterministes) et remapper
 `correctIndex` afin que l'option située au nouvel index reste exactement la
@@ -145,9 +162,11 @@ variante de casse/ponctuation), la bonne réponse n'apparaissant qu'une seule
 fois et les 3 autres étant de vraies mauvaises réponses distinctes ; si quatre
 propositions réellement distinctes sont impossibles, le LLM SHALL changer de
 sujet plutôt que répéter une proposition. Les prompts audio et image SHALL
-aussi énoncer explicitement la règle inter-manches : « aucun titre ne doit pas
-réapparaître dans une autre manche, même comme mauvaise proposition ; chaque
-proposition de tout le quiz doit être unique ». Les prompts SHALL aussi interdire les
+aussi énoncer explicitement la règle inter-manches : « aucune proposition ne
+doit apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ;
+privilégie des propositions uniques », en précisant que seuls les leurres
+peuvent être réutilisés jusqu'à 2 fois tandis que le titre de chaque manche et
+la bonne réponse restent strictement uniques. Les prompts SHALL aussi interdire les
 propositions ambiguës ou trop proches : jamais deux déclinaisons, suites,
 préquelles, épisodes ou variantes d'une même franchise ni un titre et son
 préfixe/sous-titre (par exemple pas « Tron » et « Tron : L'héritage », ni
@@ -207,22 +226,42 @@ sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
   cohérents avec une option unique, ou la génération échoue sans jamais
   retourner de QCM dupliqué ou ambigu
 
-#### Scenario: Doublon global entre deux manches (Blue Bird)
-- **WHEN** un LLM propose « Blue Bird » (titre de manche, bonne réponse ou
-  leurre, y compris en variante proche) dans une manche alors qu'il figure déjà
-  dans une autre manche retenue, dans le même lot ou un lot précédent
-- **THEN** le candidat est écarté avec le diagnostic `duplicate_across_quiz` et
-  des métadonnées nommant la manche, le titre et l'option en conflit, les
-  autres manches valides sont conservées, un rappel ciblé avec des exemples
-  dynamiques du conflit est ajouté à la tentative suivante, et le brouillon
-  final ne contient aucun titre ni aucune proposition en double
+#### Scenario: Limite globale de 2 occurrences d'un leurre (Blue Bird ×2 puis ×3)
+- **WHEN** un leurre normalisé (par exemple « Blue Bird », « Blue Bird (Live) »
+  ou une variante de casse/ponctuation d'édition) apparaît dans une manche déjà
+  retenue, puis une 2e fois dans une autre manche, puis qu'un LLM en propose une
+  3e occurrence dans une manche supplémentaire
+- **THEN** les 2 premières occurrences sont conservées dans deux manches
+  différentes, la 3e est écartée avec le diagnostic `duplicate_option_limit`
+  (`failureCode: "duplicate_option_limit"`, `conflictOccurrences: 2`,
+  `conflictReason: "option_limit"`, `limitExceeded: true`) et des métadonnées
+  nommant les manches et le texte en conflit, les autres manches valides sont
+  conservées, un rappel ciblé avec des exemples dynamiques du conflit et la
+  règle des 2 occurrences maximum est ajouté à la tentative suivante, et le
+  brouillon final ne contient jamais 3 occurrences d'une même proposition
 
-#### Scenario: Doublon global entre lots successifs
+#### Scenario: Réutilisation réservée d'un titre ou d'une bonne réponse
+- **WHEN** un LLM propose comme titre de manche, comme bonne réponse ou comme
+  leurre un texte déjà utilisé comme titre de manche ou bonne réponse dans une
+  autre manche retenue, dans le même lot ou un lot précédent, y compris en
+  variante proche
+- **THEN** le candidat est écarté avec le diagnostic `duplicate_across_quiz`
+  (`limitExceeded: false`, `conflictReason: "reserved_reuse"`) et des métadonnées
+  nommant la manche, le titre et l'option en conflit, les autres manches valides
+  sont conservées, un rappel ciblé avec des exemples dynamiques du conflit est
+  ajouté à la tentative suivante, et le brouillon final ne contient jamais deux
+  manches sur le même titre ni de bonne réponse réutilisée comme leurre
+
+#### Scenario: Limite de 2 occurrences comptée entre lots successifs
 - **WHEN** une génération multi-lots (par exemple 40 manches) reçoit dans un
-  lot ultérieur un titre ou une option déjà retenu dans un lot précédent
-- **THEN** le doublon est rejeté avec `duplicate_across_quiz` sans supprimer
-  les manches déjà valides, la génération continue dans le budget d'appels
-  borné et aucune manche ni option dupliquée n'est émise
+  lot ultérieur une 2e occurrence d'un leurre déjà retenu dans un lot précédent
+  puis une 3e occurrence dans un autre lot, ou réutilise un titre/bonne réponse
+- **THEN** le compteur global par texte normalisé est mis à jour progressivement
+  entre les lots : la 2e occurrence du leurre est acceptée, la 3e est rejetée
+  avec `duplicate_option_limit` et toute réutilisation réservée avec
+  `duplicate_across_quiz`, sans supprimer les manches déjà valides ; la
+  génération continue dans le budget d'appels borné et aucune manche ni option
+  ne dépasse la limite de 2 occurrences
 
 #### Scenario: Retry jusqu'à la 6e réponse valide
 - **WHEN** le LLM renvoie 5 réponses successives invalides (JSON/schéma ou
@@ -360,11 +399,15 @@ d'erreur fournisseur `httpStatus`, `providerCode`, `retryable`,
 `providerErrors`), afin que les logs bornés conservent la requête et la raison
 exacte d'un échec. Le détail `details.duplicateGuard` SHALL exposer `llmCalls`,
 `maxLlmCalls`, `maxValidationRetries: 5`, `maxHttpRetries: 5`,
-`intraRoundRejected`, `acrossQuizRejected` et, en cas de conflit global,
-`conflicts` (texte/type en conflit, texte/type existant, manche/titre existants,
-borné à 20 entrées) ; les entrées `skipped` de doublon global portent
+`intraRoundRejected`, `acrossQuizRejected`, `duplicateOptionLimitRejected`,
+`maxOptionOccurrences: 2` et, en cas de conflit global, `conflicts` (texte/type
+en conflit, texte/type existant, manche/titre existants, `occurrenceCount`,
+`limitExceeded`, `conflictReason` `option_limit`/`reserved_reuse`, borné à
+20 entrées) ; les entrées `skipped` de dépassement de limite portent
+`reason`/`failureCode: "duplicate_option_limit"` et `conflictOccurrences` (2),
+tandis que les entrées `skipped` de réutilisation réservée portent
 `failureCode: "duplicate_across_quiz"` avec `conflictRoundIndex`,
-`conflictRoundTitle`, `conflictText` et `conflictKind`. Dans l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
+`conflictRoundTitle`, `conflictText`, `conflictKind` et `conflictOccurrences`. Dans l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
 de référence exclue » et l'aide du mode chanson SHALL indiquer le format
 conseillé « Titre — Artiste » ainsi que la résolution catalogue et l'exclusion
 de la référence.
@@ -576,9 +619,12 @@ atteint (6 appels par défaut jusqu'à 15 manches, puis 7 jusqu'à 30, 8 jusqu'�
 explicite 15 ; formule `max(6, ceil(count/15) + 5)`, +1 en mode chanson
 plafonné à 15). Chaque lot SHALL recevoir en `avoid` tous les morceaux déjà
 proposés ou écartés (sans troncature à 25) afin de couvrir 100 manches. Le
-dédoublonnage SHALL aussi garantir l'unicité globale des titres de manche et de
-toutes les options (bonnes réponses et leurres) sur l'ensemble du quiz, y
-compris entre lots successifs. Une
+dédoublonnage SHALL aussi appliquer la règle globale sur l'ensemble du quiz, y
+compris entre lots successifs et via le registre partagé : une proposition-leurre
+normalisée peut apparaître au maximum 2 fois (jamais 3, compteur mis à jour
+progressivement), tandis que les titres de manche et les bonnes réponses restent
+strictement uniques et ne peuvent jamais être réutilisés ailleurs (ni comme
+leurre ni comme nouvelle bonne réponse). Une
 manche résolue SHALL porter titre/artiste (artiste facultatif pour une manche
 image), question, 4 options distinctes cohérentes et homogènes (titres seuls en
 mode audio), `correctIndex` valide, `answerLabel` cohérent et une durée ≤ 30 s.
@@ -806,9 +852,12 @@ ambiguës) ; (f) pour le mode audio, des durées d'extrait et des questions
 cohérentes avec le déroulement automatique ; (g) une position variée de la
 bonne réponse (jamais systématiquement la première) avec la mention que le
 serveur mélange ensuite uniformément les 4 propositions et remappe
-`correctIndex` ; (h) la règle inter-manches explicite « aucun titre ne doit pas
-réapparaître dans une autre manche, même comme mauvaise proposition ; chaque
-proposition de tout le quiz doit être unique ». Les morceaux/œuvres générés SHALL rester exploitables
+`correctIndex` ; (h) la règle inter-manches explicite « aucune proposition ne doit
+apparaître plus de 2 fois sur l'ensemble du quiz, jamais 3 fois ; privilégie
+des propositions uniques », en précisant que seuls les leurres peuvent être
+réutilisés jusqu'à 2 fois dans deux manches différentes tandis que le titre de
+chaque manche et la bonne réponse restent strictement uniques et ne peuvent
+jamais être réutilisés ailleurs. Les morceaux/œuvres générés SHALL rester exploitables
 en QCM 4 choix comme en saisie écrite « Artiste + Titre » grâce aux métadonnées
 `previewTitle`/`previewArtist` (ou `title`/`artist`) conservées.
 
@@ -820,9 +869,10 @@ en QCM 4 choix comme en saisie écrite « Artiste + Titre » grâce aux métadon
   de titre complet exact, d'artiste fiable, de `answerLabel` non ambigu et
   compatible avec la validation écrite, de position variée de la bonne réponse
   et de mélange serveur avec remappage de `correctIndex`, ainsi que de la règle
-  inter-manches « aucun titre ne doit pas réapparaître dans une autre manche,
-  même comme mauvaise proposition ; chaque proposition de tout le quiz doit
-  être unique »
+  inter-manches « aucune proposition ne doit apparaître plus de 2 fois sur
+  l'ensemble du quiz, jamais 3 fois ; privilégie des propositions uniques »
+  (seuls les leurres peuvent apparaître 2 fois, titres de manche et bonnes
+  réponses restant strictement uniques)
 
 #### Scenario: Manches générées compatibles avec les deux modes
 - **WHEN** une manche est générée par IA puis enregistrée
