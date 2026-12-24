@@ -21,6 +21,7 @@ export const EVENTS = {
   HOST_KICK_PLAYER: 'host:kickPlayer',
   HOST_END_GAME: 'host:endGame',
   HOST_CANCEL_GAME: 'host:cancelGame',
+  HOST_CLOSE_ROOM: 'host:closeRoom',
   HOST_RECONNECT: 'host:reconnect',
   HOST_SNAPSHOT: 'host:snapshot',
   HOST_ANSWER_UPDATE: 'host:answerUpdate',
@@ -41,6 +42,8 @@ export const EVENTS = {
   PLAYER_SNAPSHOT: 'player:snapshot',
   PLAYER_RECONNECT: 'player:reconnect',
   PLAYER_KICKED: 'player:kicked',
+  PLAYER_LEAVE: 'player:leave',
+  PLAYER_LEFT: 'player:left',
   PLAYER_WATCH_ROOM: 'player:watchRoom',
   PLAYER_TEAM_VOTES: 'player:teamVotes',
   PLAYER_TEAM_LOCK: 'player:teamLock',
@@ -49,6 +52,7 @@ export const EVENTS = {
   // Diffusions dans la salle
   ROOM_PLAYERS: 'room:players',
   ROOM_TEAMS: 'room:teams',
+  ROOM_CLOSED: 'room:closed',
 
   // Cycle de manche
   ROUND_RESULT: 'round:result',

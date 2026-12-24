@@ -490,6 +490,13 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
 /* Modale de configuration de salle : plus large et plus aérée (beaucoup d'options). */
 #room-config-modal .modal { max-width: 640px; }
 #room-config-modal .mode-select { margin: 6px 0 18px; }
+.confirm-dialog { max-width: 460px; }
+.confirm-dialog #confirm-dialog-message { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.confirm-dialog__actions { margin-top: 20px; }
+.confirm-dialog .btn { min-height: 44px; }
+@media (max-width: 560px) {
+  .confirm-dialog__actions .btn { flex: 1 1 100%; }
+}
 .room-summary {
   margin-top: 14px; padding: 12px 14px; background: var(--surface-2);
   border-radius: var(--radius-sm); font-weight: 700; text-align: center;
@@ -1553,6 +1560,12 @@ body.host-editor-open .toast {
 .lobby-cta { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
 .lobby-recap { margin: 4px 0 0; text-align: center; font-size: 13px; font-weight: 700; color: var(--text-muted); }
 .lobby-recap:empty { display: none; }
+.lobby-cancel { margin-top: 10px; color: var(--danger); border-color: var(--danger); }
+.lobby-cancel:hover { background: rgba(220, 38, 38, 0.12); filter: none; }
+.lobby-cancel__hint { margin: 0; font-size: 13px; }
+.player-leave-btn { width: 100%; margin-top: 12px; }
+.present-idle-status { font-weight: 700; }
+.present-idle-status--cancelled { color: var(--danger); }
 @media (max-width: 1100px) {
   .lobby-layout { grid-template-columns: 1fr; }
 }

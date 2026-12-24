@@ -137,24 +137,124 @@
   }
 
   // --- Décompte « 3·2·1 » plein écran -------------------------------------
+  // Renvoie un handle { cancel() } pour pouvoir interrompre proprement le
+  // décompte (annulation de partie / fermeture de salle) sans exécuter onDone.
   function playCountdown(seconds, onDone) {
     const overlay = document.createElement('div');
     overlay.className = 'countdown-overlay';
     document.body.appendChild(overlay);
     let n = seconds;
+    let cancelled = false;
+    let timer = null;
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    };
     const step = () => {
+      if (cancelled) return;
       if (n > 0) {
         overlay.innerHTML = `<div class="countdown-num">${n}</div>`;
         Sound.tick();
         n -= 1;
-        setTimeout(step, 1000);
+        timer = setTimeout(step, 1000);
       } else {
         overlay.innerHTML = '<div class="countdown-num go">GO&nbsp;!</div>';
         Sound.go();
-        setTimeout(() => { overlay.remove(); if (onDone) onDone(); }, 650);
+        timer = setTimeout(() => {
+          if (cancelled) return;
+          if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+          if (onDone) onDone();
+        }, 650);
       }
     };
     step();
+    return { cancel };
+  }
+
+  // --- Modale de confirmation accessible (partagée hôte / joueur) ----------
+  // Promesse booléenne : vrai si confirmé, faux si annulé (Échap, backdrop,
+  // bouton Annuler). Focus piégé, focus initial sur Annuler (choix sûr pour une
+  // action destructive), focus restitué au déclencheur à la fermeture.
+  function confirmDialog(opts) {
+    const options = opts || {};
+    return new Promise((resolve) => {
+      const existing = document.getElementById('confirm-dialog');
+      if (existing && typeof existing.__close === 'function') existing.__close(false);
+      const overlay = document.createElement('div');
+      overlay.id = 'confirm-dialog';
+      overlay.className = 'modal-overlay confirm-dialog-overlay';
+      const modal = document.createElement('div');
+      modal.className = 'modal confirm-dialog';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.setAttribute('aria-labelledby', 'confirm-dialog-title');
+      modal.setAttribute('aria-describedby', 'confirm-dialog-message');
+      modal.tabIndex = -1;
+      const title = document.createElement('h2');
+      title.id = 'confirm-dialog-title';
+      title.textContent = options.title || 'Confirmer ?';
+      const message = document.createElement('p');
+      message.id = 'confirm-dialog-message';
+      message.className = 'muted';
+      message.textContent = options.message || '';
+      const actions = document.createElement('div');
+      actions.className = 'btn-row confirm-dialog__actions';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.id = 'confirm-dialog-cancel';
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn btn--ghost';
+      cancelBtn.textContent = options.cancelLabel || 'Annuler';
+      const okBtn = document.createElement('button');
+      okBtn.id = 'confirm-dialog-ok';
+      okBtn.type = 'button';
+      okBtn.className = 'btn ' + (options.danger === false ? 'btn--success' : 'btn--danger');
+      okBtn.textContent = options.confirmLabel || 'Confirmer';
+      actions.append(cancelBtn, okBtn);
+      modal.append(title, message, actions);
+      overlay.appendChild(modal);
+      document.body.appendChild(overlay);
+
+      const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      let closed = false;
+      let initialised = false;
+      function close(value) {
+        if (closed) return;
+        closed = true;
+        document.removeEventListener('keydown', onKeyDown, true);
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        if (initialised && previousFocus && document.contains(previousFocus)
+          && typeof previousFocus.focus === 'function') {
+          try { previousFocus.focus(); } catch (_) { /* focus impossible */ }
+        }
+        resolve(!!value);
+      }
+      overlay.__close = close;
+      function onKeyDown(e) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          close(false);
+          return;
+        }
+        if (e.key !== 'Tab') return;
+        if (e.shiftKey && document.activeElement === cancelBtn) {
+          e.preventDefault();
+          okBtn.focus();
+        } else if (!e.shiftKey && document.activeElement === okBtn) {
+          e.preventDefault();
+          cancelBtn.focus();
+        }
+      }
+      cancelBtn.onclick = () => close(false);
+      okBtn.onclick = () => close(true);
+      overlay.addEventListener('click', (e) => { if (e.target === overlay) close(false); });
+      document.addEventListener('keydown', onKeyDown, true);
+      initialised = true;
+      cancelBtn.focus();
+    });
   }
 
   // --- Confettis (canvas, sans dépendance) --------------------------------
@@ -607,7 +707,7 @@
 
   window.App = {
     $, $$, show, escapeHtml, OPTION_SHAPES, toast, renderLeaderboard, renderDistribution,
-    Sound, playCountdown, confetti, renderPodium, renderAwards, toggleTheme,
+    Sound, playCountdown, confirmDialog, confetti, renderPodium, renderAwards, toggleTheme,
     clueProgress, clueBlurRadius, showClueImage, clearClueImage, applyClueBlur,
     syncClueReveal, pauseClueReveal, stopClueReveal,
     progressScale, setProgressBar,

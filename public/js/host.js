@@ -69,6 +69,7 @@
     pendingQuizTitle: '',
     lastQuizId: null, // dernier quiz joué (bouton « Rejouer ce quiz »)
     lastQuizTitle: '',
+    countdown: null, // handle du décompte 3·2·1 (annulable à la fermeture)
   };
 
   const clampAutoDelay = (v) => Math.max(2, Math.min(30, Math.round(Number(v)) || 6));
@@ -730,6 +731,7 @@
 
   function stopClip() {
     clearInterval(state.timer);
+    cancelCountdown();
     clearTimeout(state.clipFallback);
     clearTimeout(state.clipStopTimer);
     clearYtTimers();
@@ -3881,6 +3883,7 @@
 
   // --- Événements Socket --------------------------------------------------
   socket.on(BT_EVENTS.HOST_ROOM_CREATED, (p) => {
+    resetCloseRoomPending();
     state.code = p.code;
     state.hostToken = p.hostToken;
     state.roomMode = p.mode || 'solo';
@@ -4013,7 +4016,11 @@
     if (p.hostRound.roundIndex === 0) {
       // 1re manche : décompte « 3·2·1 » PUIS lecture.
       socket.emit(BT_EVENTS.HOST_BEGIN_COUNTDOWN);
-      window.App.playCountdown(3, loadClip);
+      cancelCountdown();
+      state.countdown = window.App.playCountdown(3, () => {
+        state.countdown = null;
+        loadClip();
+      });
     } else {
       // Manches suivantes : lecture immédiate, sans décompte.
       loadClip();
@@ -4245,6 +4252,11 @@
     if (hint) hint.style.display = 'none';
   }
 
+  function cancelCountdown() {
+    if (state.countdown && typeof state.countdown.cancel === 'function') state.countdown.cancel();
+    state.countdown = null;
+  }
+
   // Écran de fin : podium en scène, palmarès dédié, classement complet et
   // récapitulatif de la partie (mêmes composants que l'écran public).
   function showEnded(leaderboard, awards, meta) {
@@ -4288,6 +4300,56 @@
     presentScene('idle');
   }
 
+  // --- Fermeture définitive de la salle (annulation depuis le lobby) ------
+  let closingRoom = false;
+  let closingRoomTimer = null;
+
+  function resetCloseRoomPending() {
+    closingRoom = false;
+    if (closingRoomTimer) { clearTimeout(closingRoomTimer); closingRoomTimer = null; }
+    const btn = $('#cancel-lobby');
+    if (btn) btn.disabled = false;
+  }
+
+  function cancelLobby() {
+    if (closingRoom || !state.code) return;
+    window.App.confirmDialog({
+      title: 'Annuler la partie ?',
+      message: "La salle sera fermée définitivement : le code et le QR code ne fonctionneront plus, "
+        + "et les joueurs seront prévenus puis renvoyés à l'accueil.",
+      confirmLabel: 'Oui, annuler la partie',
+      cancelLabel: 'Rester dans la salle',
+      danger: true,
+    }).then((confirmed) => {
+      if (!confirmed || closingRoom || !state.code) return;
+      closingRoom = true;
+      const btn = $('#cancel-lobby');
+      if (btn) btn.disabled = true;
+      socket.emit(BT_EVENTS.HOST_CLOSE_ROOM);
+      closingRoomTimer = setTimeout(resetCloseRoomPending, 4000);
+    });
+  }
+
+  socket.on(BT_EVENTS.ROOM_CLOSED, (p) => {
+    resetCloseRoomPending();
+    cancelAutoNext();
+    cancelAutoSkip();
+    stopClip();
+    state.paused = false;
+    state.round = null;
+    state.clipStarted = false;
+    state.code = null;
+    state.hostToken = null;
+    localStorage.removeItem('bt_host');
+    show('screen-home');
+    loadQuizzes();
+    presentScene('cancelled', {
+      message: (p && p.message) || "L'hôte a annulé la partie.",
+    });
+    toast((p && p.message) || 'Partie annulée — la salle est fermée.');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  });
+
   socket.on(BT_EVENTS.GAME_ENDED, (p) => {
     cancelAutoNext();
     showEnded(p.leaderboard, p.awards, { totalRounds: state.round ? state.round.totalRounds : state.totalRounds });
@@ -4320,6 +4382,7 @@
   }
 
   socket.on(BT_EVENTS.HOST_ERROR, (p) => {
+    resetCloseRoomPending();
     toast(p.message || 'Erreur.', 'error');
     if (p.fatal) localStorage.removeItem('bt_host');
   });
@@ -5030,6 +5093,8 @@
   $('#end-game').onclick = () => { cancelAutoNext(); socket.emit(BT_EVENTS.HOST_END_GAME); };
   $('#cancel-game').onclick = cancelGame;
   $('#cancel-game-2').onclick = cancelGame;
+  const cancelLobbyBtn = $('#cancel-lobby');
+  if (cancelLobbyBtn) cancelLobbyBtn.onclick = cancelLobby;
   const replayGameBtn = $('#replay-game');
   if (replayGameBtn) replayGameBtn.onclick = replayLastQuiz;
   const homeGameBtn = $('#home-game');

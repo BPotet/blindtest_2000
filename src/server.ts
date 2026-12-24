@@ -253,6 +253,8 @@ interface SocketData {
   code?: string;
   playerId?: string;
   userId?: string;
+  /** Marqueur d'idempotence : ce socket vient de fermer définitivement une salle. */
+  closedRoom?: boolean;
 }
 
 export interface BuiltServer {
@@ -1362,6 +1364,7 @@ function wireSockets(
       room.hostSocketId = socket.id;
       data.role = 'host';
       data.code = room.code;
+      data.closedRoom = undefined;
       void socket.join(room.code);
       socket.emit(EVENTS.HOST_ROOM_CREATED, {
         code: room.code,
@@ -1392,6 +1395,7 @@ function wireSockets(
       room.hostSocketId = socket.id;
       data.role = 'host';
       data.code = room.code;
+      data.closedRoom = undefined;
       void socket.join(room.code);
       socket.emit(EVENTS.HOST_SNAPSHOT, {
         code: room.code,
@@ -1524,6 +1528,42 @@ function wireSockets(
       });
     });
 
+    // Ferme définitivement la salle (bouton « Annuler la partie » du lobby) :
+    // prévient joueurs + observateurs, invalide le code/QR et purge la salle.
+    // Idempotent : un double clic ou un événement tardif ne casse rien.
+    socket.on(EVENTS.HOST_CLOSE_ROOM, () => {
+      // Double clic / événement tardif après une fermeture déjà effectuée :
+      // silencieux et sans effet de bord (idempotent).
+      if (data.closedRoom) return;
+      if (data.role !== 'host' || !data.code) {
+        socket.emit(EVENTS.HOST_ERROR, { message: "Action réservée à l'hôte." });
+        return;
+      }
+      const code = data.code;
+      const room = roomManager.get(code);
+      if (!room) {
+        data.role = undefined;
+        data.code = undefined;
+        return;
+      }
+      clearRoundTimer(room.code);
+      const payload = {
+        code: room.code,
+        quizTitle: room.quiz.title,
+        reason: 'host_closed',
+        message: "L'hôte a annulé la partie.",
+      };
+      io.to(room.code).emit(EVENTS.ROOM_CLOSED, payload);
+      io.to(lobbyRoom(room.code)).emit(EVENTS.ROOM_CLOSED, payload);
+      roomManager.remove(room.code);
+      io.socketsLeave(room.code);
+      io.socketsLeave(lobbyRoom(room.code));
+      data.role = undefined;
+      data.code = undefined;
+      data.playerId = undefined;
+      data.closedRoom = true;
+    });
+
     // ---- Contrôles hôte : pause, reprise, passer, exclure ---------------
 
     socket.on(EVENTS.HOST_PAUSE_ROUND, () => {
@@ -1638,6 +1678,38 @@ function wireSockets(
         teamId: outcome.player.teamId ?? null,
         teamName: outcome.player.teamName ?? null,
       });
+      broadcastPlayers(io, room);
+    });
+
+    // Un joueur quitte volontairement la salle d'attente (lobby uniquement :
+    // en pleine partie, partir fausserait le score et le déroulé).
+    socket.on(EVENTS.PLAYER_LEAVE, () => {
+      if (data.role !== 'player' || !data.code || !data.playerId) {
+        socket.emit(EVENTS.PLAYER_LEFT, {});
+        return;
+      }
+      const room = roomManager.get(data.code);
+      if (!room) {
+        data.role = undefined;
+        data.code = undefined;
+        data.playerId = undefined;
+        socket.emit(EVENTS.PLAYER_LEFT, {});
+        return;
+      }
+      if (room.getState() !== 'lobby') {
+        socket.emit(EVENTS.PLAYER_ERROR, {
+          message: "Impossible de quitter la salle pendant une partie.",
+        });
+        return;
+      }
+      const code = room.code;
+      room.removePlayer(data.playerId);
+      data.role = undefined;
+      data.code = undefined;
+      data.playerId = undefined;
+      void socket.leave(code);
+      void socket.leave(lobbyRoom(code));
+      socket.emit(EVENTS.PLAYER_LEFT, { code });
       broadcastPlayers(io, room);
     });
 

@@ -118,10 +118,29 @@
     return m && m.answerMode === 'write';
   }
 
+  function setIdleStatus(message, cancelled) {
+    const status = $('#present-idle-status');
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle('present-idle-status--cancelled', !!cancelled);
+  }
+
   const handlers = {
-    idle() { show('present-idle'); },
+    idle() {
+      setIdleStatus("En attente de l'hôte…", false);
+      show('present-idle');
+    },
+
+    cancelled(m) {
+      setIdleStatus(
+        (m && m.message) || "L'hôte a annulé la partie. La salle est fermée.",
+        true,
+      );
+      show('present-idle');
+    },
 
     lobby(m) {
+      setIdleStatus("En attente de l'hôte…", false);
       mode = m.mode || 'solo';
       answerMode = m.answerMode === 'write' ? 'write' : 'qcm';
       show('present-lobby');

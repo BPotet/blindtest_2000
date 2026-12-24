@@ -9,11 +9,12 @@
     awaiting: false, mode: 'solo', answerMode: 'qcm', teamId: null, teamName: null,
     options: [], writeExpectation: null, myWritten: null,
     myVote: null, teamLocked: false, teamAnswerIndex: null, teamVoted: 0, streak: 0, paused: false,
-    autoNextTimer: null,
+    autoNextTimer: null, countdown: null, roomState: null,
     // Son sur le téléphone (si l'hôte l'a activé).
     playerAudio: false, ytReady: false, yt: null, audioVideoId: null, audioStart: 0, audioFallbackTimer: null,
     audioActive: false, audioError: false, audioToken: 0,
   };
+  let joinInfo = null; // infos de la salle (mode, équipes) une fois récupérées
 
   // --- Son sur le téléphone du joueur (lecteur YouTube caché, audio seul) ----
   // On tente la lecture AUTOMATIQUEMENT à chaque manche. Le bouton « Écouter »
@@ -452,6 +453,69 @@
     }
   }
 
+  function clearPlayerCountdown() {
+    if (state.countdown && typeof state.countdown.cancel === 'function') state.countdown.cancel();
+    state.countdown = null;
+  }
+
+  function syncLeaveButton() {
+    const btn = $('#wait-leave-btn');
+    if (!btn) return;
+    btn.hidden = !(state.playerId && state.roomState === 'lobby');
+    btn.disabled = false;
+  }
+
+  // Nettoie toute la session joueur (minuteurs, audio, décompte, stockage) et
+  // revient à l'écran de connexion avec un message éventuel. Utilisé quand
+  // l'hôte ferme la salle, quand le joueur quitte le lobby ou est exclu.
+  function resetPlayerSession(opts) {
+    const o = opts || {};
+    clearAutoNext();
+    clearPlayerCountdown();
+    stopTimer();
+    stopAudio();
+    state.awaiting = false;
+    state.answered = false;
+    state.paused = false;
+    state.teamLocked = false;
+    state.teamAnswerIndex = null;
+    state.teamVoted = 0;
+    state.streak = 0;
+    state.myVote = null;
+    state.myWritten = null;
+    state.options = [];
+    state.teamId = null;
+    state.teamName = null;
+    state.roomState = null;
+    state.playerId = null;
+    state.code = null;
+    state.pseudo = null;
+    resetQuestionVisuals();
+    localStorage.removeItem('bt_player');
+    joinInfo = null;
+    const teamSection = $('#team-section');
+    if (teamSection) teamSection.style.display = 'none';
+    const chips = $('#team-chips');
+    if (chips) chips.innerHTML = '';
+    const waitLeave = $('#wait-leave-btn');
+    if (waitLeave) { waitLeave.hidden = true; waitLeave.disabled = false; }
+    const codeInput = $('#join-code');
+    if (codeInput) codeInput.value = '';
+    const pseudoInput = $('#join-pseudo');
+    if (pseudoInput) pseudoInput.value = '';
+    const newTeam = $('#new-team');
+    if (newTeam) newTeam.value = '';
+    $('#code-error').textContent = o.message || '';
+    $('#pseudo-error').textContent = '';
+    $('#team-error').textContent = '';
+    show('screen-join');
+    if (o.toast) toast(o.toast, o.toastType);
+    if (o.focus !== false) {
+      const codeEl = $('#join-code');
+      if (codeEl) codeEl.focus();
+    }
+  }
+
   // Pré-remplissage du code depuis l'URL (QR code -> /join?code=XXXXX).
   const params = new URLSearchParams(location.search);
   const codeFromUrl = (params.get('code') || '').toUpperCase();
@@ -590,6 +654,8 @@
 
   function enterQuestion(pr, remainingSeconds) {
     clearAutoNext();
+    clearPlayerCountdown();
+    state.awaiting = false;
     state.paused = false;
     state.answered = false;
     state.lastChoice = null;
@@ -664,6 +730,7 @@
   socket.on(BT_EVENTS.PLAYER_JOINED, (p) => {
     state.playerId = p.playerId;
     state.code = p.code;
+    state.roomState = p.state || 'lobby';
     state.mode = p.mode || 'solo';
     state.answerMode = p.answerMode || state.answerMode || 'qcm';
     state.teamId = p.teamId || null;
@@ -675,6 +742,7 @@
     $('#wait-pseudo').textContent = state.pseudo;
     $('#wait-avatar').textContent = avatarInitial(state.pseudo);
     $('#wait-status').textContent = 'En attente du démarrage par l\'hôte…';
+    syncLeaveButton();
     $('#wait-quiz').textContent =
       (p.quizTitle ? `Quiz : ${p.quizTitle}` : '') + (state.teamName ? ` · 👥 ${state.teamName}` : '')
       + (state.answerMode === 'write' ? ' · ✍️ réponses écrites' : '')
@@ -684,11 +752,13 @@
   socket.on(BT_EVENTS.PLAYER_SNAPSHOT, (p) => {
     state.playerId = p.playerId;
     state.code = p.code;
+    state.roomState = p.state || 'lobby';
     state.mode = p.mode || 'solo';
     state.answerMode = p.answerMode || state.answerMode || 'qcm';
     state.teamId = p.teamId || null;
     state.teamName = p.teamName || null;
     state.playerAudio = !!p.playerAudio;
+    syncLeaveButton();
     if (p.state === 'playing' && p.publicRound) {
       enterQuestion(p.publicRound, p.remainingSeconds);
       if (p.alreadyAnswered) lockOptions('Réponse déjà envoyée ✓ En attente des autres…');
@@ -714,12 +784,14 @@
       $('#wait-quiz').textContent = 'Manche terminée';
       $('#wait-status').textContent = 'En attente de la manche suivante…';
     } else {
+      state.roomState = 'lobby';
       show('screen-wait');
       $('#wait-pseudo').textContent = state.pseudo || '';
       $('#wait-avatar').textContent = avatarInitial(state.pseudo);
       $('#wait-status').textContent = 'En attente du démarrage par l\'hôte…';
       $('#wait-quiz').textContent = p.quizTitle ? `Quiz : ${p.quizTitle}` : '';
     }
+    syncLeaveButton();
   });
 
   // La manche se prépare (la vidéo charge chez l'hôte) : on patiente, pas de
@@ -730,8 +802,11 @@
 
   socket.on(BT_EVENTS.PLAYER_ROUND_LOADING, (p) => {
     clearAutoNext();
+    clearPlayerCountdown();
     stopAudio();
     stopTimer();
+    state.roomState = 'playing';
+    syncLeaveButton();
     state.answered = false;
     state.lastChoice = null;
     state.awaiting = true;
@@ -749,8 +824,12 @@
   // Décompte « 3·2·1 » synchronisé, puis on attend le vrai départ de l'extrait.
   socket.on(BT_EVENTS.PLAYER_COUNTDOWN, () => {
     clearAutoNext();
+    clearPlayerCountdown();
+    state.roomState = 'playing';
+    syncLeaveButton();
     state.awaiting = true;
-    window.App.playCountdown(3, () => {
+    state.countdown = window.App.playCountdown(3, () => {
+      state.countdown = null;
       // Si la manche s'est déjà ouverte pendant le décompte, ne rien écraser.
       if (!state.awaiting) return;
       show('screen-question');
@@ -766,6 +845,8 @@
 
   socket.on(BT_EVENTS.PLAYER_ROUND_STARTED, (p) => {
     if (p && p.answerMode) state.answerMode = p.answerMode;
+    state.roomState = 'playing';
+    syncLeaveButton();
     enterQuestion(p.publicRound);
   });
 
@@ -799,6 +880,8 @@
   socket.on(BT_EVENTS.ROUND_SKIPPED, (p) => {
     stopTimer();
     stopAudio();
+    state.roomState = 'roundResult';
+    syncLeaveButton();
     state.paused = false;
     show('screen-feedback');
     $('#feedback-banner').className = 'result-banner';
@@ -823,8 +906,11 @@
   // Partie annulée par l'hôte : on revient à l'écran d'attente.
   socket.on(BT_EVENTS.GAME_CANCELLED, () => {
     clearAutoNext();
+    clearPlayerCountdown();
     stopAudio();
     stopTimer();
+    state.roomState = 'lobby';
+    state.awaiting = false;
     state.answered = false;
     state.paused = false;
     state.teamLocked = false;
@@ -834,14 +920,23 @@
     $('#wait-avatar').textContent = avatarInitial(state.pseudo);
     $('#wait-status').textContent = 'En attente du démarrage par l\'hôte…';
     $('#wait-quiz').textContent = 'Partie annulée par l\'hôte' + (state.teamName ? ` · 👥 ${state.teamName}` : '');
+    syncLeaveButton();
+  });
+
+  // Salle fermée définitivement par l'hôte : retour honnête à l'accueil joueur.
+  socket.on(BT_EVENTS.ROOM_CLOSED, (p) => {
+    resetPlayerSession({
+      message: (p && p.message) || "L'hôte a annulé la partie.",
+    });
+  });
+
+  // Le joueur a quitté volontairement la salle d'attente.
+  socket.on(BT_EVENTS.PLAYER_LEFT, () => {
+    resetPlayerSession({ toast: "Tu as quitté la salle d'attente." });
   });
 
   socket.on(BT_EVENTS.PLAYER_KICKED, () => {
-    localStorage.removeItem('bt_player');
-    stopTimer();
-    stopAudio();
-    show('screen-join');
-    $('#code-error').textContent = "Tu as été exclu de la partie par l'hôte.";
+    resetPlayerSession({ message: "Tu as été exclu de la partie par l'hôte." });
   });
 
   socket.on(BT_EVENTS.PLAYER_ANSWER_REJECTED, (p) => toast(p.reason || 'Réponse refusée.', 'error'));
@@ -900,6 +995,8 @@
   socket.on(BT_EVENTS.ROUND_RESULT, (p) => {
     stopTimer();
     stopAudio();
+    state.roomState = 'roundResult';
+    syncLeaveButton();
     if (p && p.answerMode) state.answerMode = p.answerMode;
     const mine = state.playerId ? p.results[state.playerId] : null;
     window.App.Sound[mine && mine.correct ? 'correct' : 'wrong']();
@@ -996,15 +1093,19 @@
     $('#q-status').textContent = '⏱️ Temps écoulé — en attente de la révélation…';
   });
 
-  socket.on(BT_EVENTS.GAME_ENDED, (p) => showFinal(p.leaderboard, p.awards));
+  socket.on(BT_EVENTS.GAME_ENDED, (p) => {
+    state.roomState = 'ended';
+    syncLeaveButton();
+    showFinal(p.leaderboard, p.awards);
+  });
 
   socket.on(BT_EVENTS.PLAYER_ERROR, (p) => {
     if (p.fatal) {
-      localStorage.removeItem('bt_player');
-      show('screen-join');
-      $('#code-error').textContent = p.message || 'Erreur.';
+      resetPlayerSession({ message: p.message || 'Erreur.' });
     } else {
       toast(p.message || 'Erreur.', 'error');
+      // Si la partie a démarré entre-temps, masque le bouton Quitter ; sinon le réactive.
+      syncLeaveButton();
     }
   });
 
@@ -1055,8 +1156,6 @@
   }
 
   // --- Connexion ----------------------------------------------------------
-  let joinInfo = null; // infos de la salle (mode, équipes) une fois récupérées
-
   function renderTeamPicker(teams) {
     const box = $('#team-chips');
     // Conserve la sélection courante lors d'une MAJ en direct (nouvelles équipes).
@@ -1179,6 +1278,25 @@
     });
   }
   $('#join-btn').onclick = doJoin;
+  const waitLeaveBtn = $('#wait-leave-btn');
+  if (waitLeaveBtn) {
+    waitLeaveBtn.onclick = () => {
+      if (!state.playerId || state.roomState !== 'lobby' || waitLeaveBtn.disabled) return;
+      window.App.confirmDialog({
+        title: "Quitter la salle d'attente ?",
+        message: "Tu ne seras plus dans la partie. Tu pourras rejoindre une autre salle avec un nouveau code.",
+        confirmLabel: 'Quitter la salle',
+        cancelLabel: "Rester dans la salle",
+        danger: true,
+      }).then((confirmed) => {
+        if (!confirmed) return;
+        if (!state.playerId || state.roomState !== 'lobby') return;
+        const btn = $('#wait-leave-btn');
+        if (btn) btn.disabled = true;
+        socket.emit(BT_EVENTS.PLAYER_LEAVE);
+      });
+    };
+  }
   $('#new-team').addEventListener('input', () => {
     $$('#team-chips .team-chip').forEach((c) => {
       c.classList.remove('selected');
