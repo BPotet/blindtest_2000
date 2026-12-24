@@ -620,7 +620,14 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
 .yt-wrap { position: relative; border-radius: var(--radius); overflow: hidden; background: #000; aspect-ratio: 16 / 9; }
 .yt-wrap iframe, .yt-wrap > div { position: absolute; inset: 0; width: 100%; height: 100%; }
 .progress { height: 10px; background: var(--surface-2); border-radius: 999px; overflow: hidden; margin: 16px 0; }
-.progress__bar { height: 100%; width: 100%; background: linear-gradient(90deg, var(--accent-2), var(--brand-end)); transition: width 0.25s linear; }
+.progress__bar {
+  height: 100%; width: 100%;
+  background: linear-gradient(90deg, var(--accent-2), var(--brand-end));
+  transform-origin: left center;
+  transform: scaleX(1);
+  transition: transform 0.25s linear;
+  will-change: transform;
+}
 /* Dernières secondes : la barre passe en ambre comme le minuteur. */
 .progress--warn .progress__bar { background: var(--warning-text); }
 
@@ -870,9 +877,10 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
 .reveal-thumb--sm { width: min(220px, 60%); margin-bottom: 10px; }
 
 /* Indice visuel (image) affiché pendant une manche « image ».
-   Indice progressif en deux couches : un calque flou statique (rasterisé une
-   seule fois) sous l'image nette dont l'opacité est animée par le compositeur
-   (pas de repeint du filtre flou à chaque frame, coûteux sur mobile). */
+   Indice progressif en deux couches : un calque flou statique pré-flouté dans
+   un canvas basse résolution (rasterisé une seule fois, pas de `filter: blur`
+   plein format à l'exécution) sous l'image nette dont l'opacité est animée par
+   le compositeur (pas de repeint du filtre flou à chaque frame). */
 .round-media-img {
   position: relative;
   display: block; max-width: 100%; max-height: 44vh; margin: 0 auto 12px;
@@ -893,7 +901,6 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
 .clue-layer--blur {
   position: absolute; inset: 0; z-index: 0;
   width: 100%; height: 100%;
-  filter: blur(20px);
   pointer-events: none;
   user-select: none;
 }

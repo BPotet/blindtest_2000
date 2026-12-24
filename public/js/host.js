@@ -545,7 +545,7 @@
     }
     const bar = $('#round-bar');
     if (bar) {
-      bar.style.width = '100%';
+      bar.style.transform = 'scaleX(1)';
       const wrap = bar.closest('.progress');
       if (wrap) wrap.classList.remove('progress--warn');
     }
@@ -650,7 +650,7 @@
     if (audio) { try { audio.pause(); } catch (_) {} }
     $('#round-timer').textContent = '⏱️';
     $('#round-timer').classList.remove('timer--low');
-    $('#round-bar').style.width = '0%';
+    $('#round-bar').style.transform = 'scaleX(0)';
     const barWrap = $('#round-bar').closest('.progress');
     if (barWrap) barWrap.classList.remove('progress--warn');
     const lowEl = $('#round-low');
@@ -729,7 +729,7 @@
     const low = t > 0 && t <= 5;
     timerEl.textContent = t;
     timerEl.classList.toggle('timer--low', low);
-    $('#round-bar').style.width = `${Math.max(0, (remaining / total) * 100)}%`;
+    window.App.setProgressBar($('#round-bar'), remaining, total);
     const barWrap = $('#round-bar').closest('.progress');
     if (barWrap) barWrap.classList.toggle('progress--warn', low);
     const lowEl = $('#round-low');

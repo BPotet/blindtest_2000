@@ -280,7 +280,7 @@
     }
     const bar = $('#q-bar');
     if (bar) {
-      bar.style.width = `${Math.max(0, (remaining / total) * 100)}%`;
+      window.App.setProgressBar(bar, remaining, total);
       const wrap = bar.closest('.progress');
       if (wrap) wrap.classList.toggle('progress--warn', secs > 0 && secs <= 5);
     }
@@ -309,7 +309,7 @@
     }
     const bar = $('#q-bar');
     if (bar) {
-      bar.style.width = '0%';
+      bar.style.transform = 'scaleX(0)';
       const barWrap = bar.closest('.progress');
       if (barWrap) barWrap.classList.remove('progress--warn');
     }
@@ -521,7 +521,7 @@
       show('screen-question');
       resetQuestionVisuals();
       $('#q-timer').textContent = '…';
-      $('#q-bar').style.width = '100%';
+      $('#q-bar').style.transform = 'scaleX(1)';
       $('#q-text').textContent = '🎵 Prépare-toi…';
       $('#q-options').innerHTML = '';
       $('#q-status').textContent = "L'extrait va démarrer…";
@@ -561,7 +561,7 @@
     resetQuestionVisuals();
     $('#q-progress').textContent = `Manche ${p.roundIndex + 1} / ${p.totalRounds}`;
     $('#q-timer').textContent = '…';
-    $('#q-bar').style.width = '100%';
+    $('#q-bar').style.transform = 'scaleX(1)';
     $('#q-text').textContent = '🎵 Prépare-toi…';
     $('#q-options').innerHTML = '';
     $('#q-status').textContent = "L'extrait va démarrer…";
@@ -577,7 +577,7 @@
       show('screen-question');
       resetQuestionVisuals();
       $('#q-timer').textContent = '…';
-      $('#q-bar').style.width = '100%';
+      $('#q-bar').style.transform = 'scaleX(1)';
       $('#q-text').textContent = '🎧 Écoute !';
       $('#q-options').innerHTML = '';
       $('#q-status').textContent = 'Prépare ta réponse…';
@@ -764,6 +764,12 @@
     // Le minuteur local peut être stoppé juste avant son tick à 0 : on force
     // l'indice visuel à son état net (0 restant) pour ne pas le figer flou.
     window.App.applyClueBlur($('#q-image'), 0, 1);
+    const bar = $('#q-bar');
+    if (bar) {
+      bar.style.transform = 'scaleX(0)';
+      const wrap = bar.closest('.progress');
+      if (wrap) wrap.classList.remove('progress--warn');
+    }
     $$('#q-options .option').forEach((b) => { b.disabled = true; });
     const lockBtn = $('#team-lock-btn');
     if (lockBtn) lockBtn.disabled = true;

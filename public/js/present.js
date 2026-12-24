@@ -96,7 +96,7 @@
     timerEl.textContent = t;
     timerEl.classList.toggle('timer--low', low);
     const bar = $('#p-round-bar');
-    if (total > 0) bar.style.width = `${Math.max(0, (t / total) * 100)}%`;
+    if (total > 0) window.App.setProgressBar(bar, t, total);
     const barWrap = bar.closest('.progress');
     if (barWrap) barWrap.classList.toggle('progress--warn', low);
     const lowEl = $('#p-round-low');
@@ -140,7 +140,7 @@
       $('#p-round-question').textContent = m.question || '';
       $('#p-answer-count').textContent = `0 / ${m.playerCount}`;
       resetLowTimer();
-      $('#p-round-bar').style.width = '100%';
+      $('#p-round-bar').style.transform = 'scaleX(1)';
       lastRoundIndex = m.roundIndex;
       lastTotalRounds = m.totalRounds;
       lastRoundOptions = m.options || [];
@@ -179,7 +179,7 @@
       if (barWrap) barWrap.classList.remove('progress--warn');
       const lowEl = $('#p-round-low');
       if (lowEl) lowEl.hidden = true;
-      $('#p-round-bar').style.width = '0%';
+      $('#p-round-bar').style.transform = 'scaleX(0)';
       $('#p-audio-label').textContent = '⏱ Temps écoulé — en attente de la révélation…';
       setRoundState('Temps écoulé', 'warn');
     },

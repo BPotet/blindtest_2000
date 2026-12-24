@@ -246,9 +246,15 @@
   // Indice progressif en deux couches : un calque flou statique sous l'image
   // nette dont l'opacité progresse au fil du minuteur. Animer `filter: blur()`
   // à chaque frame repeint toute l'image (très coûteux sur mobile, surtout en
-  // DPR élevé) ; l'opacité est animée par le compositeur. Un repli `filter`
-  // reste disponible si le balisage ne porte pas les deux couches.
+  // DPR élevé) ; l'opacité est animée par le compositeur. Le calque flou est
+  // pré-flouté une seule fois dans un <canvas> basse résolution (dessiné avec
+  // `ctx.filter`), ce qui évite de rastériser un `filter: blur(20px)` plein
+  // format sur grand écran PC. Un repli `filter` statique reste disponible si
+  // le canvas ou `ctx.filter` ne sont pas supportés, et un repli mono-couche
+  // si le balisage ne porte pas les deux couches.
   const CLUE_MAX_BLUR = 20;
+  const CLUE_BLUR_MAX_EDGE = 512;
+  const clueLoadTokens = new WeakMap();
 
   function clueRatio(remaining, total) {
     const t = Number(total);
@@ -268,8 +274,10 @@
 
   function clueBlurLayer(img) {
     const frame = clueFrame(img);
-    return frame && typeof frame.querySelector === 'function'
-      ? frame.querySelector('.clue-layer--blur') : null;
+    if (!frame || typeof frame.querySelector !== 'function') return null;
+    // Repli mono-couche activé après un échec du canvas : on ignore le calque.
+    if (frame.dataset && frame.dataset.clueFallback === '1') return null;
+    return frame.querySelector('.clue-layer--blur');
   }
 
   function prefersReducedMotion() {
@@ -280,34 +288,134 @@
     }
   }
 
+  function clueCanvasContext(blur) {
+    if (!blur || typeof blur.getContext !== 'function') return null;
+    try {
+      return blur.getContext('2d') || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function canvasFilterSupported(ctx) {
+    if (!ctx || !('filter' in ctx)) return false;
+    try {
+      ctx.filter = 'blur(1px)';
+      const ok = ctx.filter === 'blur(1px)';
+      ctx.filter = 'none';
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function resetClueLayer(blur) {
+    if (!blur) return;
+    if (typeof blur.getContext === 'function') {
+      try {
+        if (blur.width > 1 || blur.height > 1) {
+          const ctx = blur.getContext('2d');
+          if (ctx) ctx.clearRect(0, 0, blur.width, blur.height);
+        }
+      } catch (_) { /* canvas indispo */ }
+      // Dimension 1×1 : aucun pixel de l'ancienne manche ne subsiste ; le CSS
+      // étire le canvas sur tout le cadre une fois la nouvelle image dessinée.
+      blur.width = 1;
+      blur.height = 1;
+      blur.hidden = false;
+    } else {
+      blur.removeAttribute('src');
+    }
+    if (blur.style) blur.style.filter = '';
+  }
+
+  function useSingleClueLayer(img, frame, blur) {
+    if (frame && frame.dataset) frame.dataset.clueFallback = '1';
+    if (blur) {
+      blur.hidden = true;
+      if (blur.style) blur.style.filter = '';
+    }
+    img.style.opacity = '';
+    img.style.transitionDuration = '';
+    img.style.filter = `blur(${CLUE_MAX_BLUR}px)`;
+  }
+
+  // Dessine l'image chargée dans le canvas flou au format basse résolution
+  // (bord le plus long ≤ 512 px), avec un rayon de flou mis à l'échelle pour
+  // rendre le même `blur(20px)` CSS à l'écran une fois le canvas étiré.
+  function drawClueBlur(img, blur) {
+    const ctx = clueCanvasContext(blur);
+    if (!ctx) return false;
+    const nw = Number(img.naturalWidth) || 0;
+    const nh = Number(img.naturalHeight) || 0;
+    if (!(nw > 0) || !(nh > 0)) return false;
+    let rect = { width: 0, height: 0 };
+    try {
+      if (typeof img.getBoundingClientRect === 'function') rect = img.getBoundingClientRect();
+    } catch (_) { /* layout indispo */ }
+    const dispW = rect.width > 0 ? rect.width : Math.min(nw, CLUE_BLUR_MAX_EDGE);
+    const dispH = rect.height > 0 ? rect.height : (dispW * nh) / nw;
+    const scale = Math.min(1, CLUE_BLUR_MAX_EDGE / dispW);
+    const cw = Math.max(1, Math.round(dispW * scale));
+    const ch = Math.max(1, Math.round(dispH * scale));
+    try {
+      blur.width = cw;
+      blur.height = ch;
+      ctx.clearRect(0, 0, cw, ch);
+      if (canvasFilterSupported(ctx)) {
+        ctx.filter = `blur(${(CLUE_MAX_BLUR * scale).toFixed(2)}px)`;
+        ctx.drawImage(img, 0, 0, cw, ch);
+        ctx.filter = 'none';
+        blur.style.filter = '';
+      } else {
+        // Canvas sans `ctx.filter` : flou CSS statique sur le canvas basse
+        // résolution (jamais animé, contrairement à l'ancien filtre plein format).
+        ctx.drawImage(img, 0, 0, cw, ch);
+        blur.style.filter = `blur(${CLUE_MAX_BLUR}px)`;
+      }
+      blur.hidden = false;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function showClueImage(img, url, onError) {
     if (!img) return;
     const frame = clueFrame(img);
     const blur = clueBlurLayer(img);
+    const layered = !!(frame && blur && clueCanvasContext(blur));
+    const token = (clueLoadTokens.get(img) || 0) + 1;
+    clueLoadTokens.set(img, token);
     const fail = () => {
+      if (clueLoadTokens.get(img) !== token) return;
       img.onerror = null;
-      if (blur) blur.onerror = null;
+      img.onload = null;
       img.hidden = true;
       if (frame) frame.hidden = true;
       img.removeAttribute('src');
-      if (blur) blur.removeAttribute('src');
+      resetClueLayer(blur);
       if (typeof onError === 'function') onError();
     };
     img.onerror = fail;
-    if (blur) blur.onerror = fail;
+    img.onload = () => {
+      if (clueLoadTokens.get(img) !== token) return;
+      if (!layered) return;
+      if (!drawClueBlur(img, blur)) {
+        useSingleClueLayer(img, frame, blur);
+      }
+    };
     if (frame) frame.hidden = false;
     img.hidden = false;
     img.style.filter = '';
-    if (frame && blur) {
+    if (layered) {
       // État initial (flou max) : la couche nette est masquée sans transition.
       img.style.opacity = '0';
       img.style.transitionDuration = '0s';
-      blur.src = url;
+      resetClueLayer(blur);
     } else {
-      // Repli sans les deux couches : flou direct sur l'image.
-      img.style.opacity = '';
-      img.style.transitionDuration = '';
-      img.style.filter = `blur(${CLUE_MAX_BLUR}px)`;
+      // Repli sans les deux couches exploitables : flou direct sur l'image.
+      useSingleClueLayer(img, frame, blur);
     }
     img.src = url;
   }
@@ -315,15 +423,18 @@
   function clearClueImage(img) {
     if (!img) return;
     const frame = clueFrame(img);
-    const blur = clueBlurLayer(img);
+    const blur = clueBlurLayer(img) || (frame && typeof frame.querySelector === 'function'
+      ? frame.querySelector('.clue-layer--blur') : null);
+    clueLoadTokens.set(img, (clueLoadTokens.get(img) || 0) + 1);
     img.onerror = null;
-    if (blur) {
-      blur.onerror = null;
-      blur.removeAttribute('src');
-    }
+    img.onload = null;
+    if (blur) resetClueLayer(blur);
     img.removeAttribute('src');
     img.hidden = true;
-    if (frame) frame.hidden = true;
+    if (frame) {
+      frame.hidden = true;
+      if (frame.dataset) delete frame.dataset.clueFallback;
+    }
     img.style.opacity = '';
     img.style.transitionDuration = '';
     img.style.filter = '';
@@ -341,6 +452,22 @@
       return;
     }
     img.style.filter = blurPx > 0 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
+  }
+
+  // --- Barres de progression -----------------------------------------------
+  // La barre est animée par `transform: scaleX(...)` (propriété compositeur)
+  // plutôt que `width` : chaque tick du minuteur ne déclenche plus de layout,
+  // de paint ni de raster de la grande image/du calque flou sur PC.
+  function progressScale(remaining, total) {
+    const t = Number(total);
+    const r = Number(remaining);
+    if (!(t > 0) || !Number.isFinite(r)) return 0;
+    return Math.max(0, Math.min(1, r / t));
+  }
+
+  function setProgressBar(bar, remaining, total) {
+    if (!bar) return;
+    bar.style.transform = `scaleX(${progressScale(remaining, total).toFixed(4)})`;
   }
 
   // --- Thème clair / sombre (persisté, partagé par toutes les pages) ------
@@ -375,5 +502,6 @@
     $, $$, show, escapeHtml, OPTION_SHAPES, toast, renderLeaderboard, renderDistribution,
     Sound, playCountdown, confetti, renderPodium, renderAwards, toggleTheme,
     clueProgress, showClueImage, clearClueImage, applyClueBlur,
+    progressScale, setProgressBar,
   };
 })();
