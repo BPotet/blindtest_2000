@@ -11,14 +11,93 @@ import type { PreviewProvider, PreviewSearchResult, Quiz, Round } from '../types
 
 export const PREVIEW_MAX_DURATION_SECONDS = 30;
 
+export interface PreviewProviderErrorInfo {
+  provider: PreviewProvider | 'auto';
+  httpStatus?: number;
+  providerCode?: string | number;
+  retryable?: boolean;
+  message?: string;
+}
+
+export interface PreviewUnavailableErrorDetails {
+  provider?: PreviewProvider | 'auto';
+  httpStatus?: number;
+  providerCode?: string | number;
+  retryable?: boolean;
+  providerErrors?: PreviewProviderErrorInfo[];
+}
+
 export class PreviewUnavailableError extends Error {
-  constructor(message = 'Aucun extrait disponible pour cette recherche.') {
+  readonly provider?: PreviewProvider | 'auto';
+  readonly httpStatus?: number;
+  readonly providerCode?: string | number;
+  readonly retryable?: boolean;
+  readonly providerErrors?: PreviewProviderErrorInfo[];
+
+  constructor(
+    message = 'Aucun extrait disponible pour cette recherche.',
+    details: PreviewUnavailableErrorDetails = {},
+  ) {
     super(message);
     this.name = 'PreviewUnavailableError';
+    if (details.provider !== undefined) this.provider = details.provider;
+    if (details.httpStatus !== undefined) this.httpStatus = details.httpStatus;
+    if (details.providerCode !== undefined) this.providerCode = details.providerCode;
+    if (details.retryable !== undefined) this.retryable = details.retryable;
+    if (details.providerErrors !== undefined) this.providerErrors = details.providerErrors;
+  }
+}
+
+class PreviewProviderRequestError extends Error {
+  readonly provider: PreviewProvider;
+  readonly httpStatus?: number;
+  readonly providerCode?: string | number;
+  readonly retryable: boolean;
+  readonly quota: boolean;
+  readonly retryAfterMs?: number;
+  readonly cause?: unknown;
+
+  constructor(
+    provider: PreviewProvider,
+    message: string,
+    opts: {
+      httpStatus?: number;
+      providerCode?: string | number;
+      retryable?: boolean;
+      quota?: boolean;
+      retryAfterMs?: number;
+      cause?: unknown;
+    } = {},
+  ) {
+    super(message);
+    this.name = 'PreviewProviderRequestError';
+    this.provider = provider;
+    if (opts.httpStatus !== undefined) this.httpStatus = opts.httpStatus;
+    if (opts.providerCode !== undefined) this.providerCode = opts.providerCode;
+    this.retryable = opts.retryable ?? false;
+    this.quota = opts.quota ?? false;
+    if (opts.retryAfterMs !== undefined) this.retryAfterMs = opts.retryAfterMs;
+    if (opts.cause !== undefined) this.cause = opts.cause;
   }
 }
 
 type FetchLike = typeof fetch;
+
+export interface PreviewSearchOptions {
+  /** Force un fournisseur précis, sans interroger l'autre. */
+  provider?: PreviewProvider;
+  /**
+   * Recherche éditeur : interroge iTunes et Deezer (en parallèle) puis fusionne
+   * et reclasse les résultats des deux catalogues, même si iTunes a répondu.
+   */
+  includeDeezer?: boolean;
+  /**
+   * Requête Deezer structurée (`track:"…" artist:"…"`), utilisée seulement en
+   * complément quand la recherche libre Deezer ne renvoie aucun résultat
+   * exploitable. Les deux formes ne sont pas équivalentes selon les titres.
+   */
+  deezerStructuredQuery?: string;
+}
 
 export interface PreviewServiceOptions {
   fetchFn?: FetchLike;
@@ -29,6 +108,12 @@ export interface PreviewServiceOptions {
   country?: string;
   /** Nombre maximum de résultats renvoyés par la recherche. */
   maxResults?: number;
+  /** Backoff (ms) pour les retries HTTP 5xx/réseau (longueur = nombre de retries). */
+  retryDelaysMs?: number[];
+  /** Backoff (ms) pour les retries quota/429 Deezer (longueur = nombre de retries). */
+  quotaRetryDelaysMs?: number[];
+  /** Espacement minimal entre deux départs de requêtes Deezer (régulation anti-burst). */
+  deezerMinIntervalMs?: number;
 }
 
 interface CacheEntry {
@@ -76,6 +161,87 @@ export function normalizePreviewText(value: string): string {
 
 function tokenize(value: string): string[] {
   return normalizePreviewText(value).split(' ').filter(Boolean);
+}
+
+// Mots-outils ignorés pour juger si les résultats iTunes couvrent la requête.
+// « To the Hellfire Lorna Shore » ne contient ainsi que 3 tokens significatifs
+// (hellfire, lorna, shore) : une cover « To the Hellfire » n'en couvre qu'un.
+const QUERY_STOPWORDS = new Set([
+  'a',
+  'an',
+  'and',
+  'avec',
+  'dans',
+  'de',
+  'des',
+  'du',
+  'en',
+  'et',
+  'feat',
+  'featuring',
+  'ft',
+  'in',
+  'la',
+  'le',
+  'les',
+  'of',
+  'on',
+  'par',
+  'pour',
+  'sur',
+  'the',
+  'to',
+  'un',
+  'une',
+  'with',
+]);
+
+function significantQueryTokens(query: string): string[] {
+  return tokenize(query).filter(
+    (token) => !QUERY_STOPWORDS.has(token) && (token.length > 1 || /\d/.test(token)),
+  );
+}
+
+/**
+ * Part des tokens significatifs de la requête couverts par le meilleur
+ * résultat (titre + artiste + album). Sert à détecter les résultats iTunes
+ * non vides mais hors sujet (covers d'un autre artiste) qui bloquaient sinon
+ * le repli Deezer.
+ */
+export function previewQueryCoverage(
+  query: string,
+  results: Array<Pick<PreviewSearchResult, 'title' | 'artist' | 'album'>>,
+): number {
+  const queryTokens = significantQueryTokens(query);
+  if (queryTokens.length === 0) return 1;
+  let best = 0;
+  for (const item of results.slice(0, 8)) {
+    const haystack = tokenize(`${item.title} ${item.artist} ${item.album ?? ''}`);
+    if (haystack.length === 0) continue;
+    const haystackSet = new Set(haystack);
+    const matched = queryTokens.filter(
+      (token) =>
+        haystackSet.has(token) ||
+        haystack.some((candidate) => candidate.startsWith(token) || token.startsWith(candidate)),
+    ).length;
+    best = Math.max(best, matched / queryTokens.length);
+  }
+  return best;
+}
+
+export const PREVIEW_STRONG_COVERAGE_THRESHOLD = 0.75;
+
+function hasStrongQueryCoverage(query: string, results: PreviewSearchResult[]): boolean {
+  return results.length > 0 && previewQueryCoverage(query, results) >= PREVIEW_STRONG_COVERAGE_THRESHOLD;
+}
+
+function parseRetryAfter(value: string | null | undefined): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const date = Date.parse(trimmed);
+  if (Number.isFinite(date)) return Math.max(0, date - Date.now());
+  return undefined;
 }
 
 function shouldFilterDerivative(query: string, item: RawItem): boolean {
@@ -253,10 +419,15 @@ export class PreviewService {
   private readonly cacheTtlMs: number;
   private readonly country: string;
   private readonly maxResults: number;
+  private readonly retryDelaysMs: number[];
+  private readonly quotaRetryDelaysMs: number[];
+  private readonly deezerMinIntervalMs: number;
   private readonly searchCache = new Map<string, CacheEntry>();
   private readonly resolveCache = new Map<string, { expiresAt: number; result: PreviewSearchResult }>();
   private readonly contributorCache = new Map<string, { expiresAt: number; names: string[] }>();
   private readonly inflight = new Map<string, Promise<PreviewSearchResult[]>>();
+  private deezerNextSlotAt = 0;
+  private deezerCooldownUntil = 0;
 
   constructor(opts: PreviewServiceOptions = {}) {
     this.fetchFn = opts.fetchFn ?? fetch;
@@ -265,26 +436,138 @@ export class PreviewService {
     this.cacheTtlMs = opts.cacheTtlMs ?? 5 * 60 * 1000;
     this.country = (opts.country ?? process.env.PREVIEW_COUNTRY ?? 'fr').toLowerCase();
     this.maxResults = opts.maxResults ?? 8;
+    this.retryDelaysMs = opts.retryDelaysMs ?? [75, 200];
+    this.quotaRetryDelaysMs = opts.quotaRetryDelaysMs ?? [400, 1200];
+    this.deezerMinIntervalMs = Math.max(0, opts.deezerMinIntervalMs ?? 100);
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref?.();
+    });
+  }
+
+  private wrapProviderError(provider: PreviewProvider, err: unknown): PreviewProviderRequestError {
+    if (err instanceof PreviewProviderRequestError) return err;
+    const raw =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'délai dépassé'
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    return new PreviewProviderRequestError(provider, `${provider}: ${raw}`, {
+      retryable: true,
+      cause: err,
+    });
+  }
+
+  /** Réserve un créneau Deezer espacé (et hors cooldown quota) dans le budget global. */
+  private async waitForDeezerSlot(deadline: number): Promise<void> {
+    const now = Date.now();
+    const startAt = Math.max(now, this.deezerNextSlotAt, this.deezerCooldownUntil);
+    if (startAt > deadline) {
+      throw new PreviewProviderRequestError('deezer', 'deezer: délai de régulation dépassé', {
+        retryable: false,
+      });
+    }
+    this.deezerNextSlotAt = startAt + this.deezerMinIntervalMs;
+    const wait = startAt - now;
+    if (wait > 0) await this.sleep(wait);
   }
 
   private async fetchJson(url: string, label: string): Promise<unknown> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    timer.unref?.();
-    try {
-      const response = await this.fetchFn(url, {
-        headers: { accept: 'application/json' },
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error(`${label} HTTP ${response.status}`);
-      const json = (await response.json()) as Record<string, unknown>;
-      if (json && typeof json === 'object' && 'error' in json && json.error) {
-        const err = json.error as { message?: string } | string;
-        throw new Error(`${label}: ${typeof err === 'string' ? err : err.message ?? 'erreur'}`);
+    const provider: PreviewProvider = label === 'deezer' ? 'deezer' : 'itunes';
+    const deadline = Date.now() + this.timeoutMs;
+    let attempt = 0;
+    for (;;) {
+      let attemptError: PreviewProviderRequestError | null = null;
+      try {
+        if (provider === 'deezer') await this.waitForDeezerSlot(deadline);
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new PreviewProviderRequestError(provider, `${provider}: délai dépassé`, {
+            retryable: true,
+          });
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), remaining);
+        timer.unref?.();
+        try {
+          const response = await this.fetchFn(url, {
+            headers: {
+              accept: 'application/json',
+              'user-agent': 'Blindtest2000/1.0 (preview resolver)',
+            },
+            signal: controller.signal,
+          });
+          if (!response.ok) {
+            const retryAfterMs = parseRetryAfter(response.headers?.get?.('retry-after'));
+            throw new PreviewProviderRequestError(provider, `${provider}: HTTP ${response.status}`, {
+              httpStatus: response.status,
+              retryable: response.status === 429 || response.status >= 500,
+              quota: response.status === 429,
+              retryAfterMs,
+            });
+          }
+          let json: Record<string, unknown>;
+          try {
+            json = (await response.json()) as Record<string, unknown>;
+          } catch (err) {
+            throw new PreviewProviderRequestError(provider, `${provider}: réponse JSON invalide`, {
+              httpStatus: response.status,
+              retryable: true,
+              cause: err,
+            });
+          }
+          if (json && typeof json === 'object' && 'error' in json && json.error) {
+            const errVal = json.error;
+            if (typeof errVal === 'string') {
+              const quota = /quota|rate|limit|busy|too many/i.test(errVal);
+              throw new PreviewProviderRequestError(provider, `${provider}: ${errVal}`, {
+                httpStatus: response.status,
+                retryable: quota,
+                quota,
+              });
+            }
+            const obj =
+              errVal && typeof errVal === 'object' ? (errVal as Record<string, unknown>) : {};
+            const message =
+              typeof obj.message === 'string' && obj.message ? obj.message : 'erreur';
+            const code =
+              typeof obj.code === 'number' || typeof obj.code === 'string' ? obj.code : undefined;
+            const quota = code === 4 || /quota|rate|limit|busy|too many/i.test(message);
+            throw new PreviewProviderRequestError(
+              provider,
+              `${provider}: ${message}${code !== undefined ? ` (code ${code})` : ''}`,
+              {
+                httpStatus: response.status,
+                providerCode: code,
+                retryable: quota,
+                quota,
+              },
+            );
+          }
+          return json;
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (err) {
+        attemptError = this.wrapProviderError(provider, err);
       }
-      return json;
-    } finally {
-      clearTimeout(timer);
+      const wrapped = attemptError;
+      const delays = wrapped.quota ? this.quotaRetryDelaysMs : this.retryDelaysMs;
+      const configuredDelay = wrapped.retryAfterMs ?? delays[attempt];
+      if (!wrapped.retryable || configuredDelay === undefined) throw wrapped;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw wrapped;
+      const wait = Math.min(Math.max(0, configuredDelay), remaining, 2000);
+      if (provider === 'deezer' && (wrapped.quota || wrapped.httpStatus === 429)) {
+        this.deezerCooldownUntil = Math.max(this.deezerCooldownUntil, Date.now() + wait);
+      }
+      if (wait > 0) await this.sleep(wait);
+      if (Date.now() >= deadline) throw wrapped;
+      attempt += 1;
     }
   }
 
@@ -350,48 +633,129 @@ export class PreviewService {
     });
   }
 
+  private buildSearchError(errors: PreviewProviderRequestError[]): PreviewUnavailableError {
+    const infos: PreviewProviderErrorInfo[] = errors.map((err) => ({
+      provider: err.provider,
+      ...(err.httpStatus !== undefined ? { httpStatus: err.httpStatus } : {}),
+      ...(err.providerCode !== undefined ? { providerCode: err.providerCode } : {}),
+      retryable: err.retryable,
+      message: err.message.slice(0, 160),
+    }));
+    const primary = errors[errors.length - 1]!;
+    const label = errors
+      .map((err) => {
+        const status = err.httpStatus !== undefined ? ` HTTP ${err.httpStatus}` : '';
+        const code =
+          err.providerCode !== undefined && !err.message.includes(`code ${err.providerCode}`)
+            ? ` (code ${err.providerCode})`
+            : '';
+        return `${err.provider}${status}: ${err.message.replace(/^[a-z]+:\s*/, '')}${code}`;
+      })
+      .join(' ; ');
+    return new PreviewUnavailableError(
+      `Recherche d'extraits indisponible — ${label}`.slice(0, 240),
+      {
+        provider: errors.length === 1 ? primary.provider : 'auto',
+        ...(primary.httpStatus !== undefined ? { httpStatus: primary.httpStatus } : {}),
+        ...(primary.providerCode !== undefined ? { providerCode: primary.providerCode } : {}),
+        retryable: primary.retryable,
+        providerErrors: infos,
+      },
+    );
+  }
+
   /**
-   * Recherche un morceau : iTunes d'abord, Deezer seulement si iTunes échoue/vide.
-   * `opts.provider` force un fournisseur précis (ex. repli Deezer quand iTunes
-   * renvoie des résultats non pertinents pour un candidat donné).
+   * Recherche un morceau :
+   * - `opts.includeDeezer` (recherche éditeur) interroge iTunes et Deezer en
+   *   parallèle et fusionne/reclasse les deux catalogues ;
+   * - sinon iTunes d'abord, puis Deezer si iTunes échoue, est vide ou renvoie
+   *   des résultats qui ne couvrent pas assez les tokens significatifs de la
+   *   requête (ex. covers « To the Hellfire » sans Lorna Shore) ; les résultats
+   *   sont alors fusionnés et reclassés ;
+   * - `opts.provider` force un fournisseur précis sans interroger l'autre.
    */
   async search(
     rawQuery: string,
     limit?: number,
-    opts: { provider?: PreviewProvider } = {},
+    opts: PreviewSearchOptions = {},
   ): Promise<PreviewSearchResult[]> {
     const query = rawQuery.trim().slice(0, 120);
     if (query.length < 2) return [];
     const max = Math.min(Math.max(limit ?? this.maxResults, 1), 25);
-    const key = `${opts.provider ?? 'auto'}:${normalizePreviewText(query)}:${max}`;
+    const structuredQuery = opts.deezerStructuredQuery?.trim().slice(0, 160) || undefined;
+    const key = `${opts.provider ?? (opts.includeDeezer ? 'auto+deezer' : 'auto')}:${normalizePreviewText(query)}${structuredQuery ? `:${normalizePreviewText(structuredQuery)}` : ''}:${max}`;
     const cached = this.getCachedSearch(key);
     if (cached) return cached.slice(0, max);
     const pending = this.inflight.get(key);
     if (pending) return (await pending).slice(0, max);
 
     const promise = (async () => {
-      let itunesItems: RawItem[] = [];
-      let itunesError: unknown = null;
-      if (opts.provider !== 'deezer') {
+      const fetchDeezerItems = async (): Promise<RawItem[]> => {
+        const primary = await this.searchDeezer(query);
+        if (primary.length > 0 && rankItems(query, primary, max).length > 0) return primary;
+        if (!structuredQuery) return primary;
         try {
-          itunesItems = await this.searchItunes(query);
-        } catch (err) {
-          itunesError = err;
+          const structured = await this.searchDeezer(structuredQuery);
+          return structured.length > 0 ? [...primary, ...structured] : primary;
+        } catch {
+          // Complément optionnel : une erreur de la requête structurée ne doit
+          // pas masquer un résultat vide déjà obtenu en recherche libre.
+          return primary;
         }
-        const itunesRanked = rankItems(query, itunesItems, max);
-        if (itunesRanked.length > 0) return itunesRanked;
+      };
+
+      const runProvider = async (
+        provider: PreviewProvider,
+      ): Promise<{ provider: PreviewProvider; items: RawItem[]; error?: PreviewProviderRequestError }> => {
+        try {
+          const items =
+            provider === 'itunes' ? await this.searchItunes(query) : await fetchDeezerItems();
+          return { provider, items };
+        } catch (err) {
+          return { provider, items: [], error: this.wrapProviderError(provider, err) };
+        }
+      };
+
+      const collectErrors = (
+        outcomes: Array<{ error?: PreviewProviderRequestError }>,
+      ): PreviewProviderRequestError[] =>
+        outcomes
+          .map((outcome) => outcome.error)
+          .filter((error): error is PreviewProviderRequestError => Boolean(error));
+
+      if (opts.provider === 'itunes' || opts.provider === 'deezer') {
+        const outcome = await runProvider(opts.provider);
+        const ranked = rankItems(query, outcome.items, max);
+        if (ranked.length > 0) return ranked;
+        if (outcome.error) throw this.buildSearchError([outcome.error]);
+        return [];
       }
 
-      if (opts.provider !== 'itunes') {
-        try {
-          const deezerItems = await this.searchDeezer(query);
-          const deezerRanked = rankItems(query, deezerItems, max);
-          if (deezerRanked.length > 0) return deezerRanked;
-        } catch (err) {
-          if (!itunesError) itunesError = err;
-        }
+      if (opts.includeDeezer) {
+        const [itunesOutcome, deezerOutcome] = await Promise.all([
+          runProvider('itunes'),
+          runProvider('deezer'),
+        ]);
+        const ranked = rankItems(
+          query,
+          [...itunesOutcome.items, ...deezerOutcome.items],
+          max,
+        );
+        if (ranked.length > 0) return ranked;
+        const errors = collectErrors([itunesOutcome, deezerOutcome]);
+        if (errors.length > 0) throw this.buildSearchError(errors);
+        return [];
       }
-      if (itunesError) throw new PreviewUnavailableError();
+
+      const itunesOutcome = await runProvider('itunes');
+      const itunesRanked = rankItems(query, itunesOutcome.items, max);
+      if (hasStrongQueryCoverage(query, itunesRanked)) return itunesRanked;
+
+      const deezerOutcome = await runProvider('deezer');
+      const ranked = rankItems(query, [...itunesOutcome.items, ...deezerOutcome.items], max);
+      if (ranked.length > 0) return ranked;
+      const errors = collectErrors([itunesOutcome, deezerOutcome]);
+      if (errors.length > 0) throw this.buildSearchError(errors);
       return [];
     })();
 
@@ -429,7 +793,19 @@ export class PreviewService {
         const expiry = parsePreviewExpiry(cached.result.previewUrl);
         if (expiry === null || expiry > this.now() + 5_000) return { ...cached.result };
       }
-      throw new PreviewUnavailableError(err instanceof Error ? err.message : undefined);
+      const providerError = err instanceof PreviewProviderRequestError ? err : undefined;
+      throw new PreviewUnavailableError(err instanceof Error ? err.message : undefined, {
+        provider,
+        ...(providerError?.httpStatus !== undefined
+          ? { httpStatus: providerError.httpStatus }
+          : {}),
+        ...(providerError?.providerCode !== undefined
+          ? { providerCode: providerError.providerCode }
+          : {}),
+        ...(providerError?.retryable !== undefined
+          ? { retryable: providerError.retryable }
+          : {}),
+      });
     }
     if (!raw) {
       if (cached) {

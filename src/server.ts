@@ -550,7 +550,9 @@ export function buildServer(
   });
 
   // Recherche d'extraits officiels de 30 s pour le constructeur de quiz.
-  // iTunes en primaire, Deezer en repli (voir src/game/previews.ts).
+  // Recherche éditeur : iTunes + Deezer fusionnés/reclassés (voir
+  // src/game/previews.ts) pour qu'un catalogue incomplet côté iTunes (covers
+  // seulement) ne masque pas le bon morceau disponible sur Deezer.
   app.get('/api/previews/search', requireAuth, async (req, res) => {
     if (!previewSearchLimiter(req)) { tooMany(res); return; }
     const parsed = previewSearchSchema.safeParse(req.query);
@@ -559,7 +561,7 @@ export function buildServer(
       return;
     }
     try {
-      const results = await previewService.search(parsed.data.q);
+      const results = await previewService.search(parsed.data.q, undefined, { includeDeezer: true });
       res.json({ results });
     } catch (err) {
       if (err instanceof PreviewUnavailableError) {

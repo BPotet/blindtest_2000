@@ -9,6 +9,9 @@ import {
   hydrateQuizPreviews,
 } from './previews';
 import type { Quiz, Round } from '../types';
+import lornaItunesFixture from './fixtures/lorna-itunes-search.json';
+import lornaDeezerFixture from './fixtures/lorna-deezer-search.json';
+import deezerQuotaErrorFixture from './fixtures/deezer-quota-error.json';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -340,6 +343,194 @@ describe('PreviewService.search', () => {
     const service = new PreviewService({ fetchFn: fetchFn as unknown as typeof fetch });
     const [first] = await service.search('Bande organisée', 2, { provider: 'deezer' });
     expect(first.contributors).toEqual(['Kofs', 'Jul']);
+  });
+
+  it('bascule sur Deezer quand les résultats iTunes non vides ne couvrent pas la requête (Lorna Shore / To the Hellfire)', async () => {
+    const calls: string[] = [];
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes('itunes.apple.com/search')) return jsonResponse(lornaItunesFixture);
+      if (url.includes('api.deezer.com/search')) return jsonResponse(lornaDeezerFixture);
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const service = new PreviewService({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      deezerMinIntervalMs: 0,
+    });
+    const results = await service.search('To the Hellfire Lorna Shore', 8);
+    expect(results[0]).toMatchObject({
+      provider: 'deezer',
+      providerId: '1378703412',
+      title: 'To the Hellfire',
+      artist: 'Lorna Shore',
+    });
+    expect(results[0].previewUrl).toContain('cdnt-preview.dzcdn.net');
+    // Les covers iTunes restent disponibles dans la fusion, mais derrière le vrai titre.
+    expect(results.some((result) => result.provider === 'itunes')).toBe(true);
+    expect(calls.filter((url) => url.includes('itunes.apple.com/search'))).toHaveLength(1);
+    expect(calls.filter((url) => url.includes('api.deezer.com/search'))).toHaveLength(1);
+  });
+
+  it('fusionne iTunes et Deezer en recherche éditeur (includeDeezer) même si iTunes a répondu', async () => {
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('itunes.apple.com/search')) {
+        return jsonResponse({ results: [itunesTrack()] });
+      }
+      if (url.includes('api.deezer.com/search')) {
+        return jsonResponse({ data: [deezerTrack({ id: 777 })] });
+      }
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const service = new PreviewService({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      deezerMinIntervalMs: 0,
+    });
+    const results = await service.search('Queen Bohemian Rhapsody', 8, { includeDeezer: true });
+    expect(results.map((result) => result.provider)).toEqual(['itunes', 'deezer']);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('retombe sur Deezer quand iTunes répond 403 sans réessayer iTunes', async () => {
+    let itunesCalls = 0;
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('itunes.apple.com/search')) {
+        itunesCalls += 1;
+        return jsonResponse({ error: 'forbidden' }, 403);
+      }
+      if (url.includes('api.deezer.com/search')) return jsonResponse(lornaDeezerFixture);
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const service = new PreviewService({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      deezerMinIntervalMs: 0,
+    });
+    const results = await service.search('To the Hellfire Lorna Shore', 5);
+    expect(itunesCalls).toBe(1);
+    expect(results[0]).toMatchObject({
+      provider: 'deezer',
+      providerId: '1378703412',
+      title: 'To the Hellfire',
+      artist: 'Lorna Shore',
+    });
+  });
+
+  it('réessaie Deezer sur erreur quota HTTP 200 (code 4) puis réussit', async () => {
+    let deezerCalls = 0;
+    const fetchFn = vi.fn(async () => {
+      deezerCalls += 1;
+      if (deezerCalls === 1) return jsonResponse(deezerQuotaErrorFixture, 200);
+      return jsonResponse({ data: [deezerTrack()] });
+    });
+    const service = new PreviewService({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      retryDelaysMs: [0],
+      quotaRetryDelaysMs: [0],
+      deezerMinIntervalMs: 0,
+    });
+    const results = await service.search('Queen Bohemian Rhapsody', 5, { provider: 'deezer' });
+    expect(results[0]).toMatchObject({ provider: 'deezer', providerId: '4091937401' });
+    expect(deezerCalls).toBe(2);
+  });
+
+  it('réessaie un HTTP 429 Deezer puis réussit', async () => {
+    let deezerCalls = 0;
+    const fetchFn = vi.fn(async () => {
+      deezerCalls += 1;
+      if (deezerCalls === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Too many requests' } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '0' },
+        });
+      }
+      return jsonResponse({ data: [deezerTrack()] });
+    });
+    const service = new PreviewService({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      retryDelaysMs: [0],
+      quotaRetryDelaysMs: [0],
+      deezerMinIntervalMs: 0,
+    });
+    const results = await service.search('Queen Bohemian Rhapsody', 5, { provider: 'deezer' });
+    expect(results[0].provider).toBe('deezer');
+    expect(deezerCalls).toBe(2);
+  });
+
+  it('réessaie un 5xx transitoire iTunes puis renvoie les résultats', async () => {
+    let itunesCalls = 0;
+    const fetchFn = vi.fn(async () => {
+      itunesCalls += 1;
+      if (itunesCalls === 1) return jsonResponse({ error: 'down' }, 503);
+      return jsonResponse({ results: [itunesTrack()] });
+    });
+    const service = new PreviewService({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      retryDelaysMs: [0],
+    });
+    const results = await service.search('Queen Bohemian Rhapsody', 5, { provider: 'itunes' });
+    expect(results[0]).toMatchObject({ provider: 'itunes', providerId: '123' });
+    expect(itunesCalls).toBe(2);
+  });
+
+  it('expose statut HTTP, code fournisseur et vraie raison quand Deezer épuise son quota', async () => {
+    const fetchFn = vi.fn(async () => jsonResponse(deezerQuotaErrorFixture, 200));
+    const service = new PreviewService({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      retryDelaysMs: [0],
+      quotaRetryDelaysMs: [0, 0],
+      deezerMinIntervalMs: 0,
+    });
+    let caught: unknown;
+    try {
+      await service.search('To the Hellfire', 5, { provider: 'deezer' });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(PreviewUnavailableError);
+    const error = caught as PreviewUnavailableError;
+    expect(error.message).toContain('Quota limit exceeded');
+    expect(error.message).toContain('HTTP 200');
+    expect(error.provider).toBe('deezer');
+    expect(error.httpStatus).toBe(200);
+    expect(error.providerCode).toBe(4);
+    expect(error.retryable).toBe(true);
+    expect(error.providerErrors?.[0]).toMatchObject({
+      provider: 'deezer',
+      httpStatus: 200,
+      providerCode: 4,
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+
+  it('n’utilise la requête Deezer structurée que si la recherche libre ne donne rien', async () => {
+    const queries: string[] = [];
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const q = url.searchParams.get('q') ?? '';
+      queries.push(q);
+      if (q.startsWith('track:')) return jsonResponse(lornaDeezerFixture);
+      return jsonResponse({ data: [] });
+    });
+    const service = new PreviewService({
+      fetchFn: fetchFn as unknown as typeof fetch,
+      deezerMinIntervalMs: 0,
+    });
+    const results = await service.search('To the Hellfire Lorna Shore', 5, {
+      provider: 'deezer',
+      deezerStructuredQuery: 'track:"To the Hellfire" artist:"Lorna Shore"',
+    });
+    expect(queries).toEqual([
+      'To the Hellfire Lorna Shore',
+      'track:"To the Hellfire" artist:"Lorna Shore"',
+    ]);
+    expect(results[0]).toMatchObject({
+      provider: 'deezer',
+      providerId: '1378703412',
+      title: 'To the Hellfire',
+      artist: 'Lorna Shore',
+    });
   });
 });
 

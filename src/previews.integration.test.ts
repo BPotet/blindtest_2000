@@ -5,6 +5,8 @@ import { buildServer, type BuiltServer } from './server';
 import { hashPassword, type AuthConfig } from './auth';
 import { PreviewService } from './game/previews';
 import { EVENTS } from './events';
+import lornaItunesFixture from './game/fixtures/lorna-itunes-search.json';
+import lornaDeezerFixture from './game/fixtures/lorna-deezer-search.json';
 
 const ACCEPT_YOUTUBE = {
   async validate(videoId: string) {
@@ -90,7 +92,10 @@ async function createQuiz(body: unknown): Promise<string> {
 beforeAll(async () => {
   fetchMock.mockImplementation(async (input: string | URL | Request) => {
     const url = String(input);
+    const decodedUrl = decodeURIComponent(url);
+    const isLornaQuery = decodedUrl.toLowerCase().includes('hellfire');
     if (url.includes('itunes.apple.com/search')) {
+      if (isLornaQuery) return jsonResponse(lornaItunesFixture);
       return jsonResponse({
         results: [
           {
@@ -131,6 +136,7 @@ beforeAll(async () => {
       return jsonResponse(deezerTrackFor(id));
     }
     if (url.includes('api.deezer.com/search')) {
+      if (isLornaQuery) return jsonResponse(lornaDeezerFixture);
       return jsonResponse({ data: [] });
     }
     return jsonResponse({ error: 'unexpected url' }, 500);
@@ -184,6 +190,23 @@ describe('API recherche d\'extraits', () => {
       artist: 'Queen',
       previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a',
     });
+  });
+
+  it('trouve To the Hellfire / Lorna Shore malgré des covers iTunes (fusion Deezer)', async () => {
+    const res = await fetch(
+      `http://localhost:${port}/api/previews/search?q=${encodeURIComponent('To the Hellfire Lorna Shore')}`,
+      { headers: { Cookie: cookie } },
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { results: Array<Record<string, unknown>> };
+    expect(body.results[0]).toMatchObject({
+      provider: 'deezer',
+      providerId: '1378703412',
+      title: 'To the Hellfire',
+      artist: 'Lorna Shore',
+    });
+    expect(String(body.results[0].previewUrl)).toContain('cdnt-preview.dzcdn.net');
+    expect(body.results.some((result) => result.provider === 'itunes')).toBe(true);
   });
 });
 
