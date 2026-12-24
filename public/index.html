@@ -187,7 +187,9 @@
               QCM, puis le serveur vérifie chaque extrait audio (iTunes/Deezer en priorité, YouTube en
               dernier recours) — ou des manches visuelles sans audio avec une image vérifiée. Si une image
               reste introuvable, la manche est conservée sans image avec un badge « Image manquante »
-              à compléter dans l'éditeur. Le brouillon s'ouvre dans le constructeur pour relecture avant enregistrement.</p>
+              à compléter dans l'éditeur. Tu peux aussi demander une génération audio sans vérifier les
+              extraits (plus rapide) : les manches sont conservées avec un badge « Extrait à compléter ».
+              Le brouillon s'ouvre dans le constructeur pour relecture avant enregistrement.</p>
             <p id="ai-unavailable" class="ai-panel__notice" role="status" hidden>
               La génération de quiz par IA n'est pas configurée sur ce serveur (variable OPENAI_API_KEY
               manquante). Tu peux toujours créer ou importer un quiz manuellement.</p>
@@ -238,6 +240,15 @@
                   <label for="ai-duration" id="ai-duration-label">Durée des extraits (s)</label>
                   <input id="ai-duration" type="number" min="5" max="30" step="1" value="20" />
                 </div>
+              </div>
+              <div class="ai-skip-verify" id="ai-skip-verify-row">
+                <label class="ai-skip-verify__label" for="ai-skip-verify">
+                  <input id="ai-skip-verify" type="checkbox" aria-describedby="ai-skip-verify-hint" />
+                  <span>Ne pas vérifier les extraits (génération plus rapide)</span>
+                </label>
+                <p class="hint" id="ai-skip-verify-hint">Mode audio uniquement : les manches sont conservées
+                  même sans extrait résolu, avec un badge « Extrait à compléter » dans l'éditeur (à compléter
+                  manuellement ou à enregistrer comme question sans audio).</p>
               </div>
               <label id="ai-theme-label" for="ai-theme">Thème du quiz</label>
               <input id="ai-theme" maxlength="300" placeholder="Ex. Tubes pop des années 80"

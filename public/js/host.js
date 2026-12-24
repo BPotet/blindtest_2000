@@ -1083,13 +1083,16 @@
     const n = roundCount;
     const opts = d?.options?.length ? d.options : ['', '', '', ''];
     const correct = d?.correctIndex ?? 0;
-    const ytOpen = !!d?.youtube;
     const imageMissing = d?.imageMissing === true && !d?.imageUrl;
+    const hasPreviewData = d?.audioSource === 'preview' || Boolean(d?.previewProvider && d?.previewProviderId);
+    const audioMissing = d?.audioMissing === true && !d?.youtube && !hasPreviewData;
+    const ytOpen = !!d?.youtube || audioMissing;
     const imgOpen = !!d?.imageUrl || imageMissing;
     const block = document.createElement('div');
     block.className = 'builder-round';
     block.dataset.round = String(n);
     if (imageMissing) block.dataset.imageMissing = '1';
+    if (audioMissing) block.dataset.audioMissing = '1';
     if (d?.previewTitle) block.dataset.previewTitle = d.previewTitle;
     if (d?.previewArtist) block.dataset.previewArtist = d.previewArtist;
     block.innerHTML =
@@ -1627,7 +1630,17 @@
     if (block.dataset.imageMissing === '1' && /^https?:\/\/.+/i.test(r.image)) {
       delete block.dataset.imageMissing;
     }
+    // Ajouter un extrait officiel, une vidéo YouTube ou une image retire l'état
+    // « extrait à compléter ».
+    if (
+      block.dataset.audioMissing === '1' &&
+      (isPreviewRound(r) || r.youtube || /^https?:\/\/.+/i.test(r.image))
+    ) {
+      delete block.dataset.audioMissing;
+    }
     const imageMissing = block.dataset.imageMissing === '1' && !r.image;
+    const audioMissing =
+      block.dataset.audioMissing === '1' && !isPreviewRound(r) && !r.youtube && !r.image;
     const status = $('.builder-round__status', block);
     const meta = $('.builder-round__meta', block);
     const problemEl = $('.builder-round__problem', block);
@@ -1638,6 +1651,7 @@
       else if (r.youtube) source = 'YouTube';
       else if (r.image) source = 'Image';
       else if (imageMissing) source = 'Image manquante';
+      else if (audioMissing) source = 'Extrait à compléter';
       meta.textContent = `${source} · ${formatRoundDuration(r.durationSeconds)}`;
     }
     if (status) {
@@ -1649,6 +1663,10 @@
         status.className = 'pill pill--warn builder-round__status';
         status.textContent = '⚠ Image manquante';
         status.title = "Aucune image n'a pu être trouvée automatiquement — ajoute une URL d'image ou enregistre sans image.";
+      } else if (audioMissing) {
+        status.className = 'pill pill--warn builder-round__status';
+        status.textContent = '⚠ Extrait à compléter';
+        status.title = "Vérification des extraits désactivée — cherche un extrait officiel ou ajoute un lien YouTube, ou enregistre la manche sans audio.";
       } else if (ytWarning) {
         status.className = 'pill pill--warn builder-round__status';
         status.textContent = '⚠ Son non vérifié';
@@ -1659,11 +1677,12 @@
         status.title = 'Manche prête à être enregistrée';
       }
     }
-    const hasWarning = Boolean(ytWarning) || imageMissing;
+    const hasWarning = Boolean(ytWarning) || imageMissing || audioMissing;
     block.classList.toggle('builder-round--ready', problems.length === 0 && !hasWarning);
     block.classList.toggle('builder-round--todo', problems.length > 0);
     block.classList.toggle('builder-round--warn', problems.length === 0 && hasWarning);
     block.classList.toggle('builder-round--image-missing', imageMissing);
+    block.classList.toggle('builder-round--audio-missing', audioMissing);
     if (problemEl) {
       if (problems.length) {
         problemEl.hidden = false;
@@ -1678,6 +1697,10 @@
         warningEl.hidden = false;
         warningEl.textContent =
           "Image manquante : aucune image n'a pu être trouvée automatiquement. Ajoute une URL d'image ou enregistre la manche sans image.";
+      } else if (audioMissing) {
+        warningEl.hidden = false;
+        warningEl.textContent =
+          "Extrait à compléter : la vérification des sources était désactivée et aucune URL audio n'est inventée. Cherche un extrait officiel ou ajoute un lien YouTube, ou enregistre la manche sans audio.";
       } else {
         warningEl.hidden = true;
         warningEl.textContent = '';
@@ -1696,19 +1719,22 @@
     let blocking = 0;
     let ytWarnings = 0;
     let missingImages = 0;
+    let missingAudio = 0;
     blocks.forEach((b) => {
       const probs = updateRoundStatus(b);
       const r = collectRound(b);
       const imageMissing = b.classList.contains('builder-round--image-missing');
+      const audioMissing = b.classList.contains('builder-round--audio-missing');
       const ytWarn = !!youtubeBlockWarning(b, r);
       if (probs.length > 0) blocking += 1;
       else if (imageMissing) missingImages += 1;
+      else if (audioMissing) missingAudio += 1;
       else if (ytWarn) ytWarnings += 1;
       else ready += 1;
     });
     const total = blocks.length;
     const todo = total - ready;
-    const warnings = ytWarnings + missingImages;
+    const warnings = ytWarnings + missingImages + missingAudio;
     const countEl = $('#builder-count');
     if (countEl) countEl.textContent = `${total} manche${total > 1 ? 's' : ''}`;
     const readyEl = $('#builder-ready');
@@ -1721,6 +1747,9 @@
       if (ytWarnings > 0) parts.push(`${ytWarnings} non vérifiée${ytWarnings > 1 ? 's' : ''}`);
       if (missingImages > 0) {
         parts.push(`${missingImages} image${missingImages > 1 ? 's' : ''} manquante${missingImages > 1 ? 's' : ''}`);
+      }
+      if (missingAudio > 0) {
+        parts.push(`${missingAudio} extrait${missingAudio > 1 ? 's' : ''} à compléter`);
       }
       todoEl.textContent = parts.join(' · ') || `${todo} à compléter`;
     }
@@ -1737,16 +1766,22 @@
       msgTitle = `${blocking} manche${blocking > 1 ? 's' : ''} à compléter`;
       msgHint = "Complète ou corrige les champs signalés avant d'enregistrer.";
     } else if (warnings > 0) {
-      if (ytWarnings > 0 && missingImages > 0) {
-        msgTitle = `${ytWarnings} son${ytWarnings > 1 ? 's' : ''} YouTube non vérifié${ytWarnings > 1 ? 's' : ''} · ${missingImages} image${missingImages > 1 ? 's' : ''} manquante${missingImages > 1 ? 's' : ''}`;
-        msgHint = "La lecture n'a pas pu être confirmée pour toutes les vidéos YouTube et des images sont manquantes — tu peux quand même enregistrer.";
-      } else if (ytWarnings > 0) {
-        msgTitle = `${ytWarnings} son${ytWarnings > 1 ? 's' : ''} YouTube non vérifié${ytWarnings > 1 ? 's' : ''}`;
-        msgHint = "La lecture n'a pas pu être confirmée pour toutes les vidéos YouTube — tu peux quand même enregistrer.";
-      } else {
-        msgTitle = `${missingImages} image${missingImages > 1 ? 's' : ''} manquante${missingImages > 1 ? 's' : ''}`;
-        msgHint = "Ajoute les images manquantes dans l'éditeur — tu peux quand même enregistrer.";
+      const warnParts = [];
+      const hintParts = [];
+      if (ytWarnings > 0) {
+        warnParts.push(`${ytWarnings} son${ytWarnings > 1 ? 's' : ''} YouTube non vérifié${ytWarnings > 1 ? 's' : ''}`);
+        hintParts.push("La lecture n'a pas pu être confirmée pour toutes les vidéos YouTube");
       }
+      if (missingImages > 0) {
+        warnParts.push(`${missingImages} image${missingImages > 1 ? 's' : ''} manquante${missingImages > 1 ? 's' : ''}`);
+        hintParts.push('Ajoute les images manquantes dans l\'éditeur');
+      }
+      if (missingAudio > 0) {
+        warnParts.push(`${missingAudio} extrait${missingAudio > 1 ? 's' : ''} à compléter`);
+        hintParts.push('Ajoute les extraits manquants dans l\'éditeur');
+      }
+      msgTitle = warnParts.join(' · ');
+      msgHint = `${hintParts.join(' et ')} — tu peux quand même enregistrer.`;
     }
     if (sTitle) sTitle.textContent = msgTitle;
     if (sHint) sHint.textContent = msgHint;
@@ -1840,8 +1875,20 @@
     const meta = $('.round-item__meta', item);
     if (meta) meta.textContent = $('.builder-round__meta', block)?.textContent || '';
     const imageMissing = block.classList.contains('builder-round--image-missing');
+    const audioMissing = block.classList.contains('builder-round--audio-missing');
     const badge = $('.round-item__badge', item);
-    if (badge) badge.hidden = !imageMissing;
+    if (badge) {
+      if (audioMissing) {
+        badge.hidden = false;
+        badge.textContent = 'Extrait à compléter';
+      } else if (imageMissing) {
+        badge.hidden = false;
+        badge.textContent = 'Image manquante';
+      } else {
+        badge.hidden = true;
+        badge.textContent = 'Image manquante';
+      }
+    }
     const status = $('.round-item__status', item);
     if (status) {
       const ready = block.classList.contains('builder-round--ready');
@@ -1850,6 +1897,10 @@
         status.className = 'round-item__status is-ready';
         status.textContent = '✓';
         status.setAttribute('aria-label', 'Prête');
+      } else if (audioMissing && !todo) {
+        status.className = 'round-item__status is-warn';
+        status.textContent = '⚠';
+        status.setAttribute('aria-label', 'Extrait à compléter');
       } else if (imageMissing && !todo) {
         status.className = 'round-item__status is-warn';
         status.textContent = '⚠';
@@ -2445,7 +2496,7 @@
     if (unavailable) unavailable.hidden = available;
     const fields = $('#ai-fields');
     if (fields) fields.hidden = !available;
-    ['#ai-theme', '#ai-mode', '#ai-count', '#ai-media-mode', '#ai-duration', '#run-ai-generate'].forEach((sel) => {
+    ['#ai-theme', '#ai-mode', '#ai-count', '#ai-media-mode', '#ai-skip-verify', '#ai-duration', '#run-ai-generate'].forEach((sel) => {
       const el = $(sel);
       if (el) el.disabled = !available;
     });
@@ -2551,29 +2602,42 @@
   function syncAiModeFields() {
     const mediaMode = $('#ai-media-mode')?.value === 'image' ? 'image' : 'audio';
     const song = $('#ai-mode')?.value === 'song';
+    const skipVerify = $('#ai-skip-verify');
+    const skipRow = $('#ai-skip-verify-row');
+    const isImage = mediaMode === 'image';
+    if (skipRow) skipRow.hidden = isImage;
+    if (skipVerify) {
+      skipVerify.disabled = isImage || !state.aiGeneration;
+      if (isImage) skipVerify.checked = false;
+    }
+    const skipping = !isImage && !!skipVerify?.checked;
     const label = $('#ai-theme-label');
     if (label) {
-      label.textContent = mediaMode === 'image'
+      label.textContent = isImage
         ? 'Thème du quiz visuel'
         : (song ? 'Chanson de référence' : 'Thème du quiz');
     }
     const input = $('#ai-theme');
     if (input) {
-      input.placeholder = mediaMode === 'image'
+      input.placeholder = isImage
         ? 'Ex. Monuments de Paris'
         : (song ? 'Ex. Bohemian Rhapsody — Queen' : 'Ex. Tubes pop des années 80');
     }
     const themeHint = $('#ai-theme-hint');
     if (themeHint) {
-      themeHint.textContent = mediaMode === 'image'
+      themeHint.textContent = isImage
         ? "Les manches sont conservées même si une image reste introuvable : un badge « Image manquante » te permet de la compléter dans l'éditeur. Rien n'est enregistré sans ta relecture."
-        : song
-          ? "Format conseillé : « Titre — Artiste » (ex. Take On Me — a-ha). Le serveur identifie la chanson dans le catalogue (iTunes/Deezer) pour guider l'IA vers des morceaux proches, puis l'écarte des manches : aucune manche n'est créée sans extrait audio vérifié, rien n'est enregistré sans ta relecture."
-          : "Aucune manche n'est créée sans extrait audio vérifié : les morceaux introuvables sont signalés à la place. Rien n'est enregistré sans ta relecture.";
+        : skipping
+          ? (song
+              ? "Format conseillé : « Titre — Artiste » (ex. Take On Me — a-ha). Sans vérification des extraits, la chanson de référence est simplement lue depuis ta saisie pour guider l'IA et l'écarter des manches ; chaque manche conservée porte un badge « Extrait à compléter ». Rien n'est enregistré sans ta relecture."
+              : "Vérification des extraits désactivée : les manches proposées par l'IA sont conservées telles quelles avec un badge « Extrait à compléter » (à compléter dans l'éditeur ou à enregistrer sans audio). Rien n'est enregistré sans ta relecture.")
+          : (song
+              ? "Format conseillé : « Titre — Artiste » (ex. Take On Me — a-ha). Le serveur identifie la chanson dans le catalogue (iTunes/Deezer) pour guider l'IA vers des morceaux proches, puis l'écarte des manches : aucune manche n'est créée sans extrait audio vérifié, rien n'est enregistré sans ta relecture."
+              : "Aucune manche n'est créée sans extrait audio vérifié : les morceaux introuvables sont signalés à la place. Rien n'est enregistré sans ta relecture.");
     }
     const durationLabel = $('#ai-duration-label');
     if (durationLabel) {
-      durationLabel.textContent = mediaMode === 'image' ? 'Durée des manches (s)' : 'Durée des extraits (s)';
+      durationLabel.textContent = isImage ? 'Durée des manches (s)' : 'Durée des extraits (s)';
     }
   }
 
@@ -2623,6 +2687,22 @@
         : '';
       parts.push(`${missingCount} image${missingCount > 1 ? 's' : ''} manquante${missingCount > 1 ? 's' : ''}${where}`);
     }
+    const missingAudio = Array.isArray(body?.missingAudio) ? body.missingAudio : [];
+    const missingAudioRounds = rounds
+      .map((r, i) => (r && r.audioMissing ? i + 1 : null))
+      .filter((n) => n !== null);
+    const missingAudioNumbers = missingAudio.length
+      ? Array.from(new Set(missingAudio
+          .filter((m) => typeof m?.roundIndex === 'number')
+          .map((m) => m.roundIndex + 1))).sort((a, b) => a - b)
+      : missingAudioRounds;
+    const missingAudioCount = Math.max(missingAudio.length, missingAudioRounds.length);
+    if (missingAudioCount > 0) {
+      const where = missingAudioNumbers.length
+        ? ` (manche${missingAudioNumbers.length > 1 ? 's' : ''} ${missingAudioNumbers.join(', ')})`
+        : '';
+      parts.push(`${missingAudioCount} extrait${missingAudioCount > 1 ? 's' : ''} à compléter${where}`);
+    }
     const skipped = Array.isArray(body?.skipped) ? body.skipped : [];
     if (skipped.length) {
       const allImage = skipped.every((s) => s?.reason === 'image_unavailable');
@@ -2651,6 +2731,7 @@
     const theme = ($('#ai-theme')?.value || '').trim();
     const mode = $('#ai-mode')?.value === 'song' ? 'song' : 'theme';
     const mediaMode = $('#ai-media-mode')?.value === 'image' ? 'image' : 'audio';
+    const skipVerification = mediaMode === 'audio' && !!$('#ai-skip-verify')?.checked;
     const count = Number($('#ai-count')?.value) || 10;
     const rawDuration = Number($('#ai-duration')?.value);
     const durationSeconds = Number.isFinite(rawDuration) ? Math.round(rawDuration) : NaN;
@@ -2676,13 +2757,22 @@
     if (statusEl) {
       statusEl.textContent = mediaMode === 'image'
         ? "Génération en cours… l'IA propose les manches, puis chaque image est vérifiée."
-        : "Génération en cours… l'IA propose les morceaux, puis chaque extrait est vérifié.";
+        : skipVerification
+          ? "Génération en cours… l'IA propose les morceaux, sans vérifier les extraits."
+          : "Génération en cours… l'IA propose les morceaux, puis chaque extrait est vérifié.";
     }
     try {
       const res = await fetch('/api/quizzes/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ theme, mode, mediaMode, count, durationSeconds }),
+        body: JSON.stringify({
+          theme,
+          mode,
+          mediaMode,
+          count,
+          durationSeconds,
+          ...(skipVerification ? { skipVerification: true } : {}),
+        }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -3261,6 +3351,7 @@
       youtube: r.youtube ?? r.youtubeId ?? '',
       imageUrl: r.imageUrl ?? r.image ?? '',
       imageMissing: r.imageMissing === true,
+      audioMissing: r.audioMissing === true,
       audioSource: r.audioSource ?? '',
       previewProvider: r.previewProvider ?? '',
       previewProviderId: r.previewProviderId ?? '',
@@ -3518,6 +3609,7 @@
       youtube: r.youtube ?? r.youtubeId ?? '',
       imageUrl: r.imageUrl ?? r.image ?? '',
       imageMissing: r.imageMissing === true,
+      audioMissing: r.audioMissing === true,
       audioSource: r.audioSource ?? '',
       previewProvider: r.previewProvider ?? '',
       previewProviderId: r.previewProviderId ?? '',
@@ -3614,11 +3706,20 @@
       }
       const clientWarnings = [];
       const missingImageRounds = [];
+      const missingAudioRounds = [];
       blocks.forEach((block, i) => {
         const warning = youtubeBlockWarning(block, rounds[i]);
         if (warning) clientWarnings.push({ roundIndex: i, message: warning });
         if (block.classList.contains('builder-round--image-missing') && !rounds[i].image) {
           missingImageRounds.push(i + 1);
+        }
+        if (
+          block.classList.contains('builder-round--audio-missing') &&
+          !rounds[i].youtube &&
+          rounds[i].audioSource !== 'preview' &&
+          !rounds[i].image
+        ) {
+          missingAudioRounds.push(i + 1);
         }
       });
       btn.textContent = '💾 Enregistrement…';
@@ -3670,7 +3771,10 @@
       const missingText = missingImageRounds.length
         ? ` ⚠️ Image${missingImageRounds.length > 1 ? 's' : ''} manquante${missingImageRounds.length > 1 ? 's' : ''} — manche${missingImageRounds.length > 1 ? 's' : ''} ${missingImageRounds.join(', ')} (modifiable plus tard dans l'éditeur).`
         : '';
-      toast(`${editingId ? 'Quiz mis à jour !' : 'Quiz enregistré !'}${warningText}${missingText}`, 'success');
+      const missingAudioText = missingAudioRounds.length
+        ? ` ⚠️ Extrait${missingAudioRounds.length > 1 ? 's' : ''} à compléter — manche${missingAudioRounds.length > 1 ? 's' : ''} ${missingAudioRounds.join(', ')} (modifiable plus tard dans l'éditeur).`
+        : '';
+      toast(`${editingId ? 'Quiz mis à jour !' : 'Quiz enregistré !'}${warningText}${missingText}${missingAudioText}`, 'success');
       if (!editingId) rotateDraftId();
       setBuilderOpen(false);
       resetBuilder();
@@ -4725,10 +4829,12 @@
   $('#ai-mode').addEventListener('change', syncAiModeFields);
   const aiMediaMode = $('#ai-media-mode');
   if (aiMediaMode) aiMediaMode.addEventListener('change', syncAiModeFields);
+  const aiSkipVerify = $('#ai-skip-verify');
+  if (aiSkipVerify) aiSkipVerify.addEventListener('change', syncAiModeFields);
   $('#ai-theme').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); doGenerateAi(); }
   });
-  ['#ai-theme', '#ai-duration', '#ai-mode', '#ai-count', '#ai-media-mode'].forEach((sel) => {
+  ['#ai-theme', '#ai-duration', '#ai-mode', '#ai-count', '#ai-media-mode', '#ai-skip-verify'].forEach((sel) => {
     const el = $(sel);
     if (el) el.addEventListener('input', () => { $('#ai-error').textContent = ''; });
   });

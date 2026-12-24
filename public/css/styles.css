@@ -724,6 +724,14 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
   margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm);
   background: var(--ok-bg); color: var(--ok-text); font-weight: 600;
 }
+.ai-skip-verify { margin: 10px 0 12px; min-width: 0; }
+.ai-skip-verify[hidden] { display: none; }
+.ai-skip-verify__label {
+  display: flex; align-items: flex-start; gap: 8px; font-weight: 600;
+  cursor: pointer; min-width: 0;
+}
+.ai-skip-verify__label input[type="checkbox"] { margin-top: 3px; flex: 0 0 auto; }
+.ai-skip-verify__label span { min-width: 0; overflow-wrap: anywhere; }
 .builder-draft-note {
   margin: 8px 0 0; padding: 10px 12px; border-radius: var(--radius-sm);
   background: var(--ok-bg); color: var(--ok-text); font-weight: 600;

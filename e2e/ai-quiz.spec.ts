@@ -290,6 +290,174 @@ test('génère un brouillon IA éditable (preview + YouTube), l écoute et l enr
   expect(saved.rounds[1].previewProvider).toBeUndefined();
 });
 
+test('génère des manches sans vérifier les extraits (skipVerification), les marque à compléter et les enregistre sans blocage', async ({ page }) => {
+  const skipDraft = {
+    title: 'Quiz IA sans vérification',
+    theme: 'Tubes rock',
+    mode: 'theme',
+    mediaMode: 'audio',
+    requestedCount: 5,
+    count: 2,
+    sources: { preview: 0, youtube: 0, unverified: 2 },
+    missingAudio: [
+      {
+        title: 'Titre 1',
+        artist: 'Artiste 1',
+        detail: "Vérification des extraits désactivée : extrait à compléter dans l'éditeur.",
+        failureCode: 'verification_skipped',
+        roundIndex: 0,
+      },
+      {
+        title: 'Titre 2',
+        artist: 'Artiste 2',
+        detail: "Vérification des extraits désactivée : extrait à compléter dans l'éditeur.",
+        failureCode: 'verification_skipped',
+        roundIndex: 1,
+      },
+    ],
+    skipped: [],
+    rounds: [
+      {
+        youtube: '',
+        audioMissing: true,
+        startSeconds: 0,
+        durationSeconds: 12,
+        question: 'Quel est ce morceau ?',
+        options: ['Titre 1', 'Leurre A', 'Leurre B', 'Leurre C'],
+        correctIndex: 0,
+        answerLabel: 'Artiste 1 — Titre 1',
+      },
+      {
+        youtube: '',
+        audioMissing: true,
+        startSeconds: 0,
+        durationSeconds: 12,
+        question: 'Quel est ce morceau ?',
+        options: ['Titre 2', 'Leurre A', 'Leurre B', 'Leurre C'],
+        correctIndex: 0,
+        answerLabel: 'Artiste 2 — Titre 2',
+      },
+    ],
+  };
+  let capturedPayload: Record<string, unknown> | null = null;
+  await page.route('**/api/quizzes/generate', async (route) => {
+    capturedPayload = route.request().postDataJSON() as Record<string, unknown>;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(skipDraft),
+    });
+  });
+
+  await loginHost(page, true);
+  await page.click('#toggle-ai');
+  await expect(page.locator('#ai-panel')).toBeVisible();
+  const skipCheckbox = page.locator('#ai-skip-verify');
+  const skipRow = page.locator('#ai-skip-verify-row');
+  await expect(skipRow).toBeVisible();
+  await expect(skipCheckbox).toBeVisible();
+  await expect(skipCheckbox).not.toBeChecked();
+  await expect(skipRow).toContainText('Ne pas vérifier les extraits');
+  await expect(page.locator('#ai-skip-verify-hint')).toContainText('Mode audio uniquement');
+  await skipCheckbox.check();
+  await expect(page.locator('#ai-theme-hint')).toContainText('Vérification des extraits désactivée');
+  await expect(page.locator('#ai-theme-hint')).toContainText('Extrait à compléter');
+
+  // En mode image, l'option est masquée et décochée : la vérification des images reste stricte.
+  await page.selectOption('#ai-media-mode', 'image');
+  await expect(skipRow).toBeHidden();
+  await expect(skipCheckbox).not.toBeChecked();
+  await page.selectOption('#ai-media-mode', 'audio');
+  await expect(skipRow).toBeVisible();
+  await expect(skipCheckbox).not.toBeChecked();
+  await skipCheckbox.check();
+
+  await page.fill('#ai-theme', 'Tubes rock');
+  await page.selectOption('#ai-count', '5');
+  await page.fill('#ai-duration', '12');
+  await page.click('#run-ai-generate');
+  await expect.poll(() => capturedPayload).not.toBeNull();
+  expect(capturedPayload).toEqual({
+    theme: 'Tubes rock',
+    mode: 'theme',
+    count: 5,
+    mediaMode: 'audio',
+    durationSeconds: 12,
+    skipVerification: true,
+  });
+
+  await expect(page.locator('#ai-result')).toBeVisible();
+  await expect(page.locator('#ai-result')).toContainText('2 manches générées');
+  await expect(page.locator('#ai-result')).toContainText('2 extraits à compléter (manches 1, 2)');
+  await expect(page.locator('#ai-result')).toContainText('5 demandées');
+  await expect(page.locator('#builder')).toBeVisible();
+  await expect(page.locator('#quiz-title')).toHaveValue('Quiz IA sans vérification');
+  await expect(page.locator('#builder-draft-note')).toContainText('2 extraits à compléter (manches 1, 2)');
+
+  const rounds = page.locator('.builder-round');
+  await expect(rounds).toHaveCount(2);
+  const railItems = page.locator('#rail-rounds .round-item');
+  await expect(railItems).toHaveCount(2);
+  await expect(railItems.nth(0).locator('.round-item__badge')).toBeVisible();
+  await expect(railItems.nth(0).locator('.round-item__badge')).toHaveText('Extrait à compléter');
+  await expect(railItems.nth(0).locator('.round-item__status')).toHaveAttribute('aria-label', 'Extrait à compléter');
+  await expect(railItems.nth(1).locator('.round-item__badge')).toHaveText('Extrait à compléter');
+  await expect(railItems.nth(1).locator('.round-item__meta')).toContainText('Extrait à compléter');
+
+  const first = rounds.nth(0);
+  await expect(first).toHaveClass(/builder-round--audio-missing/);
+  await expect(first).toHaveAttribute('data-audio-missing', '1');
+  await expect(first.locator('.builder-round__warning')).toBeVisible();
+  await expect(first.locator('.builder-round__warning')).toContainText('Extrait à compléter');
+  await expect(first.locator('.builder-round__status')).toContainText('Extrait à compléter');
+  await expect(first.locator('.builder-round__meta')).toContainText('Extrait à compléter');
+  await expect(first.locator('details.fold--yt')).toHaveJSProperty('open', true);
+  await expect(first.locator('.r-yt')).toHaveValue('');
+  await expect(first.locator('.r-audio-source')).toHaveValue('');
+  await expect(first.locator('.r-preview-provider')).toHaveValue('');
+  await expect(first.locator('.r-q')).toHaveValue('Quel est ce morceau ?');
+  await expect(first.locator('.r-answer')).toHaveValue('Artiste 1 — Titre 1');
+  await expect(first.locator('.r-answer')).toBeEditable();
+  const options = await first.locator('.r-opt').evaluateAll((els) =>
+    els.map((el) => (el as HTMLInputElement).value),
+  );
+  expect(options).toEqual(['Titre 1', 'Leurre A', 'Leurre B', 'Leurre C']);
+
+  // Avertissement non bloquant dans la barre d'enregistrement.
+  await expect(page.locator('#savebar-title')).toContainText('2 extraits à compléter');
+  await expect(page.locator('#savebar-hint')).toContainText("Ajoute les extraits manquants dans l'éditeur");
+  await expect(page.locator('#savebar-hint')).toContainText('tu peux quand même enregistrer');
+  await expect(page.locator('#save-quiz')).toBeEnabled();
+
+  // L'enregistrement d'un brouillon sans audio n'est pas bloqué et le toast le signale.
+  const posted = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === '/api/quizzes' && r.request().method() === 'POST',
+  );
+  await page.click('#save-quiz');
+  const res = await posted;
+  expect(res.status()).toBe(201);
+  const { id } = (await res.json()) as { id: string };
+  await expect(page.locator('#toast')).toHaveClass(/toast--success/);
+  await expect(page.locator('#toast')).toContainText('Extraits à compléter — manches 1, 2');
+
+  const saved = (await (await page.request.get(`/api/quizzes/${id}`)).json()) as {
+    title: string;
+    rounds: Array<Record<string, unknown>>;
+  };
+  expect(saved.title).toBe('Quiz IA sans vérification');
+  expect(saved.rounds).toHaveLength(2);
+  expect(saved.rounds[0]).toMatchObject({
+    youtubeId: '',
+    durationSeconds: 12,
+    question: 'Quel est ce morceau ?',
+    options: ['Titre 1', 'Leurre A', 'Leurre B', 'Leurre C'],
+    correctIndex: 0,
+    answerLabel: 'Artiste 1 — Titre 1',
+  });
+  expect(saved.rounds[0].previewProvider).toBeUndefined();
+  expect(saved.rounds[0].audioSource).toBeUndefined();
+});
+
 test('désactive la génération IA avec un message explicite quand la clé manque', async ({ page }) => {
   await loginHost(page, false);
   await expect(page.locator('#toggle-ai')).toBeVisible();
