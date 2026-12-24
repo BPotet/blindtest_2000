@@ -97,47 +97,67 @@ pied d'écran, hors du rail, avec les mêmes textes et le même bouton
 Sur les trois vues (hôte, joueur, écran public), l'indice visuel d'une manche
 image SHALL être composé de deux couches superposées : un calque flou statique
 pré-flouté une seule fois dans un `<canvas>` basse résolution (bord le plus
-long ≤ 512 px, dessiné avec `ctx.filter: blur(...)` dont le rayon est mis à
-l'échelle pour rendre un `blur(20px)` CSS équivalent ; repli `filter:
-blur(20px)` statique si `ctx.filter` est indisponible) et l'image nette dont
-seule l'opacité progresse linéairement avec le temps restant. Le filtre de
-l'image nette SHALL rester `none` pendant toute la manche (aucune transition
-animée de `filter: blur()`, coûteuse sur mobile à DPR élevé) et le calque flou
-SHALL couvrir exactement l'image dans son cadre (`position: relative`). La
-couche nette SHALL démarrer à opacité 0 sans transition et finir à opacité 1
-sans transition pile à 0 restant. Les barres de progression hôte, joueur et
-écran public SHALL être animées par `transform: scaleX(...)`
+long ≤ 512 px, dessiné avec `ctx.filter: blur(...)` ; repli `filter: blur(...)`
+statique si `ctx.filter` est indisponible) et l'image nette dont seule
+l'opacité progresse. Le rayon de flou initial SHALL être proportionnel à la
+diagonale affichée de l'image (~5,5 %, bornes 6–96 px ; rayon canvas mis à
+l'échelle) pour que le flou relatif soit le même sur mobile 375 (~20 px) et PC
+1920 (~53 px) ; un rayon fixe de 20 px rendait le flou 2,7× plus faible sur PC
+et le dé-floutage perçu plus lent. Le filtre de l'image nette SHALL rester
+`none` pendant toute la manche (aucune animation de `filter: blur()`, coûteuse
+sur mobile à DPR élevé) et le calque flou SHALL couvrir exactement l'image dans
+son cadre (`position: relative`). La progression de l'opacité de la couche
+nette SHALL être pilotée par une animation Web Animations linéaire
+(`element.animate([{opacity}, {opacity: 1}], {duration: temps restant,
+easing: 'linear', fill: 'forwards'})`), sans transition CSS d'opacité : elle
+suit l'horloge réelle (insensible aux ticks/jank du minuteur et à la règle
+globale `prefers-reduced-motion` sur les transitions), démarre au premier
+tick/snapshot/reprise depuis le temps déjà écoulé, se met en pause avec la
+manche (`pause()`/`currentTime`) et à 0 restant l'animation est annulée pour
+figer la couche nette à opacité 1. Le snapshot/reconnexion d'un joueur en cours
+de manche SHALL porter le temps restant serveur autoritaire (`remainingSeconds`)
+pour que le minuteur et l'indice reprennent au même point que l'hôte, avec la
+durée pleine de la manche comme total de référence. Les barres de progression
+hôte, joueur et écran public SHALL être animées par `transform: scaleX(...)`
 (`transform-origin: left`, `will-change: transform`), jamais par `width`, afin
 que chaque tick du minuteur n'invalide ni ne rastérise la page ou les couches
 de l'indice (en particulier sur grand écran PC à DPR élevé). Le rythme du
-dé-floutage SHALL être identique sur mobile et sur PC.
-`prefers-reduced-motion: reduce` SHALL supprimer la transition d'opacité. En
-cas d'échec de chargement, l'indice SHALL être masqué sans afficher le texte
+dé-floutage SHALL être identique sur mobile, PC et en mouvement réduit. En cas
+d'échec de chargement, l'indice SHALL être masqué sans afficher le texte
 alternatif.
 
 #### Scenario: Progression fluide à 375×812 et netteté à 0 restant
 - **WHEN** une manche image se déroule sur une vue joueur 375×812
 - **THEN** le calque flou canvas pré-flouté (sans `filter: blur` CSS plein
   format) recouvre exactement l'image, l'opacité de la couche nette part de 0,
-  progresse entre 0 et 1 avec une transition d'opacité (`transitionProperty:
-  opacity`) sans jamais animer le filtre de l'image nette, et à 0 restant les
-  trois vues affichent la couche nette à opacité 1 avec une durée de
-  transition nulle
+  progresse entre 0 et 1 via une animation Web Animations linéaire (aucune
+  transition CSS d'opacité) sans jamais animer le filtre de l'image nette, et à
+  0 restant les trois vues affichent la couche nette à opacité 1, animation
+  annulée
 
 #### Scenario: Grand écran PC 1920×1080 et barres composites
-- **WHEN** une manche image se déroule sur une vue hôte 1920×1080 avec un
-  joueur mobile 375×812
+- **WHEN** une manche image se déroule sur une vue hôte 1920×1080 avec des
+  joueurs mobiles 375×812 (normal et `prefers-reduced-motion: reduce`)
 - **THEN** le canvas flou reste plafonné à 512 px de bord le plus long (pas de
-  raster de `filter: blur(20px)` 1600×900), les deux vues progressent au même
-  rythme jusqu'à opacité 1 sans transition à 0 restant, et les barres de
+  raster de `filter: blur(20px)` 1600×900), le flou initial est proportionnel à
+  l'image affichée, les trois vues suivent la même courbe d'opacité aux mêmes
+  instants jusqu'à opacité 1 animation annulée à 0 restant, et les barres de
   progression avancent par `transform: scaleX(...)` sans modifier leur largeur
   CSS de layout
 
 #### Scenario: Mouvement réduit et image cassée
 - **WHEN** `prefers-reduced-motion: reduce` est actif ou que l'URL de l'image
   échoue
-- **THEN** aucune transition d'opacité n'est jouée et une image cassée est
-  masquée (cadre, calque flou et image nette retirés) sans alt visible
+- **THEN** le dé-floutage garde la même animation linéaire et le même rythme
+  (aucune transition CSS à neutraliser) et une image cassée est masquée (cadre,
+  calque flou et image nette retirés) sans alt visible
+
+#### Scenario: Reprise en cours de manche (snapshot / reconnexion)
+- **WHEN** un joueur rejoint, rafraîchit ou se reconnecte pendant une manche
+  déjà lancée (ou après une pause)
+- **THEN** le snapshot inclut `remainingSeconds` (temps serveur, figé en pause)
+  et le joueur aligne son minuteur et son indice visuel sur ce temps restant,
+  avec la durée pleine de la manche comme total
 
 ### Requirement: Accessibilité et cohérence transverse
 L'application SHALL conserver les cibles tactiles ≥ 44 px, les focus visibles

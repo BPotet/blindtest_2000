@@ -337,17 +337,23 @@ les surfaces).
       `.r-img-preview` sont correctement étiquetés (`aria-label`, texte
       alternatif), l'image est affichée en deux couches — calque flou statique
       pré-flouté une seule fois dans un `<canvas>` basse résolution (≤ 512 px
-      de bord le plus long, rayon mis à l'échelle pour un `blur(20px)` CSS
-      équivalent, repli `filter` statique) sous image nette dont seule
-      l'opacité progresse (pas d'animation de `filter` coûteuse sur mobile) —
-      couvre exactement l'image à 375×812 et 1920×1080 sans débordement, est
-      nette à 0 restant avec le même rythme mobile/PC, neutralise les
-      transitions en `prefers-reduced-motion` et masque une image cassée sans
-      alt visible ; les barres de progression hôte/joueur/public sont animées
-      par `transform: scaleX(...)` (`transform-origin: left`, `will-change:
-      transform`) et jamais par `width` pour ne pas repeindre la page à chaque
-      tick ; le sélecteur `#ai-media-mode` reste accessible au clavier avec son
-      aide `aria-describedby` aux deux thèmes et à 375×812.
+      de bord le plus long, rayon initial proportionnel à la diagonale
+      affichée ~5,5 %, bornes 6–96 px, rayon canvas mis à l'échelle ; repli
+      `filter` statique) sous image nette dont seule l'opacité progresse via
+      une animation Web Animations linéaire pilotée par le temps restant réel
+      (aucune transition CSS d'opacité, aucune animation de `filter` coûteuse
+      sur mobile) — couvre exactement l'image à 375×812 et 1920×1080 sans
+      débordement, suit la même courbe sur hôte, joueur et écran public ainsi
+      qu'en `prefers-reduced-motion`, se met en pause avec la manche, est nette
+      animation annulée à 0 restant, et masque une image cassée sans alt
+      visible ; le snapshot/reconnexion en cours de manche envoie
+      `remainingSeconds` (serveur, figé en pause) pour que le minuteur et
+      l'indice reprennent au même point que l'hôte ; les barres de progression
+      hôte/joueur/public sont animées par `transform: scaleX(...)`
+      (`transform-origin: left`, `will-change: transform`) et jamais par
+      `width` pour ne pas repeindre la page à chaque tick ; le sélecteur
+      `#ai-media-mode` reste accessible au clavier avec son aide
+      `aria-describedby` aux deux thèmes et à 375×812.
 - [ ] **Sans spoiler** : les propositions restent masquées tant que l'extrait
       n'a pas réellement démarré (hôte/public), la pochette n'apparaît qu'à la
       révélation.
