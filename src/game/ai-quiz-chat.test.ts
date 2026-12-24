@@ -858,6 +858,168 @@ describe('AiQuizChat — édition conversationnelle', () => {
     expect(result.reply).toMatch(/Introuvable/);
   });
 
+  it('résout un titre Remastered et un featuring multi-artiste comme la génération', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Ajout demandé.',
+        operations: [
+          {
+            op: 'add',
+            rounds: [
+              candidate({
+                title: 'Bohemian Rhapsody - Remastered 2011',
+                artist: 'Queen',
+                options: ['Bohemian Rhapsody', 'Leurre A', 'Leurre B', 'Leurre C'],
+                answerLabel: 'Queen — Bohemian Rhapsody - Remastered 2011',
+              }),
+              candidate({
+                title: 'Get Lucky',
+                artist: 'Daft Punk feat. Pharrell Williams',
+                options: ['Get Lucky', 'Leurre A', 'Leurre B', 'Leurre C'],
+                answerLabel: 'Daft Punk feat. Pharrell Williams — Get Lucky',
+              }),
+            ],
+          },
+        ],
+      }),
+    );
+    const previewFetchMock = previewFetch({
+      itunes: [
+        { match: 'bohemian', track: itunesTrack() },
+        {
+          match: 'get lucky',
+          track: itunesTrack({
+            trackId: 222,
+            trackName: 'Get Lucky (feat. Pharrell Williams)',
+            artistName: 'Daft Punk, Pharrell Williams & Nile Rodgers',
+            previewUrl: 'https://audio.test/get-lucky.m4a',
+          }),
+        },
+      ],
+    });
+    const previewService = new PreviewService({
+      fetchFn: previewFetchMock as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const chat = new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+    const result = await chat.chat({
+      message: 'Ajoute ces deux tubes',
+      draft: emptyDraft(),
+    });
+    expect(result.skipped).toEqual([]);
+    expect(result.warnings).toEqual([]);
+    expect(result.rounds).toHaveLength(2);
+    expect(result.rounds[0]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '111',
+      previewTitle: 'Bohemian Rhapsody',
+      previewArtist: 'Queen',
+      answerLabel: 'Queen — Bohemian Rhapsody - Remastered 2011',
+    });
+    expect(result.rounds[1]).toMatchObject({
+      audioSource: 'preview',
+      previewProvider: 'itunes',
+      previewProviderId: '222',
+      previewTitle: 'Get Lucky (feat. Pharrell Williams)',
+      previewArtist: 'Daft Punk, Pharrell Williams & Nile Rodgers',
+    });
+  });
+
+  it('trace requête, compteurs et failureCode quand aucun extrait officiel n’est trouvé', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: 'Ajout demandé.',
+        operations: [
+          {
+            op: 'add',
+            rounds: [
+              candidate({
+                title: 'Introuvable',
+                artist: 'Personne',
+                options: ['Introuvable', 'A', 'B', 'C'],
+                answerLabel: 'Personne — Introuvable',
+              }),
+            ],
+          },
+        ],
+      }),
+    );
+    const previews = previewFetch({ itunes: [], deezer: [] });
+    const previewService = new PreviewService({
+      fetchFn: previews as unknown as typeof fetch,
+      cacheTtlMs: 0,
+    });
+    const logs: AiChatLogEntry[] = [];
+    const chat = new AiQuizChat({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService,
+      maxRetries: 0,
+    });
+    const result = await chat.chat(
+      { message: 'Ajoute Introuvable', draft: emptyDraft([draftRound()]) },
+      { requestId: 'ai-diag-1', logger: (entry) => logs.push(entry) },
+    );
+    expect(result.changed).toBe(false);
+    expect(result.rounds).toHaveLength(1);
+    expect(result.skipped[0]).toMatchObject({
+      title: 'Introuvable',
+      artist: 'Personne',
+      reason: 'no_audio_source',
+      failureCode: 'no_result',
+      roundIndex: 1,
+    });
+    expect(result.reply).toContain('aucun extrait vérifié');
+    const attempts = logs.filter(
+      (entry) =>
+        entry.event === 'ai_chat_revalidation' &&
+        entry.details?.stage === 'preview_search',
+    );
+    expect(attempts.length).toBeGreaterThan(0);
+    expect(attempts[0].details).toMatchObject({
+      status: 'no_match',
+      query: 'Introuvable Personne',
+      provider: 'auto',
+      resultsCount: 0,
+      matchingCount: 0,
+      code: 'no_result',
+      reason: 'no_result',
+    });
+    const skippedLog = logs.find((entry) => entry.code === 'skipped_no_audio_source');
+    expect(skippedLog).toMatchObject({
+      failureType: 'preview_validation',
+      requestId: 'ai-diag-1',
+      details: {
+        failureCode: 'no_result',
+        roundIndex: 1,
+      },
+    });
+    const resultLog = logs.find((entry) => entry.event === 'ai_chat_result');
+    expect(resultLog?.details).toMatchObject({
+      changed: false,
+      skippedCount: 1,
+      skipped: [
+        {
+          title: 'Introuvable',
+          artist: 'Personne',
+          reason: 'no_audio_source',
+          failureCode: 'no_result',
+          roundIndex: 1,
+        },
+      ],
+    });
+  });
+
   it('écarte une vidéo YouTube non vérifiée et explique la raison dans la réponse', async () => {
     const llmFetch = vi.fn(async () =>
       llmReply({
