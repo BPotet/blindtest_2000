@@ -281,12 +281,15 @@ compléter ».
 
 - **Mode chanson de référence** (`mode: "song"`, audio) : le serveur identifie
   d'abord la chanson de départ via iTunes/Deezer (titre, artiste, album, genre,
-  année) en essayant la saisie complète, le titre seul puis Deezer
-  explicitement si la recherche complète ne correspond à rien ; format conseillé
-  « Titre — Artiste » (l'ordre inverse et « par »/« by » sont aussi acceptés).
-  La première requête catalogue part seule, les variantes restantes partent en
-  parallèle et un budget global de 3,5 s bascule sur la saisie parsée non
-  résolue (`resolutionError`) pour ne jamais bloquer sur la chanson de départ.
+  année) avec un plan de requêtes borné à 8 étapes (saisie complète, titres
+  nettoyés des suffixes d'édition/featuring et artiste simplifié, titre de base
+  seul, puis miroirs Deezer explicites) et la même correspondance tolérante que
+  les candidats (variantes d'édition, featuring, contributeurs Deezer) ; format
+  conseillé « Titre — Artiste » (l'ordre inverse et « par »/« by » sont aussi
+  acceptés). La première requête catalogue part seule, les variantes restantes
+  partent en parallèle (même après une erreur de la première) et un budget
+  global de 3,5 s bascule sur la saisie parsée non résolue (`resolutionError`)
+  pour ne jamais bloquer sur la chanson de départ.
   La référence résolue est transmise au prompt du LLM avec des consignes
   dédiées (même univers musical, titres/artistes exacts, pas de faces B
   obscures ni de variantes) et la chanson de référence elle-même est écartée des
@@ -302,10 +305,14 @@ compléter ».
   par candidat) puis fusionnés dans l'ordre déterministe des propositions ; les
   variantes de recherche preview d'un candidat partent en parallèle si la
   requête complète ne trouve rien (timeouts et cache de `PreviewService`
-  inchangés). Chaque génération émet un log structuré `[ai-quiz]` (mode,
-  compte, appels LLM, durée, sources, raisons d'écart, référence bornée, code
-  d'erreur, plus `skipVerification`/`missingAudioCount` sans vérification) sans
-  jamais exposer la clé API.
+  inchangés ; chaque recherche candidate demande 12 résultats sur une fenêtre
+  brute élargie à 25). Chaque génération émet un log structuré `[ai-quiz]`
+  (mode, compte, appels LLM, durée, sources, raisons d'écart, référence
+  bornée, code d'erreur, plus `skipVerification`/`missingAudioCount` sans
+  vérification, et `details.resolution` aplati — une entrée par tentative avec
+  titre/artiste, `outcome`, `skipReason`, `failureCode`, `stage`, `status`,
+  `query`, fournisseur effectif, `resultsCount`, `matchingCount`, `code`,
+  `reason`, `detail`) sans jamais exposer la clé API.
 - **Endpoint** : `POST /api/quizzes/generate` (hôte connecté, limité à
   10 requêtes / minute / IP).
   - Corps : `{ "theme": "Tubes pop des années 80", "mode": "theme" | "song",
@@ -316,9 +323,11 @@ compléter ».
     uniquement, `durationSeconds` 5–30).
   - Réponse `200` : `{ title, theme, mode, mediaMode, requestedCount, count,
     sources: { preview, youtube, image?, unverified? }, skipped: [{ title,
-    artist, reason, detail }], missingImages: [{ title, artist, detail,
-    failureCode, roundIndex }], missingAudio: [{ title, artist, detail,
-    failureCode, roundIndex }], rounds: [...] }` (`image` est présent en mode
+    artist, reason, detail, failureCode? }], missingImages: [{ title, artist,
+    detail, failureCode, roundIndex }], missingAudio: [{ title, artist, detail,
+    failureCode, roundIndex }], rounds: [...] }` (`failureCode` de `skipped`
+    vaut `no_result`, `no_match` ou `provider_error` pour un
+    `no_audio_source` ; `image` est présent en mode
     image et compte les seules images vérifiées ; `missingImages` liste les
     manches conservées sans image ; `missingAudio` et `sources.unverified`
     comptent les manches conservées sans extrait vérifié quand
@@ -372,15 +381,29 @@ compléter ».
   `reason: "reference_excluded"`.
 - **Résolution audio (mode audio)** : pour chaque proposition, recherche d'abord
   un **extrait officiel** via le résolveur existant iTunes puis Deezer
-  (correspondance titre/artiste exigée, tolérante aux variantes courantes :
-  article « The », ponctuation `AC/DC` ↔ `ACDC`, suffixe entre parenthèses du
-  titre) avec un plan de requêtes borné (requête complète, titre seul, puis
-  Deezer forcé) quand iTunes renvoie des résultats non pertinents non vides ;
-  **seulement si aucun extrait officiel n'est trouvé**, repli sur une recherche
+  (correspondance titre/artiste exigée, tolérante aux variantes de catalogue :
+  article « The », ponctuation `AC/DC` ↔ `ACDC`/`R.E.M.` ↔ `REM`, suffixes
+  d'édition entre parenthèses/crochets retirés récursivement sauf parties
+  numérotées `(Part 1)`/`(Pt. 2)`/`(Vol. 3)`, suffixes après tiret `- Remastered
+  2011`/`- Radio Edit`/`- Live`, mentions `feat./ft./featuring/avec` retirées du
+  titre et de l'artiste, alias `pt→part`/`vol→volume`, artistes multiples par
+  sous-ensemble de tokens, et featuring/collaboration confirmé par les
+  contributeurs Deezer `/track/{id}` — au plus 3 lookups exacts en parallèle,
+  mis en cache, erreurs ignorées) avec un plan de requêtes borné à 8 étapes
+  (jusqu'à 4 variantes automatiques : requête complète d'abord, titre nettoyé
+  + artiste brut, titre nettoyé + artiste simplifié, titre de base seul, puis
+  leurs miroirs Deezer explicites) quand iTunes renvoie des résultats non
+  pertinents non vides ou échoue ; chaque recherche de candidat inspecte 12
+  résultats. Un candidat écarté faute de source porte `failureCode`
+  (`no_result`, `no_match`, `provider_error`). Les prompts audio demandent des
+  métadonnées catalogue de base (titre sans suffixe `Remastered`/`Live`/`Radio
+  Edit`/`featuring`, artiste principal ou collectif pour une collaboration).
+  **Seulement si aucun extrait officiel n'est trouvé**, repli sur une recherche
   **YouTube Data API v3** (ID vidéo à 11
   caractères validé). Les candidats épuisés sont signalés dans `skipped` avec
   une raison (`invalid_llm_round`, `duplicate`, `reference_excluded`,
-  `no_audio_source`, `youtube_failed`, `youtube_unavailable`) et un détail. Un
+  `no_audio_source`, `youtube_failed`, `youtube_unavailable`), un détail et le
+  `failureCode` éventuel. Un
   repli YouTube n'est
   retenu que si la vidéo passe la **validation serveur** (lecture intégrée +
   piste audio détectée) : une vidéo illisible, sans son ou non vérifiable est
@@ -503,7 +526,10 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
     conservée sans image porte `imageMissing: true` sans champ `image` et figure
     dans `missingImages: [{ title, artist, detail, failureCode, roundIndex }]` ;
     `warnings` est un tableau d'avertissements sémantiques non bloquants
-    `{ code, message, operation?, operationIndex?, roundIndex?, title? }`).
+    `{ code, message, operation?, operationIndex?, roundIndex?, title? }` ;
+    une entrée de `skipped` porte `title`, `artist`, `reason`, `detail` et,
+    pour un `no_audio_source` issu du catalogue, un `failureCode` (`no_result`,
+    `no_match` ou `provider_error`)).
     `reply` est en français et décrit les changements, les points à vérifier,
     les propositions réellement écartées et les numéros de manche à compléter
     quand des images manquent.
@@ -648,7 +674,11 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   seule une vraie borne dépassée (> 200 opérations normalisées) est refusée.
 - **Résolution et garde-fous serveur** : les opérations sont appliquées dans
   l'ordre ; chaque morceau audio ajouté/remplacé est résolu par extrait
-  officiel iTunes/Deezer puis, en repli seulement, par recherche YouTube ;
+  officiel iTunes/Deezer avec la même correspondance tolérante et le même plan
+  de requêtes borné (≤ 8 étapes) que la génération — variantes d'édition/
+  featuring, accents, article « The », ponctuation, alias, artistes multiples,
+  featuring confirmé par les contributeurs Deezer, 12 résultats inspectés par
+  recherche — puis, en repli seulement, par recherche YouTube ;
   chaque manche image (`imageUrl`/`image`/`imageQuery`) est résolue par le même
   résolveur d'images sûr que la génération (URL http(s) ≤ 500, anti-SSRF + DNS
   + redirections revérifiées, timeout 5 s, `Content-Type: image/*`, ≤ 5 Mo,
@@ -795,8 +825,12 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   nombre d'opérations, extrait borné), opération inconnue, index hors bornes,
   patch vide, champ interdit, manche candidate invalide, > 200 opérations,
   revalidations preview/YouTube/image (`stage`, `attempt`/`maxAttempts`,
-  `status`, code), skips (`preview_validation`, `youtube_validation`,
-  `image_validation`, `duplicate`…), échecs d'image appliqués sans image
+  `status`, `query` envoyée, fournisseur effectif, `resultsCount`,
+  `matchingCount`, `code`/`reason` `provider_error`/`no_result`/`no_match`),
+  skips (`preview_validation`, `youtube_validation`, `image_validation`,
+  `duplicate`…, avec `failureCode`, et récapitulatif `details.skipped` —
+  `title`, `artist`, `reason`, `failureCode`, `roundIndex` — dans
+  `ai_chat_result`), échecs d'image appliqués sans image
   (`ai_chat_failure`, `failureType: "image_validation"`,
   `code: "image_missing_applied"`, `level: "warn"`, `missingImage: true`,
   `reason: "image_unavailable"`, `failureCode`, `roundIndex`, `detail`,
@@ -895,10 +929,14 @@ côté serveur + navigateur, sans yt-dlp, ffmpeg ni stockage R2.
 
 - **Recherche** : dans le constructeur, champ « Extrait officiel 30 s » (ou touche
   Entrée) → `GET /api/previews/search?q=...` (hôte connecté, limité à 30 requêtes
-  / minute / IP). iTunes est interrogé en premier ; Deezer sert de repli si iTunes
-  ne renvoie rien ou échoue. Les versions manifestement non officielles (covers,
-  karaoké, tribute, remix, etc.) sont filtrées ou reléguées, et les résultats sont
-  mis en cache 5 min en mémoire (200 entrées max).
+  / minute / IP). iTunes est interrogé en premier (`media=music`, jusqu'à 25
+  résultats bruts) ; Deezer sert de repli si iTunes ne renvoie rien ou échoue
+  (`limit=25`). La recherche demande 25 résultats au maximum (8 par défaut) pour
+  inspecter au-delà des premières positions, propage les contributeurs Deezer
+  éventuels (`contributors`) et expose un détail borné `/track/{id}` mis en
+  cache pour confirmer un featuring. Les versions manifestement non officielles
+  (covers, karaoké, tribute, remix, etc.) sont filtrées ou reléguées, et les
+  résultats sont mis en cache 5 min en mémoire (200 entrées max).
 - **Sélection** : un clic sur un résultat remplit la manche (fournisseur + ID,
   titre/artiste, pochette, URL d'aperçu) et lance l'écoute dans l'éditeur. La
   réponse révélée est pré-remplie si elle était vide.

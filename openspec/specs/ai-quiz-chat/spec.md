@@ -283,8 +283,10 @@ vérification complète par le résolveur d'images sûr.
 Les opérations SHALL être appliquées dans l'ordre du tableau. Les manches
 audio ajoutées ou remplacées SHALL être résolues côté serveur selon la même
 règle que la génération : extraits officiels iTunes/Deezer d'abord
-(correspondance titre/artiste), puis recherche YouTube Data API uniquement en
-repli. Les manches image ajoutées ou remplacées (candidat portant `imageUrl`,
+(correspondance titre/artiste tolérante aux variantes d'édition/featuring,
+accents, alias et artistes multiples, confirmation des contributeurs Deezer,
+plan borné à 8 requêtes avec miroirs Deezer explicites, 12 résultats inspectés
+par recherche), puis recherche YouTube Data API uniquement en repli. Les manches image ajoutées ou remplacées (candidat portant `imageUrl`,
 `image` ou `imageQuery`) SHALL être résolues par le résolveur d'images sûr sans
 aucun appel preview/YouTube : URL http(s) ≤ 500 caractères, anti-SSRF avec
 résolution DNS et redirections revérifiées, timeout 5 s, `Content-Type:
@@ -297,9 +299,19 @@ temporaire d'un fournisseur limité. Une manche image retenue porte `youtube: ""
 options/`answerLabel` cohérents ; son `artist` peut être absent. Les manches
 existantes non touchées SHALL être conservées telles quelles sans appel réseau
 supplémentaire. Les propositions audio non résolvables ou les doublons SHALL
-être écartés et signalés (`skipped` avec `title`, `artist`, `reason`, `detail`)
-puis mentionnés dans `reply` ; aucune manche sans source audio vérifiée (mode
-audio) ne SHALL être ajoutée. Pour les images, une manche image ajoutée ou
+être écartés et signalés (`skipped` avec `title`, `artist`, `reason`, `detail`
+et, pour un `no_audio_source` issu de la résolution catalogue, `failureCode` :
+`provider_error` | `no_result` | `no_match`) puis mentionnés dans `reply` ;
+aucune manche sans source audio vérifiée (mode audio) ne SHALL être ajoutée.
+Les prompts audio SHALL demander des métadonnées catalogue de base (titre sans
+suffixe `Remastered`/`Live`/`Radio Edit`/`featuring`, artiste principal ou
+collectif pour une collaboration) afin de maximiser les correspondances.
+Chaque tentative de revalidation preview SHALL être journalisée
+(`ai_chat_revalidation`, `stage: "preview_search"`) avec la requête envoyée,
+le fournisseur effectif, `resultsCount`, `matchingCount`, `code`/`reason`
+(`provider_error`, `no_result`, `no_match`) et le statut de tentative, et le
+log final `ai_chat_result` SHALL exposer `details.skipped` (titre, artiste,
+raison, `failureCode` et `roundIndex` éventuels) en plus de `skippedCount`. Pour les images, une manche image ajoutée ou
 remplacée dont le QCM est valide mais dont l'image reste introuvable/refusée
 après toutes les tentatives (429 persistant ou `no_result`, timeout, image
 invalide/trop lourde, URL anti-SSRF, etc.) SHALL être APPLIQUÉE au brouillon
@@ -428,10 +440,21 @@ avertissement, sans skip ni image manquante, `reply` SHALL être conservé.
 - **THEN** une manche preview est ajoutée, la recherche YouTube n'est pas
   appelée, et les manches existantes ne sont pas re-résolues
 
+#### Scenario: Ajout de variantes catalogue (Remastered / featuring)
+- **WHEN** le LLM ajoute un morceau intitulé « Bohemian Rhapsody - Remastered
+  2011 » / « Queen » ou « Get Lucky » / « Daft Punk feat. Pharrell Williams »
+  et que le catalogue renvoie le titre de base / le featuring multi-artistes
+- **THEN** le morceau est résolu comme en génération (variantes d'édition,
+  featuring, artistes multiples, contributeurs Deezer) sans avertissement
+  sémantique erroné, et une manche preview est ajoutée
+
 #### Scenario: Ajout introuvable ou en doublon
 - **WHEN** le LLM propose un morceau sans source audio fiable ou déjà présent
 - **THEN** aucune manche n'est ajoutée pour ce morceau, il figure dans `skipped`
-  et le message de l'assistant explique le retrait
+  (avec `failureCode` éventuel) et le message de l'assistant explique le retrait ;
+  les logs `ai_chat_revalidation` exposent la requête, le fournisseur, les
+  compteurs de résultats/correspondances et le code (`no_result`, `no_match`,
+  `provider_error`), et `ai_chat_result.details.skipped` récapitule les skips
 
 #### Scenario: Remplacement introuvable
 - **WHEN** le LLM remplace une manche par un morceau non résolvable
@@ -768,6 +791,11 @@ court. Les événements SHALL être `ai_chat_failure` (refus/échec),
 `ai_chat_revalidation` (tentatives de recherche/sélection/validation
 preview, YouTube, image) et `ai_chat_result` (succès, no-op, résultat de
 `dedupe`/déduplication finale). Les logs SHALL couvrir au minimum :
+- revalidations preview : `stage`, `attempt`/`maxAttempts`, `status`, `query`
+  réellement envoyée, fournisseur effectif, `resultsCount`, `matchingCount`,
+  `code`/`reason` (`provider_error`, `no_result`, `no_match`), et dans
+  `ai_chat_result` le récapitulatif `details.skipped` (`title`, `artist`,
+  `reason`, `failureCode`, `roundIndex` éventuel) ;
 - erreurs HTTP du LLM (statut, tentative, extrait borné du corps), timeout
   (durée), erreur réseau, réponse vide ou fournisseur (`status`, `attempt`,
   `maxAttempts`, `model`, `responseModel`, `provider`, `finishReason`,

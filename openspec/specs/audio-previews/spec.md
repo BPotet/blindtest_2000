@@ -11,11 +11,16 @@ des aperçus de ~30 s, lus nativement par le navigateur de l'hôte._
 Un hôte connecté SHALL pouvoir rechercher des morceaux par titre et/ou artiste
 via `GET /api/previews/search?q=...` (requête normalisée, 2 à 120 caractères,
 authentification requise, limite de 30 requêtes/minute/IP). Le service SHALL
-interroger **iTunes Search** en priorité, puis basculer sur **Deezer** si iTunes
-échoue ou ne renvoie aucun résultat, filtrer les versions manifestement non
-officielles (covers, karaoké, tribute, remix…), et renvoyer des résultats
-structurés `{ provider, providerId, title, artist, artworkUrl?, previewUrl,
-duration? }`.
+interroger **iTunes Search** en priorité (`entity=song`, `media=music`, jusqu'à
+25 résultats bruts), puis basculer sur **Deezer** si iTunes échoue ou ne renvoie
+aucun résultat (recherche Deezer jusqu'à 25 résultats), filtrer les versions
+manifestement non officielles (covers, karaoké, tribute, remix…), et renvoyer
+des résultats structurés `{ provider, providerId, title, artist, artworkUrl?,
+previewUrl, duration?, contributors? }`. Le nombre demandé est plafonné à 25
+(défaut public 8) afin de pouvoir inspecter les résultats pertinents au-delà des
+premières positions. Les contributeurs/interprètes renvoyés par Deezer (champ
+`contributors` ou détail `/track/{id}`) SHALL être propagés sans exposer de
+données non bornées.
 
 #### Scenario: Recherche réussie via iTunes
 - **WHEN** l'hôte cherche un titre disponible sur iTunes
@@ -25,6 +30,14 @@ duration? }`.
 #### Scenario: Repli Deezer
 - **WHEN** iTunes échoue, dépasse le timeout ou ne renvoie aucun résultat
 - **THEN** l'endpoint interroge Deezer et renvoie ses résultats
+
+#### Scenario: Fenêtre de résultats élargie et contributeurs Deezer
+- **WHEN** l'hôte ou le résolveur demande jusqu'à 25 résultats (ou le défaut 8)
+- **THEN** iTunes est interrogé avec `media=music` et `limit=25` (Deezer
+  `limit=25`), la réponse est plafonnée à 25 résultats (8 par défaut), et les
+  contributeurs Deezer éventuellement fournis sont conservés dans chaque
+  résultat ; le détail `/track/{id}` peut être consulté de façon bornée et mise
+  en cache pour confirmer un featuring absent du nom d'artiste principal
 
 #### Scenario: Entrée invalide ou non authentifiée
 - **WHEN** la requête est vide/trop courte ou l'hôte n'est pas connecté
@@ -154,8 +167,15 @@ précharger l'image du payoff au démarrage de l'extrait.
   obligatoire.
 - Les recherches réelles (français, Noël, anglais, anime, jeux vidéo) donnent de
   bons résultats, mais iTunes place parfois des covers/derivatives en tête
-  (souvent corrigé en précisant l'artiste). Les bandes-son Nintendo (Zelda, Mario)
-  ne sont généralement disponibles qu'en covers/arrangements.
+  (souvent corrigé en précisant l'artiste) et peut répondre HTTP 403 sur des
+  rafales de requêtes ; élargir la fenêtre à 25 résultats et interroger Deezer
+  en miroir explicite permet de retrouver le bon morceau plus loin dans les
+  résultats. Les bandes-son Nintendo (Zelda, Mario) ne sont généralement
+  disponibles qu'en covers/arrangements.
+- La recherche Deezer ne renvoie pas les contributeurs : le détail
+  `/track/{id}` les expose (ex. « Bande organisée » créditée Kofs avec Jul
+  parmi les contributeurs) et sert à confirmer un featuring sans accepter un
+  artiste réellement différent.
 - Variable optionnelle `PREVIEW_COUNTRY` (défaut `fr`) pour la recherche iTunes.
 - Limites : catalogue non exhaustif, API publiques soumises à rate-limit et
   changements, lecture nécessitant internet côté hôte, durée limitée à 30 s ;

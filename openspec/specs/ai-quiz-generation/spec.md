@@ -47,7 +47,8 @@ et `/api/register` sans jamais exposer la clé.
   `image`), le récapitulatif `sources` (`{ preview, youtube }`, avec `image`
   en mode image comptant les seules images vérifiées et `unverified` en mode
   audio sans vérification comptant les manches sans extrait), les propositions
-  écartées avec leur raison (`skipped`), les manches conservées sans image
+  écartées avec leur raison (`skipped`, avec `failureCode` optionnel tiré de la
+  résolution audio : `no_result`, `no_match`, `provider_error`), les manches conservées sans image
   (`missingImages`: titre, artiste, détail contrôlé, `failureCode` et
   `roundIndex` 0-based) quand la résolution d'image a échoué et les manches
   conservées sans extrait (`missingAudio`: titre, artiste, détail contrôlé,
@@ -141,12 +142,18 @@ résultat correspondant ; une saisie « Titre — Artiste » (ou ordre inverse,
 « par »/« by ») SHALL être parsée dans les deux sens. La résolution SHALL ne
 jamais lever : en cas d'échec ou d'absence de correspondance, la saisie parsée
 est transmise comme référence non résolue (`resolved: false`) sans bloquer la
-génération. Sa latence SHALL être bornée : la première requête (saisie
-complète) part seule, les variantes restantes du plan de requêtes partent en
-parallèle, et un budget global (3,5 s) bascule sur la référence parsée non
-résolue (`resolutionError` « Délai de résolution catalogue dépassé ») si le
-catalogue est trop lent, afin de ne jamais bloquer la génération sur la
-chanson de départ. Avec `skipVerification: true`, aucun appel catalogue n'est
+génération. Le plan de requêtes borné (maximum 8 étapes) inclut la saisie
+complète, les titres nettoyés des suffixes d'édition/featuring et l'artiste
+simplifié, le titre de base seul, puis des miroirs Deezer explicites pour ne
+pas rester bloqué sur des résultats iTunes non pertinents non vides ; chaque
+recherche de référence inspecte jusqu'à 5 résultats avec la même correspondance
+tolérante et la confirmation par contributeurs. Sa latence SHALL être bornée :
+la première requête (saisie complète) part seule, les variantes restantes du
+plan de requêtes partent en parallèle (même après une erreur de la première),
+et un budget global (3,5 s) bascule sur la référence parsée non résolue
+(`resolutionError` « Délai de résolution catalogue dépassé ») si le catalogue
+est trop lent, afin de ne jamais bloquer la génération sur la chanson de
+départ. Avec `skipVerification: true`, aucun appel catalogue n'est
 lancé : la saisie est simplement parsée en référence non résolue
 (`resolved: false`), transmise au LLM et utilisée pour exclure la chanson de
 référence. En `mediaMode: "image"`, aucune résolution de chanson ni aucun
@@ -167,15 +174,37 @@ LLM la propose à nouveau.
 
 La résolution des candidats SHALL être plus robuste et bornée en latence :
 correspondance titre/artiste tolérante aux variantes courantes (article initial
-« The », ponctuation compacte `AC/DC` ↔ `ACDC`, suffixes entre parenthèses du
-titre), plan de requêtes borné pour les extraits officiels (requête complète,
-titre seul, puis les mêmes requêtes sur Deezer forcé), avec la requête
-complète lancée seule puis les variantes restantes en parallèle lorsqu'elle ne
-trouve rien et sans échec fournisseur ; les candidats d'un même lot SHALL être
+« The », ponctuation compacte `AC/DC` ↔ `ACDC`, R.E.M. ↔ REM, suffixes
+d'édition entre parenthèses/crochets retirés récursivement sauf parties
+numérotées comme `(Part 1)`/`(Pt. 2)`/`(Vol. 3)`, mentions `feat./ft./featuring/avec`
+retirées du titre et de l'artiste, suffixes après tiret de type `- Remastered
+2011`, `- 2011 Remaster`, `- Radio Edit`, `- Live`, alias `pt→part`,
+`vol→volume`, artistes multiples/featurings compatibles par sous-ensemble de
+tokens, et confirmation d'un featuring/collaboration via les contributeurs
+Deezer `/track/{id}` limités à 3 lookups exacts par recherche et mis en cache).
+Les résultats catalogue sont inspectés au-delà des premières positions :
+recherche de candidat demandée à 12 résultats (bruts élargis à 25), fenêtre de
+référence conservée à 5. Le plan de requêtes borné pour les extraits officiels
+compte au maximum 8 étapes : jusqu'à 4 variantes automatiques (requête complète
+d'abord, titre nettoyé + artiste brut, titre nettoyé + artiste simplifié,
+titre de base seul) puis leurs miroirs Deezer explicites pour ne pas rester
+bloqué sur des résultats iTunes non pertinents ; la requête complète est
+lancée seule puis les variantes restantes partent en parallèle lorsqu'elle ne
+trouve rien, y compris si elle a échoué (`provider_error`), afin qu'une erreur
+iTunes n'empêche pas le repli Deezer. Les candidats d'un même lot SHALL être
 résolus par fenêtres bornées (4 candidats maximum en parallèle, chacun avec un
 instantané du registre anti-doublon) puis fusionnés/dédoublonnés dans l'ordre
 déterministe des propositions, sans jamais dépasser 4 résolutions simultanées
-ni relancer une résolution déjà effectuée. Le mode chanson SHALL disposer d'un appel LLM de réserve supplémentaire
+ni relancer une résolution déjà effectuée. Chaque tentative preview expose une
+requête réellement envoyée, le fournisseur effectif, le nombre de résultats
+(`resultsCount`), le nombre de correspondances (`matchingCount`) et un code
+d'échec (`provider_error`, `no_result`, `no_match`) ; un candidat
+`no_audio_source` porte un `failureCode` agrégé (`provider_error`,
+`no_result` ou `no_match` selon que toutes les tentatives ont échoué, qu'aucune
+n'a renvoyé de résultat ou que seuls des résultats non pertinents ont été
+trouvés). Les prompts audio SHALL demander des métadonnées catalogue de base
+(titre sans suffixe `Remastered`/`Live`/`Radio Edit`/`featuring`, artiste
+principal ou collectif pour une collaboration) en plus de l'orthographe exacte. Le mode chanson SHALL disposer d'un appel LLM de réserve supplémentaire
 par rapport au mode thème (budget proportionnel au mode thème + 1, plafonné à
 10, un réglage explicite restant prioritaire). Un lot dont la réponse est du
 JSON invalide/tronqué ou ne respecte pas le schéma SHALL être retenté de façon
@@ -192,7 +221,13 @@ nombre demandé/obtenu, le nombre d'appels LLM, la durée, les sources, le
 décompte des raisons d'écart, la référence bornée et le code d'erreur éventuel ;
 en génération sans vérification il SHALL inclure `skipVerification: true` et
 `missingAudioCount`, sans jamais exposer la clé API ni de secret (valeurs
-bornées/expurgées). Dans l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
+bornées/expurgées). Le détail diagnostique `details.resolution` SHALL lister,
+à plat et dans la limite de 100 entrées, une entrée par tentative avec
+l'identité du candidat (`title`, `artist`, `outcome`, `skipReason` et
+`failureCode` éventuel) et les champs de tentative (`stage`, `attempt`,
+`maxAttempts`, `status`, `query`, `provider`, `resultsCount`,
+`matchingCount`, `code`, `reason`, `detail`, `providerId`), afin que les logs
+bornés conservent la requête et la raison exacte d'un échec. Dans l'interface hôte, la raison `reference_excluded` SHALL être libellée « chanson
 de référence exclue » et l'aide du mode chanson SHALL indiquer le format
 conseillé « Titre — Artiste » ainsi que la résolution catalogue et l'exclusion
 de la référence.
@@ -222,9 +257,38 @@ de la référence.
 #### Scenario: Repli de recherche preview plus tolérant
 - **WHEN** iTunes renvoie des résultats non pertinents non vides pour la
   requête complète d'un candidat ou d'une référence
-- **THEN** le serveur retente le titre seul puis Deezer explicitement, et
-  accepte les variantes courantes de titre/artiste (article « The », `AC/DC` ↔
-  `ACDC`, suffixe entre parenthèses)
+- **THEN** le serveur retente jusqu'à 4 variantes automatiques (titre nettoyé +
+  artiste simplifié, titre de base seul) et leurs miroirs Deezer explicites
+  (maximum 8 étapes), inspecte jusqu'à 12 résultats par recherche de candidat
+  (5 pour une référence) et accepte les variantes courantes de titre/artiste
+  (article « The », `AC/DC` ↔ `ACDC`/`R.E.M.` ↔ `REM`, suffixe entre
+  parenthèses, alias `pt`/`part`, `vol`/`volume`)
+
+#### Scenario: Variantes d'édition, featuring et accents résolus
+- **WHEN** le candidat s'intitule par exemple « Bohemian Rhapsody - Remastered
+  2011 » / « Queen » ou « Get Lucky » / « Daft Punk feat. Pharrell Williams »,
+  ou comporte des accents/ponctuation (« Déjà Vu » / « Beyoncé »)
+- **THEN** le titre est rapproché de sa forme catalogue (« Bohemian Rhapsody »,
+  « Get Lucky (feat. Pharrell Williams) ») et accepté, l'artiste multi-interprètes
+  (« Daft Punk, Pharrell Williams & Nile Rodgers ») est compatible, et une
+  manche preview est créée sans être écartée
+
+#### Scenario: Featuring confirmé par les contributeurs Deezer
+- **WHEN** la recherche Deezer renvoie un titre exact (« Bande organisée »)
+  crédité à un autre artiste principal (Kofs) alors que le candidat cite un
+  contributeur (Jul), et que le détail `/track/{id}` le confirme
+- **THEN** le résolveur consulte au plus 3 détails exacts en parallèle, confirme
+  la correspondance via `contributors` et retient l'extrait Deezer ; une erreur
+  de ces lookups est ignorée sans faire échouer la résolution
+
+#### Scenario: Diagnostics d'échec de résolution
+- **WHEN** aucun extrait officiel n'est trouvé après toutes les variantes et
+  aucune source fiable n'est disponible
+- **THEN** le candidat `no_audio_source` porte un `failureCode`
+  (`provider_error`, `no_result` ou `no_match`), et le log `[ai-quiz]` contient
+  `details.resolution` aplati (une entrée par tentative) avec la requête, le
+  fournisseur effectif, `resultsCount`, `matchingCount` et le code exact, y
+  compris `provider_error` quand iTunes et Deezer échouent
 
 #### Scenario: Lot LLM illisible retenté
 - **WHEN** un appel LLM renvoie un JSON invalide, tronqué ou un schéma hors
