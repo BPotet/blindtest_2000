@@ -173,3 +173,35 @@ restent disponibles.
   génération IA, chat IA, UI/UX) s'exécute après introduction des 3 volets
 - **THEN** tous les parcours passent, y compris avec le DOM replié (détails
   YouTube/image) et les cartes de manches non sélectionnées masquées
+
+### Requirement: Choix du mode de réponse et UI écrite accessible
+La modale de configuration de salle SHALL proposer un choix explicite du mode
+de réponse : « QCM (4 choix) » (défaut) ou « Écrit (artiste + titre) », avec
+résumé dans la modale et le récapitulatif du lobby. Le mode SHALL être visible
+sur les écrans hôte, joueur et public. En mode écrit, l'écran joueur SHALL
+remplacer les boutons de propositions par deux champs étiquetés (Artiste, Titre
+ou le champ adapté) avec consignes claires, cibles ≥ 44 px, focus visible,
+compatible mobile 375×812, soumission par bouton (et Entrée), verrouillage
+explicite de la réponse, et affichage de la réponse correcte au résultat. Le
+mode QCM existant SHALL rester inchangé. Les commandes de pause et de reprise
+en main de la partie automatique SHALL être accessibles au clavier avec des
+libellés explicites et rester visibles sur mobile.
+
+#### Scenario: Configuration du mode de réponse
+- **WHEN** l'hôte ouvre la configuration de salle et choisit « Écrit »
+- **THEN** le résumé affiche le mode écrit et la salle créée transmet ce mode au
+  lobby, aux joueurs et à l'écran public
+
+#### Scenario: Écran joueur en mode écrit sur mobile 375×812
+- **WHEN** un joueur rejoint une salle en mode écrit et qu'une manche démarre
+  à 375×812
+- **THEN** il voit les champs Artiste et Titre (ou le champ adapté), les
+  consignes, un bouton de validation ≥ 44 px, aucun débordement horizontal, et
+  après envoi la réponse est verrouillée puis la réponse correcte est révélée au
+  résultat
+
+#### Scenario: Pause et reprise en main accessibles en partie automatique
+- **WHEN** l'hôte joue une partie automatique au clavier ou sur mobile
+- **THEN** les boutons de pause/reprise et de reprise en main sont visibles,
+  focalisables, avec `aria-pressed` ou libellé explicite, et permettent de
+  reprendre le contrôle manuel

@@ -166,3 +166,88 @@ place à un joueur, ni empêcher l'hôte de reprendre la main sur sa salle.
 #### Scenario: Reconnexion d'un joueur
 - **WHEN** un joueur recharge en cours de partie
 - **THEN** il retrouve son score et l'état courant de la manche
+
+### Requirement: Modes de réponse choisis à l'ouverture (QCM 4 choix ou écrit)
+L'hôte SHALL choisir le mode de réponse de la salle à l'ouverture, parmi
+`qcm` (défaut, QCM à 4 propositions) et `write` (saisie libre en deux champs
+« Artiste » et « Titre »). Le mode SHALL être transmis aux joueurs, à l'hôte et
+à l'écran public dès la création de la salle, appliqué à toutes les manches de
+la partie, et reflété dans les snapshots de reconnexion. Le mode `qcm` SHALL
+rester le comportement par défaut sans régression. En mode `write`, le serveur
+SHALL NOT envoyer les propositions (`options`) aux joueurs avant la révélation,
+et SHALL exposer un libellé d'attente adapté à la question (artiste + titre pour
+un morceau, titre d'œuvre pour un film/série/jeu/album, année pour une question
+d'année, artiste pour une question d'artiste). La réponse écrite SHALL être
+validée côté serveur (source de vérité) avec une tolérance aux accents, à la
+casse, à la ponctuation, aux articles, aux mentions `feat.`/`ft.` et aux suffixes
+de variante (`remaster`, `live`, `remix`, `edit`, etc.), une petite tolérance aux
+fautes de frappe, et l'acceptation des champs artiste/titre inversés. La réponse
+écrite d'un joueur SHALL être verrouillée au premier envoi (solo) ; en équipes,
+les votes écrits sont modifiables puis verrouillés par majorité (départage au
+premier vote). La réponse révélée (`answerLabel`) SHALL toujours être affichée au
+résultat, et le score SHALL être calculé à partir des horodatages serveur comme en
+QCM.
+
+#### Scenario: QCM 4 choix par défaut
+- **WHEN** l'hôte ouvre une salle sans changer le mode de réponse
+- **THEN** la salle fonctionne en QCM comme auparavant et les joueurs voient les
+  propositions à 4 choix
+
+#### Scenario: Salle en mode écrit
+- **WHEN** l'hôte choisit « Écrit (artiste + titre) » et ouvre la salle
+- **THEN** l'hôte, les joueurs et l'écran public affichent le mode écrit, les
+  joueurs reçoivent deux champs Artiste et Titre (ou le champ adapté à la
+  question) sans les propositions QCM, et aucune proposition n'est transmise
+  aux joueurs pendant la manche
+
+#### Scenario: Validation tolérante de la réponse écrite
+- **WHEN** la réponse attendue est « Édith Piaf — La vie en rose » et qu'un
+  joueur saisit « edith piaf » et « La Vie En Rose (Remastered) »
+- **THEN** la réponse est acceptée comme correcte
+
+#### Scenario: Champs inversés acceptés
+- **WHEN** un joueur saisit le titre dans le champ Artiste et l'artiste dans le
+  champ Titre
+- **THEN** la réponse est acceptée si les deux valeurs correspondent aux
+  réponses attendues
+
+#### Scenario: Mauvaise réponse écrite refusée
+- **WHEN** un joueur saisit un artiste ou un titre erroné
+- **THEN** la réponse est comptée comme incorrecte et la réponse correcte est
+  révélée au résultat
+
+#### Scenario: Manche d'œuvre ou d'année en mode écrit
+- **WHEN** la question demande un film, une série, un jeu, une œuvre ou une
+  année en mode écrit
+- **THEN** le joueur voit le libellé attendu adapté (titre de l'œuvre ou année)
+  et sa réponse est validée contre la bonne proposition (artiste non requis)
+
+#### Scenario: Repli sans métadonnées exploitables
+- **WHEN** une manche n'a ni `previewTitle`/`previewArtist` ni libellé
+  exploitable (image, YouTube, quiz pur)
+- **THEN** la validation s'appuie sur `answerLabel` et la bonne proposition et
+  la manche reste jouable en mode écrit
+
+### Requirement: Partie automatique : pause et reprise en main par l'hôte
+En partie automatique, l'enchaînement (révélation, manche suivante, fin de
+partie) SHALL rester automatique et synchronisé entre l'hôte, les joueurs et
+l'écran public. L'hôte SHALL pouvoir suspendre l'enchaînement en cours de manche
+(pause/reprise) et reprendre la main à tout moment pendant le résultat pour
+arrêter le décompte automatique et retrouver les contrôles manuels (« Manche
+suivante », « Terminer la partie »), sans casser le déroulé manuel existant.
+
+#### Scenario: Pause et reprise en partie automatique
+- **WHEN** l'hôte met en pause pendant une manche automatique puis reprend
+- **THEN** le minuteur et l'extrait sont gelés puis reprennent au même point et
+  l'enchaînement automatique se poursuit
+
+#### Scenario: Reprise en main pendant le décompte automatique
+- **WHEN** l'hôte reprend la main pendant l'écran de résultat automatique
+- **THEN** le décompte est annulé, les boutons manuels redeviennent visibles et
+  l'hôte peut lancer la manche suivante ou terminer la partie
+
+#### Scenario: Enchaînement automatique sans clic de validation
+- **WHEN** une manche se termine en mode automatique (minuteur écoulé ou tous
+  les joueurs ayant répondu)
+- **THEN** la révélation puis la manche suivante (ou le podium) s'enchaînent
+  sans clic de révélation supplémentaire, avec décompte visible côté joueurs

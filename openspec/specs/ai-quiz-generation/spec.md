@@ -348,3 +348,30 @@ concernées et une manche persistée sans `imageUrl` (quiz pur jouable).
 - **WHEN** l'API renvoie une erreur (503, 422, 502, réseau)
 - **THEN** un message clair est affiché dans le panneau, l'état de chargement
   est réinitialisé et le constructeur n'est pas modifié
+
+### Requirement: Prompts compatibles QCM 4 choix homogènes et mode écrit
+Les prompts système de génération audio et image SHALL imposer explicitement :
+(a) exactement 4 propositions distinctes, homogènes et de même format (sans
+mélange titre seul / « Artiste — Titre »), avec une seule bonne réponse et
+`correctIndex` entre 0 et 3 ; (b) un champ `title` égal au titre complet et
+exact du morceau ou de l'œuvre, sans troncature ni sous-titre seul ; (c) un
+champ `artist` fiable et complet (artiste/compositeur) quand il s'applique ;
+(d) un `answerLabel` non ambigu, complet et cohérent avec `title`/`artist`,
+utilisable comme réponse attendue en mode écrit ; (e) aucune réponse multiple
+possible (une seule graphie acceptée, pas de variantes ambiguës) ; (f) pour le
+mode audio, des durées d'extrait et des questions cohérentes avec le
+déroulement automatique. Les morceaux/œuvres générés SHALL rester exploitables
+en QCM 4 choix comme en saisie écrite « Artiste + Titre » grâce aux métadonnées
+`previewTitle`/`previewArtist` (ou `title`/`artist`) conservées.
+
+#### Scenario: Assertions sur les prompts générés
+- **WHEN** la génération audio ou image construit le prompt système
+- **THEN** le prompt contient les consignes explicites de 4 propositions
+  homogènes, de titre complet exact, d'artiste fiable, de `answerLabel` non
+  ambigu et compatible avec la validation écrite
+
+#### Scenario: Manches générées compatibles avec les deux modes
+- **WHEN** une manche est générée par IA puis enregistrée
+- **THEN** elle comporte 4 options homogènes, un titre/artiste complet et des
+  métadonnées `previewTitle`/`previewArtist` (ou `title`/`artist`) permettant de
+  valider une réponse écrite en artiste + titre

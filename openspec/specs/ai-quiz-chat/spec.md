@@ -1087,3 +1087,23 @@ sur desktop avec la sidebar hôte.
 - **WHEN** l'hôte ouvre le constructeur sans `OPENAI_API_KEY`
 - **THEN** le badge `Indisponible` et la notice sont visibles, les contrôles
   sont désactivés et aucun appel à `/api/quizzes/ai-chat` n'est effectué
+
+### Requirement: Prompts du chat compatibles QCM 4 choix et mode écrit
+Le prompt système du chat d'édition SHALL imposer que toute manche ajoutée ou
+remplacée reste compatible avec les modes de réponse de la salle : 4
+propositions distinctes et homogènes en QCM, titre complet et exact (`title`),
+artiste fiable (`artist`), `answerLabel` non ambigu cohérent avec ces champs, et
+aucune réponse multiple possible. Les métadonnées `previewTitle`/`previewArtist`
+des manches résolues SHALL être conservées dans le brouillon pour permettre la
+validation en mode écrit.
+
+#### Scenario: Assertions sur le prompt du chat
+- **WHEN** le chat d'édition construit son prompt système
+- **THEN** le prompt contient les consignes explicites de 4 propositions
+  homogènes, de titre complet exact, d'artiste fiable et de `answerLabel` non
+  ambigu compatible avec la saisie écrite
+
+#### Scenario: Manches éditées par chat restent compatibles écrit
+- **WHEN** l'hôte demande au chat d'ajouter ou remplacer une manche
+- **THEN** la manche résolue comporte 4 options homogènes et un couple
+  titre/artiste complet utilisable en QCM comme en réponse écrite
