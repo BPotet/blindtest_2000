@@ -32,6 +32,8 @@ describe('generateQuizSchema', () => {
     expect(generateQuizSchema.parse({ theme: 'ok', mediaMode: 'audio' }).mediaMode).toBe('audio');
     expect(generateQuizSchema.parse({ theme: 'ok', mediaMode: 'image' }).mediaMode).toBe('image');
     expect(generateQuizSchema.parse({ theme: 'ok' }).mediaMode).toBeUndefined();
+    expect(generateQuizSchema.parse({ theme: 'ok', skipVerification: true }).skipVerification).toBe(true);
+    expect(generateQuizSchema.parse({ theme: 'ok' }).skipVerification).toBeUndefined();
   });
 
   it('refuse un thème vide, trop court ou trop long', () => {
@@ -53,6 +55,7 @@ describe('generateQuizSchema', () => {
     expect(generateQuizSchema.safeParse({ theme: 'ok', durationSeconds: 31 }).success).toBe(false);
     expect(generateQuizSchema.safeParse({ theme: 'ok', mode: 'artist' }).success).toBe(false);
     expect(generateQuizSchema.safeParse({ theme: 'ok', mediaMode: 'video' }).success).toBe(false);
+    expect(generateQuizSchema.safeParse({ theme: 'ok', skipVerification: 'oui' }).success).toBe(false);
     expect(generateQuizSchema.safeParse({ theme: 'ok', title: 'x'.repeat(121) }).success).toBe(false);
     expect(generateQuizSchema.safeParse({}).success).toBe(false);
   });

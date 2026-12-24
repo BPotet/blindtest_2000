@@ -661,6 +661,82 @@ describe('Génération IA — mode chanson de référence', () => {
     const body = (await res.json()) as any;
     expect(String(body.message)).toContain('format « Titre — Artiste »');
   });
+
+  it('conserve les manches sans vérification (skipVerification) sans appel preview/YouTube ni catalogue, et les persiste', async () => {
+    const res = await generate({
+      theme: 'Bohemian Rhapsody — Queen',
+      mode: 'song',
+      count: 1,
+      durationSeconds: 12,
+      skipVerification: true,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body).toMatchObject({
+      mode: 'song',
+      mediaMode: 'audio',
+      requestedCount: 1,
+      count: 1,
+      sources: { preview: 0, youtube: 0, unverified: 1 },
+    });
+    expect(body.rounds).toHaveLength(1);
+    expect(body.rounds[0]).toMatchObject({
+      youtube: '',
+      audioMissing: true,
+      durationSeconds: 12,
+      question: 'Quel est ce morceau ?',
+      options: ['Somebody To Love', 'We Will Rock You', "Don't Stop Me Now", 'Under Pressure'],
+      correctIndex: 0,
+      answerLabel: 'Queen — Somebody To Love',
+    });
+    expect(body.rounds[0].audioSource).toBeUndefined();
+    expect(body.rounds[0].previewProvider).toBeUndefined();
+    expect(body.rounds[0].previewUrl).toBeUndefined();
+    expect(body.missingAudio).toEqual([
+      expect.objectContaining({
+        title: 'Somebody To Love',
+        artist: 'Queen',
+        failureCode: 'verification_skipped',
+        roundIndex: 0,
+      }),
+    ]);
+    expect(body.skipped).toEqual([
+      expect.objectContaining({ title: 'Bohemian Rhapsody', reason: 'reference_excluded' }),
+    ]);
+    expect(previewFetch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+    const llmBody = JSON.parse(
+      String((llmFetch.mock.calls[0] as [string, RequestInit])[1].body),
+    );
+    const userPrompt = String(llmBody.messages[1].content);
+    expect(userPrompt).toContain('"resolved":false');
+    expect(userPrompt).toContain('"title":"Bohemian Rhapsody"');
+    expect(userPrompt).toContain('"artist":"Queen"');
+
+    // Enregistrement non bloqué d'un brouillon dont la manche n'a pas d'extrait vérifié.
+    const saved = await fetch(`http://localhost:${port}/api/quizzes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: body.title, rounds: body.rounds }),
+    });
+    expect(saved.status).toBe(201);
+    const { id } = (await saved.json()) as { id: string };
+    const loaded = (await (
+      await fetch(`http://localhost:${port}/api/quizzes/${id}`, { headers: { Cookie: cookie } })
+    ).json()) as any;
+    expect(loaded.rounds).toHaveLength(1);
+    expect(loaded.rounds[0]).toMatchObject({
+      youtubeId: '',
+      durationSeconds: 12,
+      question: 'Quel est ce morceau ?',
+      options: ['Somebody To Love', 'We Will Rock You', "Don't Stop Me Now", 'Under Pressure'],
+      correctIndex: 0,
+      answerLabel: 'Queen — Somebody To Love',
+    });
+    expect(loaded.rounds[0].audioSource).toBeUndefined();
+    expect(loaded.rounds[0].previewProvider).toBeUndefined();
+  });
 });
 
 

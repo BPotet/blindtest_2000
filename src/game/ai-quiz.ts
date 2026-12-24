@@ -55,6 +55,10 @@ export const AI_MAX_CANDIDATES = 15;
 export const AI_DEFAULT_MAX_LLM_CALLS = 2;
 export const AI_MAX_LLM_CALLS = 10;
 export const AI_DEFAULT_TIMEOUT_MS = 45_000;
+/** Budget maximal de résolution de la chanson de référence (au-delà : fallback parsé). */
+export const AI_REFERENCE_RESOLVE_TIMEOUT_MS = 3_500;
+/** Nombre de candidats résolus en parallèle (borné pour la latence et les quotas). */
+export const AI_CANDIDATE_RESOLUTION_CONCURRENCY = 4;
 
 export type GenerationMode = 'theme' | 'song';
 export type MediaMode = 'audio' | 'image';
@@ -138,6 +142,12 @@ export interface GeneratedRound {
    * manche telle quelle (avertissement non bloquant).
    */
   imageMissing?: boolean;
+  /**
+   * Manche audio conservée sans extrait vérifié (génération « sans vérification
+   * des extraits ») : le QCM est complet, l'admin choisit l'extrait dans
+   * l'éditeur ou enregistre la manche comme question sans audio.
+   */
+  audioMissing?: boolean;
   audioSource?: 'preview' | 'youtube';
   previewProvider?: PreviewProvider;
   previewProviderId?: string;
@@ -188,12 +198,31 @@ export interface MissingImage {
   roundIndex?: number;
 }
 
+/**
+ * Manche audio conservée sans extrait vérifié (génération sans vérification) :
+ * marquée pour complément manuel dans l'éditeur, sans écarter la manche.
+ */
+export interface MissingAudio {
+  title: string;
+  artist: string;
+  detail: string;
+  failureCode?: string;
+  /** Index 0-based de la manche concernée dans le brouillon. */
+  roundIndex?: number;
+}
+
 export interface GenerateQuizInput {
   theme: string;
   count?: number;
   mode?: GenerationMode;
   /** Mode des manches : extraits audio (défaut) ou images sans audio. */
   mediaMode?: MediaMode;
+  /**
+   * Mode audio uniquement : conserve les manches proposées par le LLM sans
+   * vérifier les extraits preview/YouTube (aucun appel réseau de résolution).
+   * Défaut (false/absent) : vérification stricte historique.
+   */
+  skipVerification?: boolean;
   durationSeconds?: number;
   title?: string;
 }
@@ -209,7 +238,9 @@ export interface GenerateQuizResult {
   skipped: SkippedCandidate[];
   /** Manches conservées sans image après échec de résolution (avertissement non bloquant). */
   missingImages: MissingImage[];
-  sources: { preview: number; youtube: number; image?: number };
+  /** Manches audio conservées sans extrait vérifié (génération sans vérification). */
+  missingAudio: MissingAudio[];
+  sources: { preview: number; youtube: number; image?: number; unverified?: number };
 }
 
 export class LLMGenerationError extends Error {
@@ -273,7 +304,9 @@ export interface QuizGenerationLogEntry {
   count?: number;
   llmCalls?: number;
   durationMs?: number;
-  sources?: { preview: number; youtube: number; image?: number };
+  sources?: { preview: number; youtube: number; image?: number; unverified?: number };
+  skipVerification?: boolean;
+  missingAudioCount?: number;
   skippedCount?: number;
   skippedReasons?: Record<string, number>;
   reference?: {
@@ -285,6 +318,7 @@ export interface QuizGenerationLogEntry {
     genre?: string;
     year?: number;
     provider?: string;
+    resolutionError?: string;
   };
   error?: string;
   code?: string;
@@ -514,15 +548,31 @@ function referenceTitleMatchesRaw(rawInput: string, title: string): boolean {
   });
 }
 
+/** Construit une référence non résolue à partir de la saisie parsée (sans réseau). */
+export function unresolvedReferenceSong(input: string, resolutionError?: string): ReferenceSong {
+  const raw = String(input ?? '').trim().slice(0, AI_QUIZ_MAX_THEME_LENGTH);
+  const fallback = parseReferenceSongInput(raw)[0];
+  return {
+    input: raw,
+    ...(fallback ? { title: fallback.title, artist: fallback.artist } : { title: raw }),
+    resolved: false,
+    ...(resolutionError ? { resolutionError } : {}),
+  };
+}
+
 /**
  * Identifie la chanson de référence via le catalogue d'extraits (iTunes puis
  * Deezer) pour fournir au LLM un contexte fiable (titre, artiste, album, genre,
  * année). Ne lève jamais : en cas d'échec catalogue, renvoie la saisie parsée
- * avec `resolved: false` pour ne jamais bloquer la génération.
+ * avec `resolved: false` pour ne jamais bloquer la génération. Latence bornée :
+ * la première requête part seule (cas courant), puis les variantes restantes
+ * sont lancées en parallèle, et un budget global (`timeoutMs`) bascule sur le
+ * fallback parsé si le catalogue est trop lent.
  */
 export async function resolveReferenceSong(
   input: string,
   previewService: PreviewService,
+  opts: { timeoutMs?: number } = {},
 ): Promise<ReferenceSong> {
   const raw = String(input ?? '').trim().slice(0, AI_QUIZ_MAX_THEME_LENGTH);
   const orientations = parseReferenceSongInput(raw);
@@ -567,8 +617,9 @@ export async function resolveReferenceSong(
   addQuery(raw, 'deezer');
   for (const titleQuery of titleQueries) addQuery(titleQuery, 'deezer');
 
-  let matched: PreviewSearchResult | undefined;
-  for (const step of plan) {
+  const searchStep = async (
+    step: { query: string; provider?: PreviewProvider },
+  ): Promise<PreviewSearchResult | undefined> => {
     let results: PreviewSearchResult[] = [];
     try {
       results = await previewService.search(
@@ -580,10 +631,41 @@ export async function resolveReferenceSong(
       if (!resolutionError) {
         resolutionError = boundedExcerpt(err instanceof Error ? err.message : String(err), 180);
       }
-      continue;
+      return undefined;
     }
-    matched = matchResults(results);
-    if (matched) break;
+    return matchResults(results);
+  };
+
+  const resolveAll = async (): Promise<PreviewSearchResult | undefined> => {
+    if (plan.length === 0) return undefined;
+    const first = await searchStep(plan[0]);
+    if (first) return first;
+    const rest = plan.slice(1);
+    if (rest.length === 0) return undefined;
+    const outcomes = await Promise.all(rest.map((step) => searchStep(step)));
+    return outcomes.find((outcome): outcome is PreviewSearchResult => Boolean(outcome));
+  };
+
+  let matched: PreviewSearchResult | undefined;
+  const timeoutMs = opts.timeoutMs;
+  if (timeoutMs !== undefined && timeoutMs > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const race = await Promise.race([
+      resolveAll().then((result) => ({ kind: 'done' as const, result })),
+      new Promise<{ kind: 'timeout' }>((resolve) => {
+        timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (race.kind === 'timeout') {
+      if (!resolutionError) resolutionError = 'Délai de résolution catalogue dépassé.';
+      matched = undefined;
+    } else {
+      matched = race.result;
+    }
+  } else {
+    matched = await resolveAll();
   }
   if (matched) {
     return {
@@ -598,15 +680,7 @@ export async function resolveReferenceSong(
       resolved: true,
     };
   }
-  const fallback = orientations[0];
-  return {
-    input: raw,
-    ...(fallback
-      ? { title: fallback.title, artist: fallback.artist }
-      : { title: raw }),
-    resolved: false,
-    ...(resolutionError ? { resolutionError } : {}),
-  };
+  return unresolvedReferenceSong(raw, resolutionError);
 }
 
 /** Indique si un candidat LLM correspond à la chanson de référence à exclure. */
@@ -1907,8 +1981,10 @@ export async function resolveGeneratedCandidate(params: {
 
   let matching: PreviewSearchResult[] = [];
   let previewError = false;
-  for (let queryIndex = 0; queryIndex < queryPlan.length; queryIndex += 1) {
-    const plan = queryPlan[queryIndex];
+  const runPlanStep = async (
+    plan: { query: string; provider?: PreviewProvider },
+    queryIndex: number,
+  ): Promise<{ matching: PreviewSearchResult[]; failed: boolean }> => {
     let attemptResults: PreviewSearchResult[] = [];
     try {
       attemptResults = await previewService.search(
@@ -1926,9 +2002,7 @@ export async function resolveGeneratedCandidate(params: {
         ...(plan.provider ? { provider: plan.provider } : {}),
         detail: boundedExcerpt(err instanceof Error ? err.message : String(err), 240),
       });
-      // Fournisseur(s) en échec : inutile d'enchaîner les variantes, on passe
-      // au repli YouTube sans accumuler les timeouts.
-      break;
+      return { matching: [], failed: true };
     }
     const attemptMatching = attemptResults.filter((r) => matchesCandidate(r));
     notify({
@@ -1948,9 +2022,26 @@ export async function resolveGeneratedCandidate(params: {
           }
         : {}),
     });
-    if (attemptMatching.length > 0) {
-      matching = attemptMatching;
-      break;
+    return { matching: attemptMatching, failed: false };
+  };
+  if (queryPlan.length > 0) {
+    const first = await runPlanStep(queryPlan[0], 0);
+    matching = first.matching;
+    // Si la requête complète échoue (erreur fournisseur), inutile d'enchaîner
+    // les variantes : on passe directement au repli YouTube. Sinon les variantes
+    // restantes (titre seul, Deezer forcé) partent en parallèle pour borner la
+    // latence au lieu de les enchaîner.
+    if (matching.length === 0 && !first.failed && queryPlan.length > 1) {
+      const rest = queryPlan.slice(1);
+      const outcomes = await Promise.all(
+        rest.map((plan, index) => runPlanStep(plan, index + 1)),
+      );
+      for (const outcome of outcomes) {
+        if (outcome.matching.length > 0) {
+          matching = outcome.matching;
+          break;
+        }
+      }
     }
   }
   if (matching.length > 0) {
@@ -2319,6 +2410,101 @@ export async function resolveGeneratedImageCandidate(params: {
   };
 }
 
+function buildUnverifiedAudioResult(
+  candidate: LlmCandidate,
+  durationSeconds: number,
+): { round: GeneratedRound; missingAudio: MissingAudio } {
+  const answerLabel = (
+    candidate.answerLabel.trim() || `${candidate.artist} — ${candidate.title}`
+  ).slice(0, 120);
+  return {
+    round: {
+      youtube: '',
+      audioMissing: true,
+      startSeconds: 0,
+      durationSeconds,
+      question: candidate.question,
+      options: [...candidate.options],
+      correctIndex: candidate.correctIndex,
+      answerLabel,
+    },
+    missingAudio: {
+      title: candidate.title,
+      artist: candidate.artist,
+      detail: "Vérification des extraits désactivée : extrait à compléter dans l'éditeur.",
+      failureCode: 'verification_skipped',
+    },
+  };
+}
+
+function candidateTrackKey(candidate: Pick<LlmCandidate, 'title' | 'artist' | 'answerLabel'>): string {
+  return normalizePreviewText(
+    `${candidate.title} ${candidate.artist || candidate.answerLabel}`,
+  );
+}
+
+/** Détecte un doublon apparu entre candidats résolus en parallèle dans une même fenêtre. */
+function duplicateResolvedRoundDetail(
+  round: GeneratedRound,
+  candidate: LlmCandidate,
+  used: UsedTrackRegistry,
+): string | null {
+  if (round.audioSource === 'preview' && round.previewProvider && round.previewProviderId) {
+    const previewKey = `${round.previewProvider}:${round.previewProviderId}`;
+    if (used.selectedPreviewIds.has(previewKey)) {
+      return 'Ce morceau est déjà dans le quiz.';
+    }
+    const resolvedKey = normalizePreviewText(
+      `${round.previewTitle ?? ''} ${round.previewArtist ?? ''}`,
+    );
+    if (resolvedKey && used.selectedTrackKeys.has(resolvedKey)) {
+      return 'Ce morceau est déjà dans le quiz.';
+    }
+    return null;
+  }
+  if (round.youtube) {
+    if (used.selectedYoutubeIds.has(round.youtube)) {
+      return 'Ce morceau est déjà dans le quiz.';
+    }
+    const key = candidateTrackKey(candidate);
+    if (key && used.selectedTrackKeys.has(key)) {
+      return 'Ce morceau est déjà dans le quiz.';
+    }
+    return null;
+  }
+  if (round.audioMissing) {
+    const key = candidateTrackKey(candidate);
+    if (key && used.selectedTrackKeys.has(key)) {
+      return 'Ce morceau est déjà dans le quiz.';
+    }
+  }
+  return null;
+}
+
+function recordResolvedRoundUsage(
+  round: GeneratedRound,
+  candidate: LlmCandidate,
+  used: UsedTrackRegistry,
+): void {
+  if (round.audioSource === 'preview' && round.previewProvider && round.previewProviderId) {
+    used.selectedPreviewIds.add(`${round.previewProvider}:${round.previewProviderId}`);
+    const resolvedKey = normalizePreviewText(
+      `${round.previewTitle ?? ''} ${round.previewArtist ?? ''}`,
+    );
+    if (resolvedKey) used.selectedTrackKeys.add(resolvedKey);
+    return;
+  }
+  if (round.youtube) {
+    used.selectedYoutubeIds.add(round.youtube);
+  }
+  const key = candidateTrackKey(candidate);
+  if (key) used.selectedTrackKeys.add(key);
+}
+
+type GenerationPlanEntry =
+  | { kind: 'skip'; skip: SkippedCandidate }
+  | { kind: 'candidate'; candidate: LlmCandidate };
+
 // ---- Générateur -----------------------------------------------------------
 
 export class QuizGenerator {
@@ -2407,14 +2593,20 @@ export class QuizGenerator {
       AI_QUIZ_MAX_DURATION_SECONDS,
       AI_QUIZ_DEFAULT_DURATION_SECONDS,
     );
+    const skipVerification = mediaMode === 'audio' && input.skipVerification === true;
 
     // Mode « chanson de référence » audio uniquement : identifier la chanson
     // auprès du catalogue (iTunes/Deezer) pour donner un contexte musical fiable
     // au LLM et pouvoir l'exclure explicitement des manches. Le mode image ne
-    // déclenche jamais d'appel preview/YouTube.
+    // déclenche jamais d'appel preview/YouTube. En mode « sans vérification »,
+    // aucun appel catalogue n'est lancé : la saisie parsée sert de référence.
     const reference =
       mode === 'song' && mediaMode === 'audio'
-        ? await resolveReferenceSong(theme, this.previewService)
+        ? skipVerification
+          ? unresolvedReferenceSong(theme)
+          : await resolveReferenceSong(theme, this.previewService, {
+              timeoutMs: AI_REFERENCE_RESOLVE_TIMEOUT_MS,
+            })
         : undefined;
     const referenceLog = reference
       ? {
@@ -2426,6 +2618,9 @@ export class QuizGenerator {
           ...(reference.genre ? { genre: reference.genre.slice(0, 80) } : {}),
           ...(reference.year !== undefined ? { year: reference.year } : {}),
           ...(reference.provider ? { provider: reference.provider } : {}),
+          ...(reference.resolutionError
+            ? { resolutionError: boundedExcerpt(reference.resolutionError, 120) }
+            : {}),
         }
       : undefined;
     const skipReasonCounts = (): Record<string, number> => {
@@ -2437,6 +2632,7 @@ export class QuizGenerator {
     const rounds: GeneratedRound[] = [];
     const skipped: SkippedCandidate[] = [];
     const missingImages: MissingImage[] = [];
+    const missingAudio: MissingAudio[] = [];
     const triedCandidateKeys = new Set<string>();
     const used = {
       selectedPreviewIds: new Set<string>(),
@@ -2513,14 +2709,20 @@ export class QuizGenerator {
         if (!title) title = parsed.title;
       }
 
+      // 1) Pré-classement séquentiel (validation déjà faite au parsing) :
+      // écarte les propositions invalides, la chanson de référence et les
+      // doublons évidents, et garde l'ordre exact des entrées/skips.
+      const plan: GenerationPlanEntry[] = [];
       for (const entry of parsed.entries) {
-        if (rounds.length >= requestedCount) break;
         if (entry.kind === 'invalid') {
-          skipped.push({
-            title: entry.title,
-            artist: entry.artist,
-            reason: 'invalid_llm_round',
-            detail: entry.detail,
+          plan.push({
+            kind: 'skip',
+            skip: {
+              title: entry.title,
+              artist: entry.artist,
+              reason: 'invalid_llm_round',
+              detail: entry.detail,
+            },
           });
           if (entry.title !== '?' || entry.artist !== '?') {
             avoid.push(
@@ -2530,13 +2732,8 @@ export class QuizGenerator {
           continue;
         }
         const candidate = entry.candidate;
-        const candidateKey = normalizePreviewText(
-          `${candidate.title} ${candidate.artist || candidate.answerLabel}`,
-        );
-        if (
-          reference &&
-          isReferenceSongCandidate(candidate, reference, theme)
-        ) {
+        const candidateKey = candidateTrackKey(candidate);
+        if (reference && isReferenceSongCandidate(candidate, reference, theme)) {
           if (candidateKey) triedCandidateKeys.add(candidateKey);
           avoid.push(
             (candidate.artist
@@ -2544,12 +2741,15 @@ export class QuizGenerator {
               : candidate.title
             ).slice(0, 100),
           );
-          skipped.push({
-            title: candidate.title,
-            artist: candidate.artist,
-            reason: 'reference_excluded',
-            detail:
-              'La chanson de référence sert de point de départ et ne peut pas être une manche du quiz.',
+          plan.push({
+            kind: 'skip',
+            skip: {
+              title: candidate.title,
+              artist: candidate.artist,
+              reason: 'reference_excluded',
+              detail:
+                'La chanson de référence sert de point de départ et ne peut pas être une manche du quiz.',
+            },
           });
           continue;
         }
@@ -2558,14 +2758,17 @@ export class QuizGenerator {
           triedCandidateKeys.has(candidateKey) ||
           used.selectedTrackKeys.has(candidateKey)
         ) {
-          skipped.push({
-            title: candidate.title,
-            artist: candidate.artist,
-            reason: 'duplicate',
-            detail:
-              mediaMode === 'image'
-                ? 'Sujet déjà proposé ou déjà dans le quiz.'
-                : 'Morceau déjà proposé ou déjà dans le quiz.',
+          plan.push({
+            kind: 'skip',
+            skip: {
+              title: candidate.title,
+              artist: candidate.artist,
+              reason: 'duplicate',
+              detail:
+                mediaMode === 'image'
+                  ? 'Sujet déjà proposé ou déjà dans le quiz.'
+                  : 'Morceau déjà proposé ou déjà dans le quiz.',
+            },
           });
           continue;
         }
@@ -2576,35 +2779,115 @@ export class QuizGenerator {
             : candidate.title
           ).slice(0, 100),
         );
+        plan.push({ kind: 'candidate', candidate });
+      }
 
-        const resolved: {
+      // 2) Résolution par fenêtres bornées : jusqu'à 4 candidats en parallèle
+      // (latence divisée pour le mode chanson et le mode thème), puis fusion
+      // séquentielle dans l'ordre des entrées pour un résultat déterministe et
+      // un dédoublonnage exact entre candidats d'une même fenêtre. En mode
+      // « sans vérification », aucune résolution réseau n'est lancée : les
+      // manches valides sont conservées telles quelles avec audioMissing.
+      let planIndex = 0;
+      while (planIndex < plan.length && rounds.length < requestedCount) {
+        const firstPlanned = plan[planIndex];
+        if (firstPlanned.kind === 'skip') {
+          skipped.push(firstPlanned.skip);
+          planIndex += 1;
+          continue;
+        }
+        const windowEntries: Array<{ planIndex: number; candidate: LlmCandidate }> = [];
+        let scan = planIndex;
+        while (scan < plan.length && windowEntries.length < AI_CANDIDATE_RESOLUTION_CONCURRENCY) {
+          const item = plan[scan];
+          if (item.kind === 'candidate') {
+            windowEntries.push({ planIndex: scan, candidate: item.candidate });
+          }
+          scan += 1;
+        }
+        const endScan = scan;
+        type WindowResolution = {
           round?: GeneratedRound;
           skip?: SkippedCandidate;
           imageFailure?: MissingImage;
-        } =
-          mediaMode === 'image'
-            ? await resolveGeneratedImageCandidate({
-                candidate,
-                imageResolver: this.imageResolver,
-                durationSeconds,
-                used,
-              })
-            : await resolveGeneratedCandidate({
-                candidate,
+          missingAudio?: MissingAudio;
+        };
+        const windowResults = new Map<number, WindowResolution>();
+        if (mediaMode === 'audio' && skipVerification) {
+          for (const entry of windowEntries) {
+            windowResults.set(entry.planIndex, buildUnverifiedAudioResult(entry.candidate, durationSeconds));
+          }
+        } else {
+          const resolvedWindow = await Promise.all(
+            windowEntries.map(async (entry): Promise<WindowResolution> => {
+              // Chaque candidat travaille sur un instantané du registre : la
+              // fusion et le dédoublonnage se font séquentiellement après coup.
+              const snapshot: UsedTrackRegistry = {
+                selectedPreviewIds: new Set(used.selectedPreviewIds),
+                selectedTrackKeys: new Set(used.selectedTrackKeys),
+                selectedYoutubeIds: new Set(used.selectedYoutubeIds),
+              };
+              if (mediaMode === 'image') {
+                return resolveGeneratedImageCandidate({
+                  candidate: entry.candidate,
+                  imageResolver: this.imageResolver,
+                  durationSeconds,
+                  used: snapshot,
+                });
+              }
+              return resolveGeneratedCandidate({
+                candidate: entry.candidate,
                 durationSeconds,
                 previewService: this.previewService,
                 youtubeSearch: this.youtubeSearch,
                 youtubeValidator: this.youtubeValidator,
-                used,
+                used: snapshot,
               });
-        if (resolved.skip) {
-          skipped.push(resolved.skip);
-          continue;
+            }),
+          );
+          windowEntries.forEach((entry, index) => {
+            windowResults.set(entry.planIndex, resolvedWindow[index]!);
+          });
         }
-        if (resolved.round) {
-          rounds.push(resolved.round);
-          if (resolved.imageFailure) {
-            missingImages.push({ ...resolved.imageFailure, roundIndex: rounds.length - 1 });
+        for (
+          ;
+          planIndex < endScan && rounds.length < requestedCount;
+          planIndex += 1
+        ) {
+          const item = plan[planIndex]!;
+          if (item.kind === 'skip') {
+            skipped.push(item.skip);
+            continue;
+          }
+          const resolved = windowResults.get(planIndex);
+          if (!resolved) continue;
+          if (resolved.skip) {
+            skipped.push(resolved.skip);
+            continue;
+          }
+          if (resolved.round) {
+            const duplicateDetail = duplicateResolvedRoundDetail(
+              resolved.round,
+              item.candidate,
+              used,
+            );
+            if (duplicateDetail) {
+              skipped.push({
+                title: item.candidate.title,
+                artist: item.candidate.artist,
+                reason: 'duplicate',
+                detail: duplicateDetail,
+              });
+              continue;
+            }
+            recordResolvedRoundUsage(resolved.round, item.candidate, used);
+            rounds.push(resolved.round);
+            if (resolved.imageFailure) {
+              missingImages.push({ ...resolved.imageFailure, roundIndex: rounds.length - 1 });
+            }
+            if (resolved.missingAudio) {
+              missingAudio.push({ ...resolved.missingAudio, roundIndex: rounds.length - 1 });
+            }
           }
         }
       }
@@ -2626,6 +2909,7 @@ export class QuizGenerator {
         durationMs: Date.now() - startedAt,
         skippedCount: skipped.length,
         skippedReasons: skipReasonCounts(),
+        ...(skipVerification ? { skipVerification: true } : {}),
         ...(referenceLog ? { reference: referenceLog } : {}),
         error: 'NoRoundsGeneratedError',
         code: 'no_rounds_generated',
@@ -2634,16 +2918,19 @@ export class QuizGenerator {
       throw new NoRoundsGeneratedError(skipped, message);
     }
     const finalTitle = (title || `Quiz : ${theme}`).slice(0, 120);
-    const sources: { preview: number; youtube: number; image?: number } = {
+    const sources: { preview: number; youtube: number; image?: number; unverified?: number } = {
       preview: rounds.filter((r) => r.audioSource === 'preview').length,
       youtube: rounds.filter((r) => r.audioSource === 'youtube').length,
     };
     if (mediaMode === 'image') {
       sources.image = rounds.filter((r) => Boolean(r.image) && !r.audioSource).length;
     }
+    if (missingAudio.length > 0) {
+      sources.unverified = missingAudio.length;
+    }
     emitQuizGenerationLog(this.logger, {
       event: 'ai_quiz_generation',
-      level: skipped.length > 0 ? 'warn' : 'info',
+      level: skipped.length > 0 || missingAudio.length > 0 ? 'warn' : 'info',
       mode,
       mediaMode,
       requestedCount,
@@ -2651,6 +2938,8 @@ export class QuizGenerator {
       llmCalls,
       durationMs: Date.now() - startedAt,
       sources,
+      ...(skipVerification ? { skipVerification: true } : {}),
+      ...(missingAudio.length > 0 ? { missingAudioCount: missingAudio.length } : {}),
       skippedCount: skipped.length,
       skippedReasons: skipReasonCounts(),
       ...(referenceLog ? { reference: referenceLog } : {}),
@@ -2665,6 +2954,7 @@ export class QuizGenerator {
       rounds,
       skipped,
       missingImages,
+      missingAudio,
       sources,
     };
   }

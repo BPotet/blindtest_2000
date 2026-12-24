@@ -67,6 +67,10 @@ export const generateQuizSchema = z.object({
   mode: z.enum(['theme', 'song']).optional(),
   // Type de manches : extraits audio (défaut, rétrocompatible) ou images sans audio.
   mediaMode: z.enum(['audio', 'image']).optional(),
+  // Mode audio uniquement : conserve les manches proposées par le LLM sans
+  // vérifier/résoudre les extraits (aucun appel preview/YouTube), à compléter
+  // dans l'éditeur. Défaut : vérification stricte activée.
+  skipVerification: z.boolean().optional(),
   durationSeconds: z.number().int().min(5).max(30).optional(),
   title: z.string().trim().max(120).optional(),
 });

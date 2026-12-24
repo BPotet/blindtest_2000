@@ -16,6 +16,7 @@ import {
   DEFAULT_OPENAI_BASE_URL,
   AI_QUIZ_MAX_ROUNDS,
   AI_MAX_CANDIDATES,
+  AI_CANDIDATE_RESOLUTION_CONCURRENCY,
   SYSTEM_PROMPT,
   IMAGE_SYSTEM_PROMPT,
   SONG_MODE_PROMPT,
@@ -1172,6 +1173,307 @@ describe('QuizGenerator — appels LLM bornés et erreurs contrôlées', () => {
   });
 });
 
+
+describe('QuizGenerator — génération audio sans vérification des extraits', () => {
+  function makeSkipGenerator(
+    llmFetch: ReturnType<typeof vi.fn>,
+    opts: {
+      previewSearch?: ReturnType<typeof vi.fn>;
+      imageResolver?: ImageResolver;
+      logger?: (entry: QuizGenerationLogEntry) => void;
+    } = {},
+  ) {
+    const previewSearch = opts.previewSearch ?? vi.fn(async () => {
+      throw new Error('La recherche preview ne doit pas être appelée sans vérification.');
+    });
+    const youtubeSearch = vi.fn(async () => {
+      throw new Error('La recherche YouTube ne doit pas être appelée sans vérification.');
+    });
+    const generator = new QuizGenerator({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test-secret',
+      model: 'modele-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService: { search: previewSearch } as unknown as PreviewService,
+      youtubeSearch,
+      maxLlmCalls: 1,
+      maxRetries: 0,
+      retryDelayMs: 0,
+      timeoutMs: 5000,
+      imageResolver: opts.imageResolver,
+      logger: opts.logger,
+    });
+    return { generator, previewSearch, youtubeSearch };
+  }
+
+  it('conserve les manches audio valides sans appel preview/YouTube et signale les extraits à compléter', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    const llmFetch = vi.fn(async () =>
+      llmReply(envelope([batchCandidate(1), batchCandidate(1), batchCandidate(2)])),
+    );
+    const { generator, previewSearch, youtubeSearch } = makeSkipGenerator(llmFetch, {
+      logger: (entry) => logs.push(entry),
+    });
+
+    const result = await generator.generate({
+      theme: 'Tubes rock',
+      count: 2,
+      durationSeconds: 12,
+      skipVerification: true,
+    });
+
+    expect(result.count).toBe(2);
+    expect(result.rounds).toHaveLength(2);
+    expect(result.rounds[0]).toMatchObject({
+      youtube: '',
+      audioMissing: true,
+      startSeconds: 0,
+      durationSeconds: 12,
+      question: 'Quel est ce morceau ?',
+      options: ['Titre 1', 'Leurre A', 'Leurre B', 'Leurre C'],
+      correctIndex: 0,
+      answerLabel: 'Artiste 1 — Titre 1',
+    });
+    expect(result.rounds[1]).toMatchObject({
+      youtube: '',
+      audioMissing: true,
+      answerLabel: 'Artiste 2 — Titre 2',
+    });
+    expect(result.rounds[0].audioSource).toBeUndefined();
+    expect(result.rounds[0].previewUrl).toBeUndefined();
+    expect(result.rounds[0].previewProvider).toBeUndefined();
+    expect(result.rounds[0].previewProviderId).toBeUndefined();
+    expect(result.missingAudio).toEqual([
+      expect.objectContaining({
+        title: 'Titre 1',
+        artist: 'Artiste 1',
+        failureCode: 'verification_skipped',
+        roundIndex: 0,
+      }),
+      expect.objectContaining({
+        title: 'Titre 2',
+        artist: 'Artiste 2',
+        failureCode: 'verification_skipped',
+        roundIndex: 1,
+      }),
+    ]);
+    expect(result.sources).toEqual({ preview: 0, youtube: 0, unverified: 2 });
+    expect(result.skipped).toEqual([
+      expect.objectContaining({ title: 'Titre 1', reason: 'duplicate' }),
+    ]);
+    expect(previewSearch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      event: 'ai_quiz_generation',
+      level: 'warn',
+      skipVerification: true,
+      missingAudioCount: 2,
+      sources: { preview: 0, youtube: 0, unverified: 2 },
+    });
+    expect(JSON.stringify(logs)).not.toContain('sk-test-secret');
+  });
+
+  it('en mode chanson sans vérification, lit la saisie sans catalogue, envoie resolved:false et exclut la référence', async () => {
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          songCandidate('Bohemian Rhapsody', 'Queen'),
+          songCandidate('Somebody To Love', 'Queen'),
+        ]),
+      ),
+    );
+    const { generator, previewSearch, youtubeSearch } = makeSkipGenerator(llmFetch);
+
+    const result = await generator.generate({
+      theme: 'Bohemian Rhapsody — Queen',
+      mode: 'song',
+      count: 1,
+      skipVerification: true,
+    });
+
+    expect(result.rounds).toHaveLength(1);
+    expect(result.rounds[0]).toMatchObject({
+      youtube: '',
+      audioMissing: true,
+      answerLabel: 'Queen — Somebody To Love',
+    });
+    expect(result.missingAudio).toEqual([
+      expect.objectContaining({
+        title: 'Somebody To Love',
+        artist: 'Queen',
+        failureCode: 'verification_skipped',
+        roundIndex: 0,
+      }),
+    ]);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({ title: 'Bohemian Rhapsody', reason: 'reference_excluded' }),
+    ]);
+    expect(result.sources).toEqual({ preview: 0, youtube: 0, unverified: 1 });
+    expect(previewSearch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+    const body = JSON.parse(
+      String((llmFetch.mock.calls[0] as unknown as [string, RequestInit])[1].body),
+    );
+    const userPrompt = String(body.messages[1].content);
+    expect(userPrompt).toContain('"mode":"song"');
+    expect(userPrompt).toContain('"resolved":false');
+    expect(userPrompt).toContain('"title":"Bohemian Rhapsody"');
+    expect(userPrompt).toContain('"artist":"Queen"');
+  });
+
+  it('ignore skipVerification en mode image : la vérification des images reste stricte', async () => {
+    const imageFetch = vi.fn(async () =>
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+    const imageResolver = new ImageResolver({
+      fetchFn: imageFetch as unknown as typeof fetch,
+      lookupFn: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]),
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply(
+        envelope([
+          {
+            title: 'Tour Eiffel',
+            artist: 'Paris',
+            question: 'Quel monument est représenté ?',
+            options: ['Tour Eiffel', 'Arc de Triomphe', 'Notre-Dame', 'Sacré-Cœur'],
+            correctIndex: 0,
+            answerLabel: 'Paris — Tour Eiffel',
+            imageUrl: 'https://images.test/eiffel.png',
+          },
+        ]),
+      ),
+    );
+    const { generator, previewSearch } = makeSkipGenerator(llmFetch, { imageResolver });
+
+    const result = await generator.generate({
+      theme: 'Monuments de Paris',
+      mediaMode: 'image',
+      count: 1,
+      skipVerification: true,
+    });
+
+    expect(imageFetch).toHaveBeenCalledTimes(1);
+    expect(previewSearch).not.toHaveBeenCalled();
+    expect(result.rounds).toHaveLength(1);
+    expect(result.rounds[0]).toMatchObject({
+      youtube: '',
+      image: 'https://images.test/eiffel.png',
+      answerLabel: 'Paris — Tour Eiffel',
+    });
+    expect(result.rounds[0].audioMissing).toBeUndefined();
+    expect(result.missingAudio).toEqual([]);
+    expect(result.sources).toEqual({ preview: 0, youtube: 0, image: 1 });
+  });
+});
+
+describe('QuizGenerator — latence bornée (référence, candidats, timeout)', () => {
+  it('borne la résolution de la chanson de référence avec un timeout et retombe sur la saisie parsée', async () => {
+    const search = vi.fn(() => new Promise<never>(() => {}));
+    const ref = await resolveReferenceSong(
+      'Take On Me — a-ha',
+      { search } as unknown as PreviewService,
+      { timeoutMs: 15 },
+    );
+    expect(ref).toMatchObject({ resolved: false, title: 'Take On Me', artist: 'a-ha' });
+    expect(ref.resolutionError).toContain('Délai');
+  });
+
+  it('lance en parallèle les variantes catalogue après la requête de référence principale', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const search = vi.fn(async (query: string) => {
+      if (query === 'Take On Me — a-ha') return [];
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      active -= 1;
+      if (query === 'Take On Me') {
+        return [
+          {
+            provider: 'deezer' as const,
+            providerId: '42',
+            title: 'Take On Me',
+            artist: 'a-ha',
+            previewUrl: 'https://cdn.test/take.mp3',
+          },
+        ];
+      }
+      return [];
+    });
+    const ref = await resolveReferenceSong(
+      'Take On Me — a-ha',
+      { search } as unknown as PreviewService,
+      { timeoutMs: 1000 },
+    );
+    expect(ref).toMatchObject({
+      resolved: true,
+      title: 'Take On Me',
+      artist: 'a-ha',
+      provider: 'deezer',
+      providerId: '42',
+    });
+    expect(maxActive).toBeGreaterThan(1);
+  });
+
+  it('résout jusqu’à 4 candidats audio en parallèle et conserve l’ordre déterministe', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const search = vi.fn(async (query: string) => {
+      const match = /^Titre (\d+) Artiste (\d+)$/.exec(query);
+      if (!match) return [];
+      const i = Number(match[1]);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      active -= 1;
+      return [
+        {
+          provider: 'itunes' as const,
+          providerId: String(100 + i),
+          title: `Titre ${i}`,
+          artist: `Artiste ${i}`,
+          previewUrl: `https://audio.test/${i}.m4a`,
+        },
+      ];
+    });
+    const llmFetch = vi.fn(async () =>
+      llmReply(envelope([1, 2, 3, 4, 5, 6].map((i) => batchCandidate(i)))),
+    );
+    const generator = new QuizGenerator({
+      youtubeValidator: ACCEPT_YOUTUBE,
+      apiKey: 'sk-test-secret',
+      model: 'modele-test',
+      baseUrl: 'https://llm.test/v1',
+      fetchFn: llmFetch as unknown as typeof fetch,
+      previewService: { search } as unknown as PreviewService,
+      youtubeSearch: null,
+      maxLlmCalls: 1,
+      maxRetries: 0,
+      retryDelayMs: 0,
+      timeoutMs: 5000,
+    });
+
+    const result = await generator.generate({ theme: 'Tubes pop', count: 4 });
+
+    expect(result.rounds.map((r) => r.answerLabel)).toEqual([
+      'Artiste 1 — Titre 1',
+      'Artiste 2 — Titre 2',
+      'Artiste 3 — Titre 3',
+      'Artiste 4 — Titre 4',
+    ]);
+    expect(result.rounds.every((r) => r.audioSource === 'preview')).toBe(true);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThanOrEqual(AI_CANDIDATE_RESOLUTION_CONCURRENCY);
+    expect(search).toHaveBeenCalledTimes(4);
+  });
+});
 
 describe('QuizGenerator — manches image sans audio', () => {
   function imageResponse(bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])): Response {
