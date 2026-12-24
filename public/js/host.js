@@ -2647,6 +2647,7 @@
     if (reason === 'invalid_llm_round') return 'proposition IA invalide';
     if (reason === 'duplicate') return 'doublon';
     if (reason === 'duplicate_across_quiz') return 'doublon entre manches du quiz';
+    if (reason === 'duplicate_option_limit') return 'limite de 2 occurrences par proposition dépassée';
     if (reason === 'youtube_failed') return 'recherche YouTube en échec';
     if (reason === 'youtube_unavailable') return 'vidéo YouTube indisponible ou non vérifiée';
     if (reason === 'no_audio_source') return 'aucun extrait vérifié';
