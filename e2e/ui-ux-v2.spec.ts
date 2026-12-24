@@ -49,14 +49,48 @@ function round(question: string, options: string[], extra: Record<string, unknow
   };
 }
 
-async function openLobbyFor(page: Page, title: string): Promise<string> {
+async function openLobbyFor(page: Page, title: string, opts: { manualReveal?: boolean } = {}): Promise<string> {
   await page.reload();
   const item = page.locator('.quiz-item', { hasText: title });
   await item.locator('button', { hasText: 'Ouvrir une salle' }).click();
   await expect(page.locator('#room-config-modal')).toBeVisible();
+  if (opts.manualReveal) {
+    await page.click('#reveal-manual');
+    await expect(page.locator('#reveal-manual')).toHaveAttribute('aria-pressed', 'true');
+  }
   await page.click('#room-config-confirm');
   await expect(page.locator('#screen-lobby')).toHaveClass(/screen--active/);
   return (await page.locator('#lobby-code').textContent())?.trim() ?? '';
+}
+
+// Instantané des deux couches de l'indice visuel (`base` = id de l'image nette :
+// q-image, round-image ou p-round-image).
+async function clueSnapshot(target: Page, base: string) {
+  return target.evaluate((idBase) => {
+    const sharp = document.getElementById(idBase)!;
+    const blur = document.getElementById(`${idBase}-blur`)!;
+    const frame = document.getElementById(`${idBase}-frame`)!;
+    const cs = getComputedStyle(sharp);
+    const bs = getComputedStyle(blur);
+    const fs = getComputedStyle(frame);
+    const sr = sharp.getBoundingClientRect();
+    const br = blur.getBoundingClientRect();
+    const fr = frame.getBoundingClientRect();
+    return {
+      sharpHidden: sharp.hidden,
+      frameHidden: frame.hidden,
+      opacity: Number.parseFloat(cs.opacity),
+      filter: cs.filter,
+      transitionProperty: cs.transitionProperty,
+      transitionDuration: cs.transitionDuration,
+      willChange: cs.willChange,
+      blurFilter: bs.filter,
+      framePosition: fs.position,
+      sharpRect: { x: sr.x, y: sr.y, width: sr.width, height: sr.height },
+      blurRect: { x: br.x, y: br.y, width: br.width, height: br.height },
+      frameRect: { x: fr.x, y: fr.y, width: fr.width, height: fr.height },
+    };
+  }, base);
 }
 
 test('éditeur : cartes de manches, statuts, barre collante et aperçu image', async ({ page }) => {
@@ -233,6 +267,93 @@ test('mobile joueur : options XXL, nettoyage entre manches, feedback et fin de p
   await page.click('#room-config-cancel');
   await page.click('#home-game');
   await expect(page.locator('#screen-home')).toHaveClass(/screen--active/);
+});
+
+test('indice visuel progressif : deux couches fluides et net à 0 restant (mobile 375×812)', async ({ page, context }) => {
+  const title = `Indice progressif ${Date.now()}`;
+  const imageUrl = 'https://example.test/indice-progressif.svg';
+  await context.route('**/indice-progressif.svg', (r) => r.fulfill({
+    status: 200,
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">' +
+      '<rect width="320" height="180" fill="#7c3aed"/><circle cx="160" cy="90" r="60" fill="#f59e0b"/></svg>',
+  }));
+  await loginHost(page);
+  await createQuiz(page, title, [
+    round('Quel est cet indice ?', ['Alpha', 'Beta'], { image: imageUrl, durationSeconds: 5 }),
+  ]);
+  // Révélation manuelle : la manche reste affichée à 0 restant pour inspecter
+  // l'état final de l'indice sur les trois vues.
+  const code = await openLobbyFor(page, title, { manualReveal: true });
+
+  const present = await context.newPage();
+  await blockYouTube(present);
+  await present.setViewportSize({ width: 1280, height: 720 });
+  await present.goto('/present');
+  await expect(present.locator('#present-lobby')).toHaveClass(/screen--active/, { timeout: 5000 });
+
+  const player = await context.newPage();
+  await blockYouTube(player);
+  await player.setViewportSize({ width: 375, height: 812 });
+  await player.goto(`/join?code=${code}`);
+  await player.fill('#join-pseudo', 'Alice');
+  await player.click('#join-btn');
+  await expect(player.locator('#screen-wait')).toHaveClass(/screen--active/);
+
+  await page.click('#start-game');
+  await expect(player.locator('#q-image-frame')).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('#round-image-frame')).toBeVisible();
+  await expect(present.locator('#p-round-image-frame')).toBeVisible();
+
+  // Départ : la couche nette est masquée sans transition, le calque flou
+  // statique porte le blur(20px) et couvre exactement l'image (mobile 375).
+  const initial = await clueSnapshot(player, 'q-image');
+  expect(initial.sharpHidden).toBe(false);
+  expect(initial.frameHidden).toBe(false);
+  expect(initial.opacity).toBe(0);
+  expect(initial.transitionDuration).toBe('0s');
+  expect(initial.filter).toBe('none');
+  expect(initial.blurFilter).toBe('blur(20px)');
+  expect(initial.transitionProperty).toBe('opacity');
+  expect(initial.willChange).toBe('opacity');
+  expect(initial.framePosition).toBe('relative');
+  for (const key of ['x', 'y', 'width', 'height'] as const) {
+    expect(initial.frameRect[key], key).toBeCloseTo(initial.sharpRect[key], 0);
+    expect(initial.blurRect[key], key).toBeCloseTo(initial.frameRect[key], 0);
+  }
+  expect(initial.sharpRect.width).toBeGreaterThan(100);
+  expect(initial.sharpRect.height).toBeGreaterThan(50);
+
+  // Milieu de manche : l'opacité progresse (transition compositeur), jamais
+  // le filtre flou de l'image nette, et le calque flou reste statique.
+  await expect.poll(
+    async () => (await clueSnapshot(player, 'q-image')).opacity,
+    { timeout: 4000 },
+  ).toBeGreaterThan(0.05);
+  const mid = await clueSnapshot(player, 'q-image');
+  expect(mid.opacity).toBeGreaterThan(0);
+  expect(mid.opacity).toBeLessThan(1);
+  expect(mid.transitionDuration).toBe('1s');
+  expect(mid.filter).toBe('none');
+  expect(mid.blurFilter).toBe('blur(20px)');
+
+  // Fin du temps (0 restant) : net instantanément sur hôte, joueur et écran public.
+  await expect.poll(
+    async () => (await clueSnapshot(player, 'q-image')).opacity,
+    { timeout: 9000 },
+  ).toBe(1);
+  for (const [target, base] of [[page, 'round-image'], [player, 'q-image'], [present, 'p-round-image']] as const) {
+    const done = await clueSnapshot(target, base);
+    expect(done.frameHidden, base).toBe(false);
+    expect(done.sharpHidden, base).toBe(false);
+    expect(done.opacity, base).toBe(1);
+    expect(done.transitionDuration, base).toBe('0s');
+    expect(done.filter, base).toBe('none');
+    expect(done.blurFilter, base).toBe('blur(20px)');
+  }
+  expect(await player.evaluate(() => (
+    document.documentElement.scrollWidth - document.documentElement.clientWidth
+  ))).toBeLessThanOrEqual(0);
 });
 
 test("accueil hôte : groupes de quiz, menus d'actions et bloc Nouveau quiz", async ({ page }) => {
