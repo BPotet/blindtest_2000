@@ -3815,7 +3815,7 @@ describe('AiQuizChat — manches image sans audio', () => {
     expect(previewFetchMock).not.toHaveBeenCalled();
   });
 
-  it('applique intégralement un update avec options dupliquées (Bloup ×3) et signale seulement un avertissement', async () => {
+  it('ignore un update aux options dupliquées (Bloup ×3) si la réparation LLM échoue, sans jamais enregistrer de doublon', async () => {
     const bloupRound = {
       youtube: '',
       image: 'https://images.test/existing.png',
@@ -3847,18 +3847,19 @@ describe('AiQuizChat — manches image sans audio', () => {
       draft: emptyDraft([bloupRound]),
     });
 
-    expect(result.changed).toBe(true);
-    expect(result.applied).toMatchObject({ updated: 1, operations: 1 });
-    expect(result.skipped).toEqual([]);
-    expect(result.rounds[0]).toEqual({
-      ...bloupRound,
-      image: 'https://images.test/bloup.png',
-      question: patch.question,
-      options: ['Bloup', 'Bloup', 'Bloup', 'Blip'],
-      correctIndex: 1,
-      answerLabel: 'Bloup — Bloup',
-    });
-    expect(result.rounds[0].options).toHaveLength(4);
+    expect(result.changed).toBe(false);
+    expect(result.applied).toMatchObject({ updated: 0, operations: 1 });
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Bloup',
+        reason: 'invalid_llm_round',
+        failureCode: 'duplicate_options',
+        roundIndex: 0,
+      }),
+    ]);
+    expect(result.skipped[0].detail).toMatch(/double ou quasi identiques/i);
+    expect(result.rounds).toEqual([bloupRound]);
+    expect(result.rounds[0].options).toEqual(['Blip', 'Blop', 'Blup', 'Blep']);
     expect(result.warnings).toEqual([
       expect.objectContaining({
         code: 'duplicate_options',
@@ -3867,10 +3868,140 @@ describe('AiQuizChat — manches image sans audio', () => {
         roundIndex: 0,
       }),
     ]);
-    expect(result.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
+    expect(result.reply).toMatch(/Aucune modification effective/);
     expect(result.reply).toMatch(/doublons/);
-    expect(result.reply).not.toMatch(/Aucune modification/);
-    expect(imageFetch).toHaveBeenCalledTimes(1);
+    expect(result.reply).not.toMatch(/Modifications appliquées/);
+    // Réponse initiale dupliquée puis tentative ciblée de réparation.
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    const repairBody = JSON.parse(
+      String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body),
+    );
+    expect(String(repairBody.messages.at(-1).content)).toMatch(/Blue Bird/);
+    expect(String(repairBody.messages.at(-1).content)).toMatch(/quasi identiques/);
+    // L'update fautif est ignoré avant toute résolution d'image.
+    expect(imageFetch).not.toHaveBeenCalled();
+    expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('adopte la réponse réparée du LLM quand elle remplace les propositions dupliquées par 4 options distinctes', async () => {
+    const round = {
+      youtube: '',
+      image: 'https://images.test/existing.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel est cet élément ?',
+      options: ['Blip', 'Blop', 'Blup', 'Blep'],
+      correctIndex: 0,
+      answerLabel: 'Bloup — Bloup',
+    };
+    const duplicatePatch = {
+      question: 'Quel est ce morceau ?',
+      options: ['Blue Bird', 'Blue Bird (Live)', 'Sparkle', 'Plastic Love'],
+      correctIndex: 0,
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+    };
+    const repairedPatch = {
+      ...duplicatePatch,
+      options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+    };
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        llmReply({
+          reply: "J'ai mis à jour la manche.",
+          operations: [{ op: 'update', index: 0, patch: duplicatePatch }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        llmReply({
+          reply: "J'ai corrigé les propositions et mis à jour la manche.",
+          operations: [{ op: 'update', index: 0, patch: repairedPatch }],
+        }),
+      );
+    const imageFetch = vi.fn(async () => imageResponse());
+    const { chat, previewFetchMock } = makeChat(llmFetch, imageFetch);
+
+    const result = await chat.chat({
+      message: 'Mets Blue Bird comme réponse',
+      draft: emptyDraft([round]),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.applied).toMatchObject({ updated: 1, operations: 1 });
+    expect(result.skipped).toEqual([]);
+    expect(result.rounds[0].options).toEqual([
+      'Blue Bird',
+      'Ride on Time',
+      'Sparkle',
+      'Plastic Love',
+    ]);
+    expect(new Set(result.rounds[0].options).size).toBe(4);
+    expect(result.rounds[0].correctIndex).toBe(0);
+    expect(result.rounds[0].options[result.rounds[0].correctIndex]).toBe('Blue Bird');
+    expect(result.rounds[0].answerLabel).toBe('Toshiki Kadomatsu — Blue Bird');
+    expect(result.warnings.map((warning) => warning.code)).not.toContain('duplicate_options');
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(previewFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('ignore uniquement l’opération add dupliquée tout en appliquant les autres opérations valides', async () => {
+    const round = {
+      youtube: '',
+      image: 'https://images.test/existing.png',
+      startSeconds: 0,
+      durationSeconds: 20,
+      question: 'Quel est cet élément ?',
+      options: ['Blip', 'Blop', 'Blup', 'Blep'],
+      correctIndex: 0,
+      answerLabel: 'Bloup — Bloup',
+    };
+    const duplicateAdd = imageCandidate({
+      title: 'Blue Bird',
+      options: ['Blue Bird', 'Blue Bird', 'Ride on Time', 'Sparkle'],
+      correctIndex: 0,
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+    });
+    const validUpdate = {
+      op: 'update',
+      index: 0,
+      patch: { question: 'Quel est cet élément précis ?' },
+    };
+    const llmFetch = vi.fn(async () =>
+      llmReply({
+        reply: "J'ai ajouté Blue Bird et précisé la question.",
+        operations: [{ op: 'add', rounds: [duplicateAdd] }, validUpdate],
+      }),
+    );
+    const imageFetch = vi.fn(async () => imageResponse());
+    const { chat, previewFetchMock } = makeChat(llmFetch, imageFetch);
+
+    const result = await chat.chat({
+      message: 'Ajoute Blue Bird et précise la première question',
+      draft: emptyDraft([round]),
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.rounds).toHaveLength(1);
+    expect(result.rounds[0].question).toBe('Quel est cet élément précis ?');
+    expect(result.applied).toMatchObject({ added: 0, updated: 1, operations: 2 });
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Blue Bird',
+        reason: 'invalid_llm_round',
+        failureCode: 'duplicate_options',
+        roundIndex: 1,
+      }),
+    ]);
+    expect(result.warnings).toEqual([
+      expect.objectContaining({
+        code: 'duplicate_options',
+        operation: 'add',
+        operationIndex: 0,
+        roundIndex: 1,
+      }),
+    ]);
+    expect(result.reply).toMatch(/Modifications appliquées : 1 manche mise à jour\./);
+    expect(imageFetch).not.toHaveBeenCalled();
     expect(previewFetchMock).not.toHaveBeenCalled();
   });
 });
@@ -5193,6 +5324,9 @@ describe('Prompt chat IA — compatibilité QCM et mode écrit', () => {
     expect(CHAT_SYSTEM_PROMPT).toMatch(/jamais systématiquement la première/i);
     expect(CHAT_SYSTEM_PROMPT).toMatch(/mélange ensuite uniformément/i);
     expect(CHAT_SYSTEM_PROMPT).toMatch(/remappe correctIndex/i);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/AUCUN DOUBLON NI QUASI-DOUBLON/i);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/Blue Bird/);
+    expect(CHAT_SYSTEM_PROMPT).toMatch(/une seule fois/i);
   });
 });
 

@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { shuffleOptionsWithAnswer } from './quiz-options';
+import {
+  findDuplicateOptions,
+  hasDuplicateOptions,
+  optionDuplicateKey,
+  shuffleOptionsWithAnswer,
+} from './quiz-options';
 
 function seededRng(seed: number): () => number {
   let state = seed >>> 0;
@@ -93,5 +98,62 @@ describe('shuffleOptionsWithAnswer', () => {
       expect(count).toBeGreaterThan(2500);
       expect(count).toBeLessThan(3500);
     }
+  });
+});
+
+describe('détection des doublons et quasi-doublons d’options QCM', () => {
+  it('normalise casse, accents, ponctuation et espaces', () => {
+    expect(optionDuplicateKey('Blue Bird')).toBe('blue bird');
+    expect(optionDuplicateKey('  BLUE-bird ! ')).toBe('blue bird');
+    expect(optionDuplicateKey('Été')).toBe(optionDuplicateKey('ete'));
+    expect(hasDuplicateOptions(['Blue Bird', 'blue-bird', 'Autre', 'Encore'])).toBe(true);
+    expect(hasDuplicateOptions(['Été', 'ete', 'Hiver', 'Automne'])).toBe(true);
+  });
+
+  it('considère les variantes d’édition comme un même titre', () => {
+    const variants = [
+      'Blue Bird',
+      'Blue Bird (Remastered 2011)',
+      'Blue Bird - Live',
+      'Blue Bird [Deluxe]',
+      'Blue Bird (Taylor’s Version)',
+      'Blue Bird feat. Someone',
+    ];
+    for (const variant of variants) {
+      expect(optionDuplicateKey(variant)).toBe('blue bird');
+    }
+    expect(
+      hasDuplicateOptions([
+        'Blue Bird',
+        'Blue Bird (Remastered 2011)',
+        'Ride on Time',
+        'Sparkle',
+      ]),
+    ).toBe(true);
+  });
+
+  it('signale les occurrences suivantes avec leur première occurrence', () => {
+    expect(findDuplicateOptions(['Blue Bird', 'Ride on Time', 'Blue Bird', 'blue bird'])).toEqual([
+      { index: 2, duplicateOf: 0, key: 'blue bird' },
+      { index: 3, duplicateOf: 0, key: 'blue bird' },
+    ]);
+  });
+
+  it('laisse passer des propositions réellement distinctes', () => {
+    const options = [
+      'Blue Bird',
+      'Ride on Time',
+      'Sparkle',
+      'Plastic Love',
+      'Blue Bird (Part 1)',
+    ];
+    for (const option of options) expect(optionDuplicateKey(option)).not.toBe('');
+    expect(hasDuplicateOptions(['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'])).toBe(
+      false,
+    );
+    // Une partie numérotée reste un morceau distinct, pas un suffixe d'édition.
+    expect(hasDuplicateOptions(['Blue Bird', 'Blue Bird (Part 1)', 'Ride on Time', 'Sparkle'])).toBe(
+      false,
+    );
   });
 });

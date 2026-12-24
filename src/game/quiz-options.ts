@@ -1,3 +1,6 @@
+import { normalizePreviewText } from './previews';
+import { canonicalTrackTitle } from './track-matching';
+
 /** Générateur de nombres aléatoires injectable (tests déterministes). */
 export type RandomFn = () => number;
 
@@ -36,4 +39,51 @@ export function shuffleOptionsWithAnswer(
     // l'ont déjà rejeté en amont, et le helper ne doit pas inventer de réponse.
     correctIndex: shuffledCorrectIndex >= 0 ? shuffledCorrectIndex : correctIndex,
   };
+}
+
+export interface DuplicateOptionMatch {
+  /** Index de la proposition dupliquée. */
+  index: number;
+  /** Index de la première occurrence équivalente. */
+  duplicateOf: number;
+  /** Clé normalisée commune. */
+  key: string;
+}
+
+/**
+ * Clé de comparaison d'une proposition QCM : neutralise casse, accents,
+ * ponctuation et espaces, puis retire les suffixes d'édition reconnus par le
+ * matching catalogue (« - Remastered 2011 », « (Live) », « [Deluxe] »,
+ * « (Taylor's Version) », « feat. … »). Deux options de même clé sont des
+ * doublons exacts ou quasi identiques (« Blue Bird » vs « Blue Bird (Live) »).
+ */
+export function optionDuplicateKey(option: string): string {
+  const raw = String(option ?? '').trim();
+  if (!raw) return '';
+  return normalizePreviewText(canonicalTrackTitle(raw) || raw);
+}
+
+/**
+ * Repère les doublons exacts ou quasi identiques d'une liste de propositions
+ * (première occurrence conservée, occurrences suivantes listées).
+ */
+export function findDuplicateOptions(options: readonly string[]): DuplicateOptionMatch[] {
+  const firstByKey = new Map<string, number>();
+  const duplicates: DuplicateOptionMatch[] = [];
+  options.forEach((option, index) => {
+    const key = optionDuplicateKey(option);
+    if (!key) return;
+    const first = firstByKey.get(key);
+    if (first === undefined) {
+      firstByKey.set(key, index);
+      return;
+    }
+    duplicates.push({ index, duplicateOf: first, key });
+  });
+  return duplicates;
+}
+
+/** Vrai si au moins deux propositions sont identiques ou quasi identiques. */
+export function hasDuplicateOptions(options: readonly string[]): boolean {
+  return findDuplicateOptions(options).length > 0;
 }

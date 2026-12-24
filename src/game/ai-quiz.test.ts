@@ -1785,6 +1785,89 @@ describe('QuizGenerator — manches image sans audio', () => {
 });
 
 
+describe('QuizGenerator — garde-fou anti-doublons et quasi-doublons des propositions QCM', () => {
+  it('écarte un QCM aux options dupliquées (Blue Bird ×2) puis réussit au rappel ciblé avec 4 options distinctes', async () => {
+    const duplicateCandidate = songCandidate('Blue Bird', 'Toshiki Kadomatsu', {
+      options: ['Blue Bird', 'Blue Bird (Live)', 'Ride on Time', 'Sparkle'],
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+    });
+    const validCandidate = songCandidate('Blue Bird', 'Toshiki Kadomatsu', {
+      options: ['Blue Bird', 'Ride on Time', 'Sparkle', 'Plastic Love'],
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+    });
+    const previewFetchFn = customPreviewFetch((provider, query) => {
+      if (provider !== 'itunes') return [];
+      return query.toLowerCase().includes('blue bird')
+        ? [
+            itunesTrack({
+              trackId: 777,
+              trackName: 'Blue Bird',
+              artistName: 'Toshiki Kadomatsu',
+              previewUrl: 'https://audio.test/bluebird.m4a',
+            }),
+          ]
+        : [];
+    });
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(llmReply(envelope([duplicateCandidate])))
+      .mockResolvedValueOnce(llmReply(envelope([validCandidate])));
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn, { maxLlmCalls: 2 });
+
+    const result = await generator.generate({ theme: 'City Pop', count: 1 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(result.rounds).toHaveLength(1);
+    const round = result.rounds[0]!;
+    expect(round.options).toHaveLength(4);
+    expect(new Set(round.options).size).toBe(4);
+    expect(round.options[round.correctIndex]).toBe('Blue Bird');
+    expect(round.answerLabel).toBe('Toshiki Kadomatsu — Blue Bird');
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Blue Bird',
+        reason: 'invalid_llm_round',
+        detail: expect.stringMatching(/sans doublon ni quasi-doublon/i),
+      }),
+    ]);
+    const secondBody = JSON.parse(
+      String((llmFetch.mock.calls[1] as unknown as [string, RequestInit])[1].body),
+    );
+    const secondUserPrompt = String(secondBody.messages[1].content);
+    expect(secondUserPrompt).toContain('Rappel de la tentative précédente');
+    expect(secondUserPrompt).toMatch(/propositions QCM en double ou quasi identiques/i);
+    expect(secondUserPrompt).toContain('Blue Bird');
+  });
+
+  it('ne produit jamais de manche si toutes les tentatives LLM contiennent des options dupliquées', async () => {
+    const duplicateCandidate = songCandidate('Blue Bird', 'Toshiki Kadomatsu', {
+      options: ['Blue Bird', 'Blue Bird', 'Blue Bird (Live)', 'Sparkle'],
+      answerLabel: 'Toshiki Kadomatsu — Blue Bird',
+    });
+    const previewFetchFn = customPreviewFetch((provider, query) => {
+      if (provider !== 'itunes') return [];
+      return query.toLowerCase().includes('blue bird')
+        ? [itunesTrack({ trackId: 777, trackName: 'Blue Bird', artistName: 'Toshiki Kadomatsu' })]
+        : [];
+    });
+    const llmFetch = vi.fn(async () => llmReply(envelope([duplicateCandidate])));
+    const generator = makeCustomPreviewGenerator(llmFetch, previewFetchFn, { maxLlmCalls: 2 });
+
+    await expect(generator.generate({ theme: 'City Pop', count: 1 })).rejects.toMatchObject({
+      name: 'NoRoundsGeneratedError',
+      skipped: expect.arrayContaining([
+        expect.objectContaining({
+          reason: 'invalid_llm_round',
+          detail: expect.stringMatching(/sans doublon ni quasi-doublon/i),
+        }),
+      ]),
+    });
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    // Aucune résolution audio n'est tentée pour une manche rejetée.
+    expect(previewFetchFn).not.toHaveBeenCalled();
+  });
+});
+
 describe('Prompts IA — compatibilité QCM, mode écrit et déroulement auto', () => {
   it('le prompt audio impose 4 choix homogènes et une réponse écrite non ambiguë', () => {
     expect(SYSTEM_PROMPT).toMatch(/COMPATIBILITÉ QCM ET MODE ÉCRIT/);
@@ -1798,6 +1881,9 @@ describe('Prompts IA — compatibilité QCM, mode écrit et déroulement auto', 
     expect(SYSTEM_PROMPT).toMatch(/jamais systématiquement la première/i);
     expect(SYSTEM_PROMPT).toMatch(/mélange ensuite uniformément/i);
     expect(SYSTEM_PROMPT).toMatch(/remappe correctIndex/i);
+    expect(SYSTEM_PROMPT).toMatch(/AUCUN DOUBLON NI QUASI-DOUBLON/i);
+    expect(SYSTEM_PROMPT).toMatch(/Blue Bird/);
+    expect(SYSTEM_PROMPT).toMatch(/une seule fois/i);
   });
 
   it('le prompt image impose 4 choix homogènes et une réponse écrite non ambiguë', () => {
@@ -1810,6 +1896,9 @@ describe('Prompts IA — compatibilité QCM, mode écrit et déroulement auto', 
     expect(IMAGE_SYSTEM_PROMPT).toMatch(/jamais systématiquement la première/i);
     expect(IMAGE_SYSTEM_PROMPT).toMatch(/mélange ensuite uniformément/i);
     expect(IMAGE_SYSTEM_PROMPT).toMatch(/remappe correctIndex/i);
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/AUCUN DOUBLON NI QUASI-DOUBLON/i);
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/Blue Bird/);
+    expect(IMAGE_SYSTEM_PROMPT).toMatch(/une seule fois/i);
   });
 
   it('le prompt système du mode chanson ajoute une guidance dédiée sans modifier le prompt thème', () => {

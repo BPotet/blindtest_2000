@@ -39,7 +39,12 @@ import {
   type LlmGenerationDiagnostic,
 } from './ai-chat-diagnostics';
 import { ImageResolver } from './images';
-import { shuffleOptionsWithAnswer, type RandomFn } from './quiz-options';
+import {
+  findDuplicateOptions,
+  hasDuplicateOptions,
+  shuffleOptionsWithAnswer,
+  type RandomFn,
+} from './quiz-options';
 import { YouTubeAvailabilityValidator, type YouTubeValidator } from './youtube-availability';
 import { PreviewService, normalizePreviewText } from './previews';
 import { parseYouTubeId } from './youtube';
@@ -1489,6 +1494,7 @@ export const CHAT_SYSTEM_PROMPT = [
   `- La playlist résultante doit contenir entre 1 et ${AI_QUIZ_MAX_ROUNDS} manches. Les index sont 0-based (manche 1 = index 0).`,
   "- Applique toujours les demandes d'édition légitimes avec les opérations adaptées : reformuler ou préciser les questions (update de `question` sur toutes les manches concernées, sans toucher aux options ni à answerLabel quand le type de réponse attendu ne change pas), changer le titre, déplacer/réordonner, retirer, changer une image, adapter les propositions. Ne refuse pas une demande légitime par principe.",
   "- Pour chaque manche ajoutée ou remplacée : 4 propositions distinctes, une seule bonne réponse, correctIndex entre 0 et 3. Place la bonne réponse à une position variée (jamais systématiquement la première) ; le serveur mélange ensuite uniformément les 4 propositions et remappe correctIndex. Pour la question par défaut qui demande le morceau (« Quel est ce morceau ? »), answerLabel est au format « Artiste — Titre » et la proposition correcte doit contenir le titre du morceau. Les 4 propositions ont le même format homogène : par défaut des titres de morceaux seuls, SANS nom d'artiste (l'artiste ne va que dans artist et answerLabel) ; la proposition correcte ne doit jamais être la seule à contenir l'artiste. Exemple : options [« La vie en rose », « Non, je ne regrette rien », « La Bohème », « Sous le ciel de Paris »], answerLabel « Édith Piaf — La vie en rose ».",
+  "- AUCUN DOUBLON NI QUASI-DOUBLON DANS LES 4 PROPOSITIONS (add, replace et update avec options) : les 4 options doivent être 4 textes strictement distincts, sans jamais répéter le même titre ni proposer deux variantes proches du même morceau ou de la même œuvre/franchise (par exemple jamais « Blue Bird » deux fois ni « Blue Bird » avec « Blue Bird (Live) », « Blue Bird - Remastered 2011 » ou une autre variante d'édition/casse/ponctuation). La bonne réponse n'apparaît qu'une seule fois parmi les 4 propositions ; les 3 autres sont de vraies mauvaises réponses distinctes. Si tu ne trouves pas 4 titres réellement distincts et plausibles, choisis un autre morceau/œuvre plutôt que de répéter une proposition.",
   "- COMPATIBILITÉ QCM ET MODE ÉCRIT : toute manche ajoutée, remplacée ou mise à jour doit rester exploitable en QCM 4 choix (exactement 4 options distinctes et homogènes, même format, une seule bonne réponse, correctIndex entre 0 et 3) comme en saisie écrite (title = titre complet et exact du morceau ou de l'œuvre, artist = artiste ou compositeur fiable et complet quand il s'applique, answerLabel non ambigu, complet et cohérent avec title et artist, directement utilisable comme réponse attendue en mode écrit). Une seule réponse doit être possible : pas de réponse multiple ni de variantes ambiguës dans answerLabel. Conserve les valeurs exactes de title et artist qui alimentent les métadonnées previewTitle/previewArtist des manches résolues.",
   "- Pour une manche ajoutée ou remplacée dont la question demande explicitement une œuvre (film, série, jeu vidéo, album…), ne mets pas les noms d'œuvres dans title ni artist : title reste le titre exact du morceau, artist le compositeur ou l'artiste du morceau, les 4 options sont uniquement les titres homogènes des œuvres (sans suffixe « Theme »/« OST » ni format « Œuvre — Morceau »), correctIndex désigne l'œuvre correcte, et answerLabel suit « Œuvre — Titre du morceau (Artiste) ». N'inverse jamais title (morceau) et artist (œuvre) : pour le thème du film Tenet, écris title « The Plan », artist « Ludwig Göransson », options [« Tenet », « Dunkerque », « Memento », « Insomnia »], answerLabel « Tenet — The Plan (Ludwig Göransson) ».",
   "- Pour update : les 4 propositions doivent former un format homogène (même format pour les 4, non vides et distinctes). Par défaut, ce sont des titres seuls ; si l'utilisateur demande explicitement un autre format homogène (noms d'artistes, noms de jeux vidéo, œuvres, etc.), fournis les 4 propositions dans ce format et mets answerLabel en cohérence (par exemple « Artiste — Jeu » ou le nom du jeu suivi du titre) afin que la bonne proposition corresponde à la réponse révélée. La proposition correcte ne doit pas être la seule à porter un artiste ou un qualificatif discriminant.",
@@ -2057,8 +2063,12 @@ function collectUpdateWarnings(params: {
   }
   if (!qcmTouched) return out;
   const normalized = nextOptions.map((option) => normalizePreviewText(option));
-  if (normalized.some((option) => !option) || new Set(normalized).size !== nextOptions.length) {
-    pushWarningDraft(out, 'duplicate_options', 'Les 4 propositions contiennent des doublons.');
+  if (normalized.some((option) => !option) || hasDuplicateOptions(nextOptions)) {
+    pushWarningDraft(
+      out,
+      'duplicate_options',
+      'Les 4 propositions contiennent des doublons ou quasi-doublons.',
+    );
   }
   if (params.optionsChanged) {
     const separators = nextOptions.map(hasOptionFormatSeparator);
@@ -2132,9 +2142,13 @@ function collectCandidateWarnings(candidate: {
   const normalized = candidate.options.map((option) => normalizePreviewText(option));
   if (
     normalized.some((option) => !option) ||
-    new Set(normalized).size !== candidate.options.length
+    hasDuplicateOptions(candidate.options)
   ) {
-    pushWarningDraft(out, 'duplicate_options', 'Les 4 propositions contiennent des doublons.');
+    pushWarningDraft(
+      out,
+      'duplicate_options',
+      'Les 4 propositions contiennent des doublons ou quasi-doublons.',
+    );
   }
   const separators = candidate.options.map(hasOptionFormatSeparator);
   if (separators.some((has) => has !== separators[0])) {
@@ -2169,6 +2183,96 @@ function collectCandidateWarnings(candidate: {
     }
   }
   return out;
+}
+
+interface ChatDuplicateOptionsIssue {
+  operation: 'add' | 'replace' | 'update';
+  operationIndex: number;
+  /** Index de la manche dans `add.rounds`, sinon 0. */
+  roundPosition: number;
+  targetRoundIndex?: number;
+  title?: string;
+  options: string[];
+}
+
+function findChatDuplicateOptionsIssues(
+  operations: LlmChatOperation[],
+): ChatDuplicateOptionsIssue[] {
+  const issues: ChatDuplicateOptionsIssue[] = [];
+  operations.forEach((op, operationIndex) => {
+    if (op.op === 'add') {
+      op.rounds.forEach((round, roundPosition) => {
+        if (!hasDuplicateOptions(round.options)) return;
+        issues.push({
+          operation: 'add',
+          operationIndex,
+          roundPosition,
+          title: round.title,
+          options: round.options.slice(),
+        });
+      });
+      return;
+    }
+    if (op.op === 'replace') {
+      if (!hasDuplicateOptions(op.round.options)) return;
+      issues.push({
+        operation: 'replace',
+        operationIndex,
+        roundPosition: 0,
+        targetRoundIndex: op.index,
+        title: op.round.title,
+        options: op.round.options.slice(),
+      });
+      return;
+    }
+    if (op.op === 'update' && op.patch.options && hasDuplicateOptions(op.patch.options)) {
+      issues.push({
+        operation: 'update',
+        operationIndex,
+        roundPosition: 0,
+        targetRoundIndex: op.index,
+        options: op.patch.options.slice(),
+      });
+    }
+  });
+  return issues;
+}
+
+function duplicateOptionsIssueKey(
+  issue: Pick<ChatDuplicateOptionsIssue, 'operation' | 'operationIndex' | 'roundPosition'>,
+): string {
+  return issue.operation === 'add'
+    ? `add:${issue.operationIndex}:${issue.roundPosition}`
+    : `${issue.operation}:${issue.operationIndex}`;
+}
+
+const DUPLICATE_OPTIONS_REPAIR_DETAIL =
+  'Propositions QCM en double ou quasi identiques : manche ignorée pour ne jamais enregistrer de QCM ambigu.';
+
+const DUPLICATE_OPTIONS_WARNING_MESSAGE =
+  'Les 4 propositions contiennent des doublons ou quasi-doublons : la modification concernée a été ignorée.';
+
+function buildDuplicateOptionsRepairMessage(issues: ChatDuplicateOptionsIssue[]): string {
+  const concern = issues
+    .slice(0, 6)
+    .map((issue) => {
+      const duplicated = findDuplicateOptions(issue.options)
+        .map((match) => issue.options[match.index])
+        .filter(Boolean)
+        .slice(0, 3);
+      const where =
+        issue.operation === 'add'
+          ? `add opération ${issue.operationIndex + 1}, manche ${issue.roundPosition + 1}`
+          : `${issue.operation} opération ${issue.operationIndex + 1}`;
+      return `${where}${duplicated.length ? ` (${duplicated.join(' / ')})` : ''}`;
+    })
+    .join(' ; ');
+  return [
+    'Ta réponse précédente contient des propositions QCM en double ou quasi identiques (même titre répété, variante d’édition, de casse ou de ponctuation) :',
+    `${concern}.`,
+    "Réécris la réponse complète au format JSON strict { reply, operations } en conservant les mêmes opérations et en corrigeant les options concernées : chaque manche doit avoir 4 propositions strictement distinctes, homogènes et plausibles, sans jamais répéter le même titre ni proposer deux variantes proches (par exemple jamais « Blue Bird » deux fois ni « Blue Bird » avec « Blue Bird (Live) » ou « Blue Bird - Remastered 2011 »). La bonne réponse n'apparaît qu'une seule fois, reste à correctIndex et answerLabel reste cohérent avec elle.",
+    "Ne laisse aucune proposition dupliquée et réponds uniquement avec l'objet JSON complet.",
+  ].join(' ');
 }
 
 function roundHasAudio(round: AiChatRound): boolean {
@@ -2317,11 +2421,106 @@ export class AiQuizChat {
       AI_CHAT_DEFAULT_TEMPERATURE,
     );
     const content = generation.content;
-    const parsed = parseLlmChatResponse(content, {
+    const parseOpts = {
       roundCount: rounds.length,
       finishReason: generation.finishReason,
       contentLength: generation.contentLength,
-    });
+    };
+    let parsed = parseLlmChatResponse(content, parseOpts);
+    const duplicateOptionIssueKeys = new Set<string>();
+    const initialDuplicateIssues = findChatDuplicateOptionsIssues(parsed.operations);
+    if (initialDuplicateIssues.length > 0) {
+      // Réparation ciblée unique : on redemande au LLM de corriger les QCM
+      // contenant des propositions en double ou quasi identiques. En cas de
+      // réponse réparée valide et sans doublon, on l'adopte intégralement ;
+      // sinon on conserve la réponse initiale et seules les opérations
+      // fautives seront ignorées (jamais de QCM dupliqué enregistré).
+      log({
+        event: 'ai_chat_revalidation',
+        level: 'warn',
+        failureType: 'duplicate',
+        code: 'duplicate_options_repair_attempt',
+        message:
+          'Propositions QCM en double ou quasi identiques détectées : tentative de réparation ciblée.',
+        details: {
+          issues: initialDuplicateIssues.map((issue) => ({
+            operation: issue.operation,
+            operationIndex: issue.operationIndex,
+            roundPosition: issue.roundPosition,
+            ...(issue.targetRoundIndex !== undefined
+              ? { roundIndex: issue.targetRoundIndex }
+              : {}),
+            ...(issue.title ? { title: issue.title } : {}),
+          })),
+          operationCount: parsed.operations.length,
+        },
+      });
+      try {
+        const repairGeneration = await this.client.completeDetailed(
+          [
+            ...buildChatMessages(title, theme, rounds, history, message),
+            { role: 'assistant', content },
+            {
+              role: 'user',
+              content: buildDuplicateOptionsRepairMessage(initialDuplicateIssues),
+            },
+          ],
+          AI_CHAT_DEFAULT_TEMPERATURE,
+        );
+        const repaired = parseLlmChatResponse(repairGeneration.content, {
+          roundCount: rounds.length,
+          finishReason: repairGeneration.finishReason,
+          contentLength: repairGeneration.contentLength,
+        });
+        if (findChatDuplicateOptionsIssues(repaired.operations).length === 0) {
+          parsed = repaired;
+          log({
+            event: 'ai_chat_revalidation',
+            level: 'info',
+            failureType: 'duplicate',
+            code: 'duplicate_options_repaired',
+            message: 'Réponse LLM réparée sans doublon ni quasi-doublon de propositions.',
+            details: {
+              operationCount: parsed.operations.length,
+              repairedIssueCount: initialDuplicateIssues.length,
+            },
+          });
+        } else {
+          for (const issue of initialDuplicateIssues) {
+            duplicateOptionIssueKeys.add(duplicateOptionsIssueKey(issue));
+          }
+          log({
+            event: 'ai_chat_revalidation',
+            level: 'warn',
+            failureType: 'duplicate',
+            code: 'duplicate_options_repair_failed',
+            message:
+              'La réponse réparée contient encore des propositions en double ou quasi identiques : opérations fautives ignorées.',
+            details: {
+              operationCount: parsed.operations.length,
+              repairedIssueCount: initialDuplicateIssues.length,
+            },
+          });
+        }
+      } catch (err) {
+        for (const issue of initialDuplicateIssues) {
+          duplicateOptionIssueKeys.add(duplicateOptionsIssueKey(issue));
+        }
+        log({
+          event: 'ai_chat_revalidation',
+          level: 'warn',
+          failureType: 'duplicate',
+          code: 'duplicate_options_repair_failed',
+          message:
+            'Échec de la tentative de réparation des propositions en double ou quasi identiques : opérations fautives ignorées.',
+          details: {
+            error: err instanceof Error ? err.message : String(err),
+            operationCount: parsed.operations.length,
+            repairedIssueCount: initialDuplicateIssues.length,
+          },
+        });
+      }
+    }
     let reply = parsed.reply;
     const warnings: AiChatWarning[] = [];
     applied.operations = parsed.operations.length;
@@ -2385,6 +2584,39 @@ export class AiQuizChat {
           roundCount: rounds.length,
           operationCount: parsed.operations.length,
         },
+      });
+    };
+
+    const skipDuplicateOptionsOperation = (params: {
+      operation: 'add' | 'replace' | 'update';
+      operationIndex: number;
+      roundIndex: number;
+      title: string;
+      artist: string;
+    }): void => {
+      const title = (params.title || '?').trim().slice(0, 120);
+      const artist = (params.artist || '').trim().slice(0, 120);
+      const skip: SkippedCandidate = {
+        title,
+        artist,
+        reason: 'invalid_llm_round',
+        detail: DUPLICATE_OPTIONS_REPAIR_DETAIL,
+        failureCode: 'duplicate_options',
+        roundIndex: params.roundIndex,
+      };
+      skipped.push(skip);
+      logSkipped(skip, {
+        operation: params.operation,
+        operationIndex: params.operationIndex,
+        roundIndex: params.roundIndex,
+      });
+      warnings.push({
+        code: 'duplicate_options',
+        message: DUPLICATE_OPTIONS_WARNING_MESSAGE,
+        operation: params.operation,
+        operationIndex: params.operationIndex,
+        roundIndex: params.roundIndex,
+        title,
       });
     };
 
@@ -2467,6 +2699,24 @@ export class AiQuizChat {
       if (op.op === 'add') {
         for (let roundIndex = 0; roundIndex < op.rounds.length; roundIndex += 1) {
           const rawRound = op.rounds[roundIndex];
+          if (
+            duplicateOptionIssueKeys.has(
+              duplicateOptionsIssueKey({
+                operation: 'add',
+                operationIndex: opIndex,
+                roundPosition: roundIndex,
+              }),
+            )
+          ) {
+            skipDuplicateOptionsOperation({
+              operation: 'add',
+              operationIndex: opIndex,
+              roundIndex: rounds.length,
+              title: rawRound.title,
+              artist: rawRound.artist ?? '',
+            });
+            continue;
+          }
           if (rounds.length >= AI_QUIZ_MAX_ROUNDS) {
             throwMaxRounds('add', opIndex, rounds.length + 1);
           }
@@ -2636,6 +2886,24 @@ export class AiQuizChat {
         if (op.index >= rounds.length) {
           throwOutOfBounds('replace', opIndex, op.index);
         }
+        if (
+          duplicateOptionIssueKeys.has(
+            duplicateOptionsIssueKey({
+              operation: 'replace',
+              operationIndex: opIndex,
+              roundPosition: 0,
+            }),
+          )
+        ) {
+          skipDuplicateOptionsOperation({
+            operation: 'replace',
+            operationIndex: opIndex,
+            roundIndex: op.index,
+            title: op.round.title,
+            artist: op.round.artist ?? '',
+          });
+          continue;
+        }
         const check = parseCandidateRound(op.round, { relaxSemantics: true });
         if (!check.success) {
           const detail = humanizeZodMessage(check.detail);
@@ -2727,6 +2995,25 @@ export class AiQuizChat {
       if (op.op === 'update') {
         if (op.index >= rounds.length) {
           throwOutOfBounds('update', opIndex, op.index);
+        }
+        if (
+          duplicateOptionIssueKeys.has(
+            duplicateOptionsIssueKey({
+              operation: 'update',
+              operationIndex: opIndex,
+              roundPosition: 0,
+            }),
+          )
+        ) {
+          const identity = roundSkipIdentity(rounds[op.index]);
+          skipDuplicateOptionsOperation({
+            operation: 'update',
+            operationIndex: opIndex,
+            roundIndex: op.index,
+            title: identity.title,
+            artist: identity.artist,
+          });
+          continue;
         }
         const current = rounds[op.index];
         const patch = op.patch;
