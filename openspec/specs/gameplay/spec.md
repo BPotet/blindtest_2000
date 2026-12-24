@@ -293,6 +293,49 @@ QCM.
 - **THEN** la validation s'appuie sur `answerLabel` et la bonne proposition et
   la manche reste jouable en mode écrit
 
+### Requirement: Autocomplétion du mode écrit (catalogue musical public)
+En mode écrit, les champs de réponse d'une question de morceau SHALL proposer
+une autocomplétion issue du **catalogue musical public** (iTunes Search en
+primaire, Deezer en repli) via l'endpoint public
+`GET /api/write/suggestions?q=…&field=artist|title` : champ Artiste → noms
+d'artistes, champ Titre → titres avec l'artiste en sous-titre. L'endpoint SHALL
+ne recevoir que le texte saisi (`q`, 2 à 80 caractères) et le champ
+(`artist`/`title`), sans aucun paramètre de salle, de quiz ou de manche ; il
+SHALL être en cache serveur (5 minutes, 200 entrées) et filtrer les versions
+manifestement non officielles (covers, karaoké, tribute, etc.). Aucune donnée
+de manche non révélée ne SHALL fuiter par ce chemin. Côté client, les
+suggestions SHALL être demandées après 250 ms de debounce à partir de
+2 caractères, mises en cache 5 minutes, et limitées à 6 résultats. Une question
+d'artiste (champ unique) SHALL proposer des suggestions d'artistes ; une
+question d'année ou d'œuvre (film/série/jeu/album) SHALL ne proposer aucune
+suggestion. Une panne des catalogues SHALL être silencieuse et non bloquante
+(liste masquée, état discret), la saisie libre et la validation tolérante
+restant inchangées ; choisir une suggestion SHALL remplir le champ sans
+soumettre la réponse.
+
+#### Scenario: Suggestions artiste et titre pour un morceau
+- **WHEN** un joueur tape au moins 2 caractères dans le champ Artiste ou Titre
+  d'une question de morceau en mode écrit
+- **THEN** une liste de suggestions issues du catalogue public s'affiche sous
+  (ou au-dessus selon l'espace) le champ concerné, sans révéler la réponse de la
+  manche ni envoyer de code de salle ou d'identifiant de manche à l'endpoint
+
+#### Scenario: Sélection d'une suggestion sans envoi
+- **WHEN** le joueur choisit une suggestion au clavier, au clic ou au tap
+- **THEN** le champ est rempli avec la valeur du catalogue et la réponse n'est
+  pas soumise automatiquement ; il peut encore la modifier ou valider le
+  formulaire
+
+#### Scenario: Catalogue indisponible
+- **WHEN** les catalogues iTunes et Deezer échouent (ou l'endpoint répond 502)
+- **THEN** la liste affiche un état discret « Suggestions indisponibles » sans
+  bloquer la saisie libre ni la validation de la réponse
+
+#### Scenario: Questions sans suggestions
+- **WHEN** la question attend une année ou une œuvre (film, série, jeu, album)
+- **THEN** aucun panneau de suggestions n'est ouvert et le champ reste une
+  saisie libre
+
 ### Requirement: Partie automatique : pause et reprise en main par l'hôte
 En partie automatique, l'enchaînement (révélation, manche suivante, fin de
 partie) SHALL rester automatique et synchronisé entre l'hôte, les joueurs et

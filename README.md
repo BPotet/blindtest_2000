@@ -67,9 +67,16 @@ inclus et ce qui viendra ensuite.
   l'extrait est indisponible, la manche bascule sur YouTube s'il y a un lien de
   secours, sinon elle continue sans son avec un message clair. Voir
   [Extraits officiels 30 s](#-extraits-officiels-30-s-itunes--deezer).
-- **Joueurs** (mobile) : rejoignent avec un code + un pseudo, répondent au QCM (le
-  premier tap verrouille la réponse), voient s'ils ont eu bon/faux, les points
+- **Joueurs** (mobile) : rejoignent avec un code + un pseudo, répondent au QCM
+  (le premier tap verrouille la réponse) ou en **mode écrit** (artiste + titre,
+  avec autocomplétion catalogue), voient s'ils ont eu bon/faux, les points
   gagnés et leur place au classement.
+- **Mode écrit avec autocomplétion** : l'hôte peut ouvrir une salle en saisie
+  libre au lieu du QCM. Les champs Artiste et Titre suggèrent des artistes et
+  des titres issus du **catalogue musical public** (iTunes/Deezer), sans aucune
+  donnée de salle ni fuite de la manche avant révélation, avec navigation
+  clavier, lecteur d'écran, tap mobile et repli silencieux si le catalogue est
+  indisponible. Voir [Mode écrit et autocomplétion](#-mode-écrit-et-autocomplétion).
 - **Mode Individuel ou Équipes** (au choix de l'hôte) : en mode équipes, chaque
   joueur est sur **son propre téléphone** mais rattaché à une équipe (rejointe ou
   créée à la volée). Le sélecteur d'équipe se **met à jour en direct** : les
@@ -1134,6 +1141,45 @@ connexion internet côté navigateur de l'hôte. L'extrait officiel est limité 
 |---|---|---|
 | `PREVIEW_COUNTRY` | Code pays ISO pour la recherche iTunes (`fr`, `us`, `gb`, `jp`…) | `fr` |
 
+## ✍️ Mode écrit et autocomplétion
+
+À l'ouverture d'une salle, l'hôte choisit le mode **QCM (4 choix)** (défaut) ou
+**Écrit (artiste + titre)**. En mode écrit, chaque joueur saisit sa réponse dans
+un formulaire adapté à la question (artiste + titre pour un morceau, artiste
+pour une question d'artiste, titre d'œuvre ou année sinon) ; la validation
+serveur reste tolérante (accents, casse, ponctuation, variantes
+`remaster`/`live`, champs inversés) et la réponse est verrouillée au premier
+envoi. Les boutons QCM et le mode automatique restent inchangés.
+
+- **Source des suggestions** : les champs du mode écrit (hors année/œuvre)
+  proposent une autocomplétion issue du **catalogue musical public** :
+  `GET /api/write/suggestions?q=…&field=artist|title` (public, sans compte,
+  limité à 600 requêtes/min/IP car plusieurs joueurs partagent souvent la même
+  IP). L'endpoint n'accepte que le texte saisi (2 à 80 caractères) et le champ
+  `artist`/`title` — **aucun paramètre de salle, de quiz ou de manche** — et
+  répond `{ suggestions: [{ value, artist? }] }` (max 6), avec
+  `Cache-Control: no-store`. En coulisses, `SuggestionService` interroge iTunes
+  Search en priorité puis Deezer en repli (timeout 3 s), filtre covers/karaoké/
+  tribute, met les résultats en cache 5 minutes (200 entrées) et fusionne les
+  requêtes identiques en vol. Si les deux catalogues échouent, l'endpoint
+  répond `502 suggestions_unavailable` et le client masque discrètement la
+  liste.
+- **Anti-fuite** : la réponse ne dépend que du catalogue public et du texte tapé
+  par le joueur ; aucune donnée de manche en cours (réponse, `answerLabel`,
+  `correctIndex`, code de salle) n'est lue ni renvoyée. Les payloads de manche
+  continuent de masquer les propositions et la réponse avant la révélation.
+- **UX / accessibilité** : suggestions à partir de 2 caractères (debounce
+  250 ms, cache client 5 min, annulation des requêtes obsolètes), liste sous le
+  champ ou au-dessus si l'espace manque (clavier mobile), scroll interne,
+  options ≥ 44 px, thèmes sombre/clair, focus visible et
+  `prefers-reduced-motion`. Combobox ARIA (`role="combobox"`,
+  `aria-autocomplete="list"`, `aria-expanded`, `aria-controls`,
+  `aria-activedescendant`) avec listbox/options, annonces discrètes
+  chargement/vide/erreur via `role="status"`. Clavier ↑/↓/Entrée (choisit sans
+  soumettre)/Échap ; clic ou tap remplit le champ sans envoyer la réponse. La
+  saisie libre et la validation restent entièrement fonctionnelles sans
+  suggestions.
+
 ## 🧪 Tests
 
 Pyramide de tests (rapide, sans dépendance externe) :
@@ -1151,14 +1197,19 @@ npm run typecheck # vérification TypeScript
   timeouts, erreurs, rafraîchissement Deezer, repli Deezer sur couverture
   faible, fusion éditeur, retries 429/5xx/quota code 4 et métadonnées d'erreur ;
   fixtures JSON réelles iTunes/Deezer pour Lorna Shore / « To the Hellfire »),
-  validation des manches preview et mapping du formulaire.
+  validation des manches preview et mapping du formulaire, service
+  d'autocomplétion du mode écrit (filtrage covers/karaoké, déduplication,
+  normalisation accents/casse, cache 5 min, coalescence des requêtes en vol,
+  repli Deezer, timeout, erreur 502, pas de requête sous 2 caractères).
 - **Intégration** : une partie complète jouée via de vrais clients Socket.IO
   (création de salle, arrivée de 2 joueurs, réponses, scoring serveur, classement,
   isolation de deux salles simultanées, fermeture définitive d'une salle depuis le
   lobby avec invalidation du code/QR et notification des joueurs, départ volontaire
   d'un joueur au lobby et refus en pleine partie), l'authentification hôte et le CRUD des
   playlists (HTTP), l'endpoint de recherche preview et la persistance/hydratation/
-  rafraîchissement des extraits au démarrage et au replay.
+  rafraîchissement des extraits au démarrage et au replay, ainsi que
+  `/api/write/suggestions` (public, validation zod, cache, anti-fuite des
+  données de salle/manche et panne catalogue 502).
   Les tests unitaires du générateur IA (`src/game/ai-quiz.test.ts`) mockent
   `fetch` (aucun appel réseau réel). Les e2e `e2e/youtube-validation.spec.ts`
   couvrent les états du constructeur, l'import avec vidéos écartées, la lecture
@@ -1230,9 +1281,12 @@ npm run typecheck # vérification TypeScript
   d'annulation du lobby et de départ joueur (`e2e/lobby-cancel-leave.spec.ts` :
   confirmation clavier/Échap/focus, retour menu hôte, joueurs et écran public
   prévenus, code invalidé, départ d'un joueur sans casser la salle et lancement
-  normal, desktop et mobile 375×812), avec API et médias
-  mockés (aucun appel externe). Le serveur est démarré automatiquement et
-  YouTube est neutralisé pour un test déterministe.
+  normal, desktop et mobile 375×812), ainsi que l'autocomplétion du mode écrit
+  (`e2e/write-suggestions.spec.ts` : desktop clavier/clic/Échap/erreurs et
+  validation libre, mobile 375×812 tactile sans débordement, cibles ≥ 44 px,
+  thèmes sombre/clair), avec API et médias mockés (aucun appel externe). Le
+  serveur est démarré automatiquement et YouTube est neutralisé pour un test
+  déterministe.
 
 ```bash
 npm run test:e2e                 # les 3 navigateurs (nécessite « npx playwright install »)
@@ -1310,6 +1364,7 @@ src/
     store.ts            # stockage en mémoire des quiz
     youtube.ts          # extraction de l'ID vidéo depuis une URL/ID
     previews.ts         # recherche/cache iTunes+Deezer, filtrage covers, refresh URLs
+    suggestions.ts      # autocomplétion mode écrit : catalogue public, cache 5 min, anti-fuite
     youtube-import.ts   # import de playlist YouTube -> brouillon de quiz (QCM auto) + recherche vidéo
     ai-quiz.ts          # génération IA : validation LLM, résolution preview/YouTube/image, dédoublonnage
     ai-quiz-chat.ts     # édition conversationnelle IA : opérations strictes, résolution audio/image
@@ -1334,7 +1389,8 @@ Dockerfile  render.yaml  # déploiement
    d'écran, et garde la fenêtre de contrôle (avec la vidéo) sur ton écran privé.
 2. Les joueurs scannent le QR (ou vont sur `/join` et tapent le code) + un pseudo.
 3. L'hôte clique **Démarrer la partie** ; à chaque manche l'extrait joue sur son
-   écran, les joueurs voient le QCM et répondent (1er tap = verrouillé).
+   écran, les joueurs répondent au QCM (1er tap = verrouillé) ou en mode écrit
+   (artiste/titre avec suggestions du catalogue, validation tolérante).
 4. L'hôte **révèle** (ou le minuteur de la manche s'en charge) : chacun voit son
    résultat et le classement se met à jour.
 5. **Manche suivante** jusqu'à la fin, puis **classement final**.

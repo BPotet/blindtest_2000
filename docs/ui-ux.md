@@ -263,6 +263,14 @@ les surfaces).
 - **Manche mobile** : `.player-options .option` (≥ 56 px, 68 px sur petit
   écran), `.option__key` + `.option__shape` + `.option-check`, verrou
   `.player-lock-btn` pleine largeur, un seul message `#q-status`.
+- **Mode écrit et autocomplétion** : formulaire `.write-answer` (champs ≥ 48 px
+  et police ≥ 16 px), panneau `.write-suggest` en superposition au-dessus de la
+  couche de jeu (`z-index: 120`), positionné sous le champ ou au-dessus via
+  `.write-suggest--above` selon l'espace/clavier mobile, scroll interne et
+  largeur bornée au champ. Options ≥ 48 px avec sous-titre artiste, combobox
+  ARIA (`role="combobox"`, `aria-activedescendant`) reliée à une `role="listbox"`,
+  états discrets annoncés en `role="status"` (`.sr-only`), cibles tactiles sans
+  fermeture prématurée du panneau, thèmes sombre/clair.
 - **Feedback joueur** : bannière résultat, carte réponse + pochette, carte
   rang/score (`#feedback-rank`, `#feedback-score`), répartition
   (`#feedback-correct-count`, `#feedback-distribution`), classement.

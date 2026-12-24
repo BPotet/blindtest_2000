@@ -206,6 +206,42 @@ libellés explicites et rester visibles sur mobile.
   focalisables, avec `aria-pressed` ou libellé explicite, et permettent de
   reprendre le contrôle manuel
 
+### Requirement: Autocomplétion écrite accessible (clavier, lecteur d'écran, mobile)
+Les champs Artiste et Titre du mode écrit SHALL exposer un motif combobox
+accessible lorsqu'ils disposent de suggestions : `role="combobox"`,
+`aria-autocomplete="list"`, `aria-expanded`, `aria-controls` vers la listbox des
+options (`role="listbox"` / `role="option"`) et
+`aria-activedescendant` sur l'option active. Le panneau SHALL s'ouvrir à partir
+de 2 caractères (debounce 250 ms), se positionner sous le champ ou au-dessus si
+l'espace inférieur est insuffisant (clavier mobile / petit viewport), rester dans
+le viewport sans débordement horizontal ni vertical, et défiler à l'intérieur si
+besoin. Les options SHALL être sélectionnables au clavier (↑/↓ déplacent
+l'option active, Entrée choisit **sans soumettre** le formulaire, Échap ferme le
+panneau sans vider le champ) et au clic/tap avec des cibles ≥ 44 px, sans que la
+fermeture du panneau fasse retomber le tap sur le bouton de validation. Un clic
+ou un focus dans le champ après Échap SHALL réafficher les suggestions en cache.
+Les états chargement, vide et erreur SHALL être discrets, annoncés via une zone
+`role="status"` / `aria-live`, sans modale ni alerte bloquante. Le focus clavier
+SHALL rester visible, les champs conserver une police ≥ 16 px, le rendu rester
+lisible dans les thèmes sombre et clair, et les animations respecter
+`prefers-reduced-motion`. Le panneau SHALL rester au-dessus de la couche de jeu
+(z-index supérieur) sans casser les modes QCM et automatique.
+
+#### Scenario: Navigation clavier et lecteur d'écran
+- **WHEN** un joueur au clavier ouvre les suggestions d'un champ puis navigue
+  avec ↑/↓ et valide avec Entrée
+- **THEN** l'option active est annoncée via `aria-activedescendant`, le champ est
+  rempli et le formulaire n'est pas soumis ; Échap referme le panneau en gardant
+  la saisie
+
+#### Scenario: Autocomplétion sur mobile 375×812
+- **WHEN** un joueur tape dans un champ en mode écrit sur mobile 375×812 (thèmes
+  sombre et clair)
+- **THEN** le panneau reste entièrement dans le viewport sans débordement
+  horizontal, les options mesurent au moins 44 px, un tap choisit la suggestion
+  sans soumettre, et une panne catalogue affiche un état discret sans bloquer la
+  saisie libre
+
 ### Requirement: Annulation de partie et départ du lobby (confirmation accessible)
 Le lobby hôte SHALL proposer une action visible et explicite « Annuler la
 partie », et l'écran d'attente joueur une action « Quitter la salle d'attente »
