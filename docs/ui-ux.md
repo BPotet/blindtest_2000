@@ -273,6 +273,46 @@ les surfaces).
   (`N joueurs · N manches · N récompenses`), actions `Rejouer ce quiz` et
   `Accueil` côté hôte.
 
+## Passe mobile (320–430 px portrait, 667×375 paysage)
+
+- **Viewport et safe-areas** : `index.html`, `join.html` et `present.html`
+  déclarent `viewport-fit=cover` ; la barre mobile hôte fait 56 px + zone sûre
+  haute (le constructeur commence exactement à sa hauteur), la savebar de
+  l'éditeur, les onglets, les feuilles modales et le bas des écrans joueur
+  ajoutent `env(safe-area-inset-*)`. Les écrans sans top bar (connexion) et le
+  drawer/sidebar mobile s'inclinent aussi dans les marges sûres.
+- **Cibles tactiles et champs** : sous 1024 px (même sans `pointer: coarse`),
+  boutons, onglets, boutons icônes de la barre hôte (46 px), résumés de menu,
+  contrôles de manche et labels de case font ≥ 44 px ; les champs de l'éditeur
+  et le formulaire écrit sont à 16 px minimum pour empêcher le zoom iOS.
+  `#ai-skip-verify` garde une case native compacte grâce au reset global
+  `input[type=checkbox], input[type=radio]`, son libellé servant de cible.
+- **Panneau IA** : sur mobile, l'ouverture ne focalise plus `#ai-theme` (le
+  clavier ne masque plus les réglages) ; les 4 réglages s'empilent sous 560 px,
+  l'introduction longue est masquée quand le panneau est docké, l'en-tête
+  « Fermer » reste collant et le panneau défile jusqu'au récapitulatif après
+  génération. Le toast de succès est arrondi 16 px (plus de pilule géante),
+  remonte au-dessus de la savebar (`bottom: 84px`) et passe au-dessus du
+  panneau docké ; sur desktop le panneau docké dispose de réglages en 2
+  colonnes pour ne plus écraser les champs.
+- **Modale de salle** : sous 560 px, les modales deviennent des feuilles
+  basses ; le footer de `#room-config-modal` est collant avec fond de surface
+  et CTA pleine largeur toujours visible (safe-area basse), quelle que soit la
+  position de défilement, modes équipes/écrit/auto compris.
+- **Éditeur mobile** : les trois onglets ARIA `Manches / Édition / Assistant`
+  restent la seule navigation, la savebar unique est collante en bas et les
+  formulaires longs (chat IA compris) ne débordent jamais horizontalement ; le
+  placeholder du chat est raccourci pour tenir à 320 px.
+- **Écran public et joueur** : sous 560 px, l'égaliseur de `.present-audio`
+  passe au-dessus de son libellé (fini le texte vertical « À vous de jouer ! »
+  à 320 px) ; l'en-tête de marque est compacté à ≤ 560 px pour garder les
+  boutons son/thème sur une seule ligne à 320 px. En fin de partie,
+  `#final-score` sépare les points (`.final-score__points`, jamais coupés) et
+  le nom d'équipe (`.final-score__team`, plus petit, multi-lignes propre).
+- **Tests** : `e2e/mobile.spec.ts` couvre 375×812 et 320×568 (voir
+  Vérifications) ; la passe d'audit visuelle a aussi vérifié 360×640, 390×844,
+  430×932, 667×375 et les thèmes sombre/clair.
+
 ## Microcopie
 
 - Vocabulaire unifié : **« quiz »** (et non « blindtest ») dans l'interface
@@ -331,8 +371,10 @@ les surfaces).
       (`common.js` + `.confetti-canvas`), animations de podium, flamme de
       série, spinner, transitions du drawer hôte et transitions décoratives ;
       l'information reste visible.
-- [ ] **Responsive** : pas de débordement horizontal à 375 px, 1280 px, 1920 px
-      ni 2560 px, dans les deux thèmes ; coque hôte pleine largeur sur desktop
+- [ ] **Responsive** : pas de débordement horizontal à 320 px, 360 px, 375 px,
+      390 px, 430 px, 667×375 (paysage), 1280 px, 1920 px ni 2560 px, dans les
+      deux thèmes ; cibles ≥ 44 px et champs ≥ 16 px sur mobile ; safe-areas
+      `viewport-fit=cover` respectées ; coque hôte pleine largeur sur desktop
       (sidebar au bord gauche, zone principale sur le reste de l'écran) ; barre
       d'enregistrement accessible sans scroll infini ; sidebar desktop ≥ 1024 px
       (colonnes de partie repliées sous 1180 px pour garder de la place au
@@ -388,12 +430,14 @@ les surfaces).
 ```bash
 npm test                                       # unitaires + intégration (dont src/ui-theme.test.ts)
 npm run typecheck
-npx playwright test --project=chromium         # dont e2e/ui-ux-v2.spec.ts, e2e/host-sidebar.spec.ts, e2e/ai-chat.spec.ts, e2e/editor-3panes.spec.ts et e2e/ai-quiz.spec.ts (modes image et sans vérification)
+npx playwright test --project=chromium         # dont e2e/mobile.spec.ts (375×812 + 320×568), e2e/ui-ux-v2.spec.ts, e2e/host-sidebar.spec.ts, e2e/ai-chat.spec.ts, e2e/editor-3panes.spec.ts et e2e/ai-quiz.spec.ts (modes image et sans vérification)
 ```
 
 Captures de contrôle recommandées (375 px et 1280 px, thème sombre et clair) :
 accueil hôte (liste vide, liste avec quiz perso + démos, constructeur ouvert,
 drawer mobile ouvert/fermé), éditeur, assistant IA du constructeur (bulles
 utilisateur/assistant, brouillon modifié, thème sombre et clair, 1280 px et
-375 px), lobby, manche hôte (après le décompte), question mobile, feedback
-mobile, résultat hôte, fin de partie hôte/joueur.
+375 px), panneau IA mobile centré puis docké au-dessus de la savebar, modale
+de salle en feuille basse avec CTA collant, lobby, manche hôte (après le
+décompte), question mobile, feedback mobile, résultat hôte, fin de partie
+hôte/joueur (320 px inclus).

@@ -1024,9 +1024,13 @@ npm run typecheck # vérification TypeScript
   brut sans injection HTML),
   l'éditeur 3 volets (`e2e/editor-3panes.spec.ts` :
   largeurs 1280/1920/2560, tiroir 1100, onglets mobile 375×812, restauration
-  après reload, `pendingTurn` non auto-envoyé, effacement confirmé), avec API
-  et médias mockés (aucun appel externe). Le serveur est démarré
-  automatiquement et YouTube est neutralisé pour un test déterministe.
+  après reload, `pendingTurn` non auto-envoyé, effacement confirmé) et la passe
+  mobile (`e2e/mobile.spec.ts` : 375×812 et 320×568 sans débordement horizontal,
+  cibles ≥ 44 px, champs ≥ 16 px, panneau IA skipVerification + brouillon docké
+  + toast au-dessus de la savebar, modale de salle avec CTA collant, chat IA
+  long, partie QCM complète et fin de partie joueur), avec API et médias
+  mockés (aucun appel externe). Le serveur est démarré automatiquement et
+  YouTube est neutralisé pour un test déterministe.
 
 ```bash
 npm run test:e2e                 # les 3 navigateurs (nécessite « npx playwright install »)

@@ -205,3 +205,75 @@ libellés explicites et rester visibles sur mobile.
 - **THEN** les boutons de pause/reprise et de reprise en main sont visibles,
   focalisables, avec `aria-pressed` ou libellé explicite, et permettent de
   reprendre le contrôle manuel
+
+### Requirement: Passe mobile transversale (375×812, 320×568 et paysage)
+Tous les écrans hôte, joueur et public SHALL rester utilisables sans
+débordement horizontal ni contrôle tronqué sur mobile portrait (320×568,
+360×640, 375×812, 390×844, 430×932) et paysage (667×375), dans les thèmes
+sombre et clair. Les pages hôte, joueur et publique SHALL déclarer
+`viewport-fit=cover` et respecter `env(safe-area-inset-*)` sur les barres
+collantes, la barre mobile hôte (hauteur 56 px + safe-area, alignée sur le haut
+du constructeur), la savebar de l'éditeur, les onglets, les feuilles modales et
+le bas des écrans joueur. Les cibles tactiles principales (boutons, onglets,
+icônes de barre, résumés de menu, contrôles de manche, case de vérification
+IA via son libellé) SHALL mesurer au moins 44 px, y compris aux largeurs
+mobiles sans pointeur `coarse`, et les champs de l'éditeur et du formulaire
+écrit SHALL rester à 16 px minimum pour éviter le zoom iOS. La case native
+`#ai-skip-verify` SHALL conserver sa taille compacte (reset des contrôles
+`checkbox`/`radio`) sans jamais devenir un bloc géant.
+
+#### Scenario: Panneau IA et brouillon docké sur mobile
+- **WHEN** l'hôte ouvre le panneau IA puis lance une génération sur mobile
+  (375×812 ou 320×568), avec ou sans case « Ne pas vérifier les extraits »
+- **THEN** les réglages s'empilent sans troncature, le champ thème ne reçoit
+  pas le focus automatiquement (pas de clavier qui masque les réglages), les
+  états chargement/erreur/succès restent lisibles et sans débordement, puis le
+  brouillon s'ouvre dans le constructeur avec le panneau docké en feuille basse
+  compacte : introduction longue masquée, en-tête collant avec fermeture
+  toujours visible, panneau défilé jusqu'au récapitulatif, et toast de succès
+  placé au-dessus de la savebar (z-index supérieur au panneau, coins arrondis
+  multi-lignes) sans recouvrir le bouton d'enregistrement
+
+#### Scenario: Modales et configuration de salle sur mobile
+- **WHEN** l'hôte ouvre la modale de configuration de salle ou une autre
+  modale sous 560 px
+- **THEN** la modale s'affiche en feuille basse dans le viewport avec padding
+  safe-area, le footer d'actions de configuration de salle est collant et le
+  CTA principal reste visible et pleine largeur quelle que soit la position de
+  défilement, y compris avec les modes équipes, écrit et automatique
+
+#### Scenario: Fin de partie joueur lisible sur petit écran
+- **WHEN** la partie se termine en mode individuel ou équipes sur 320–430 px
+- **THEN** le score et l'équipe sont deux lignes distinctes (points jamais
+  coupés au milieu du nombre, nom d'équipe en plus petit et sur plusieurs
+  lignes si nécessaire), les confettis et cartes de classement ne provoquent
+  aucun débordement horizontal
+
+#### Scenario: Écran public et en-tête joueur sur 320 px
+- **WHEN** une manche sans extrait (ou en mode écrit) s'affiche sur l'écran
+  public à 320×568 ou en paysage 667×375
+- **THEN** l'égaliseur et son libellé s'empilent sous 560 px sans texte en
+  colonne, l'en-tête de marque reste compact et cliquable, et les trois vues
+  respectent le viewport sans overflow horizontal
+
+#### Scenario: Non-régression desktop 1280/1920/2560
+- **WHEN** les mêmes correctifs sont actifs sur desktop
+- **THEN** la sidebar 240 px et les trois volets du constructeur conservent
+  leurs largeurs attendues, les modales restent centrées, le panneau IA docké
+  affiche ses réglages sur deux colonnes sans champs écrasés et le toast
+  remonte au-dessus de la savebar sans masquer les contrôles
+
+### Requirement: Couverture e2e mobile dédiée
+La suite e2e SHALL inclure `e2e/mobile.spec.ts` (Chromium, 375×812 et
+320×568) couvrant sans réseau externe : connexion/accueil/panneau IA (case
+compacte, pas d'autofocus, thème clair), modale de salle avec CTA collant,
+éditeur mobile (onglets ARIA, génération IA avec `skipVerification`, état de
+chargement, brouillon docké, toast au-dessus de la savebar, chat IA long),
+partie QCM complète hôte + joueur jusqu'à la fin de partie, et écrans clés à
+320×568 avec zéro débordement horizontal, cibles ≥ 44 px et champs ≥ 16 px.
+
+#### Scenario: Exécution de la suite mobile
+- **WHEN** `npx playwright test e2e/mobile.spec.ts --project=chromium` s'exécute
+- **THEN** chaque écran visité vérifie l'absence de débordement horizontal et
+  de cibles sous 44 px (tolérance sous-pixel) ainsi que les comportements
+  spécifiques ci-dessus, tous les scénarios passant
