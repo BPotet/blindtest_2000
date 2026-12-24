@@ -248,13 +248,21 @@
   // à chaque frame repeint toute l'image (très coûteux sur mobile, surtout en
   // DPR élevé) ; l'opacité est animée par le compositeur. Le calque flou est
   // pré-flouté une seule fois dans un <canvas> basse résolution (dessiné avec
-  // `ctx.filter`), ce qui évite de rastériser un `filter: blur(20px)` plein
-  // format sur grand écran PC. Un repli `filter` statique reste disponible si
-  // le canvas ou `ctx.filter` ne sont pas supportés, et un repli mono-couche
-  // si le balisage ne porte pas les deux couches.
+  // `ctx.filter`), ce qui évite de rastériser un `filter: blur()` plein format
+  // sur grand écran PC. Un repli `filter` statique reste disponible si le
+  // canvas ou `ctx.filter` ne sont pas supportés, et un repli mono-couche si
+  // le balisage ne porte pas les deux couches.
   const CLUE_MAX_BLUR = 20;
   const CLUE_BLUR_MAX_EDGE = 512;
+  // Le rayon de flou initial est proportionnel à la taille affichée de l'image
+  // (~5,5 % de sa diagonale) : un flou fixe de 20 px paraît 2,7× plus faible
+  // sur l'image PC 845 px que sur l'image mobile 313 px, ce qui donnait un
+  // dé-floutage perçu plus lent sur PC malgré la même courbe d'opacité.
+  const CLUE_BLUR_DIAG_FRACTION = 0.055;
+  const CLUE_BLUR_MIN = 6;
+  const CLUE_BLUR_MAX = 96;
   const clueLoadTokens = new WeakMap();
+  const clueReveals = new WeakMap();
 
   function clueRatio(remaining, total) {
     const t = Number(total);
@@ -268,6 +276,31 @@
     return { ratio, blurPx: CLUE_MAX_BLUR * ratio, reveal: 1 - ratio };
   }
 
+  function clueBlurRadius(dispW, dispH) {
+    const diag = Math.hypot(Number(dispW) || 0, Number(dispH) || 0);
+    if (!(diag > 1)) return CLUE_MAX_BLUR;
+    return Math.max(CLUE_BLUR_MIN, Math.min(CLUE_BLUR_MAX, diag * CLUE_BLUR_DIAG_FRACTION));
+  }
+
+  function clueRect(img) {
+    try {
+      if (img && typeof img.getBoundingClientRect === 'function') {
+        const rect = img.getBoundingClientRect();
+        if (rect && rect.width > 0 && rect.height > 0) return rect;
+      }
+    } catch (_) { /* layout indispo */ }
+    return { width: 0, height: 0 };
+  }
+
+  function clueRadiusFor(img) {
+    const rect = clueRect(img);
+    if (rect.width > 0 && rect.height > 0) return clueBlurRadius(rect.width, rect.height);
+    const nw = Number(img && img.naturalWidth) || 0;
+    const nh = Number(img && img.naturalHeight) || 0;
+    if (nw > 0 && nh > 0) return clueBlurRadius(nw, nh);
+    return CLUE_MAX_BLUR;
+  }
+
   function clueFrame(img) {
     return img && typeof img.closest === 'function' ? img.closest('.clue-frame') : null;
   }
@@ -278,14 +311,6 @@
     // Repli mono-couche activé après un échec du canvas : on ignore le calque.
     if (frame.dataset && frame.dataset.clueFallback === '1') return null;
     return frame.querySelector('.clue-layer--blur');
-  }
-
-  function prefersReducedMotion() {
-    try {
-      return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-    } catch (_) {
-      return false;
-    }
   }
 
   function clueCanvasContext(blur) {
@@ -337,12 +362,13 @@
     }
     img.style.opacity = '';
     img.style.transitionDuration = '';
-    img.style.filter = `blur(${CLUE_MAX_BLUR}px)`;
+    img.style.filter = `blur(${clueRadiusFor(img).toFixed(1)}px)`;
   }
 
   // Dessine l'image chargée dans le canvas flou au format basse résolution
-  // (bord le plus long ≤ 512 px), avec un rayon de flou mis à l'échelle pour
-  // rendre le même `blur(20px)` CSS à l'écran une fois le canvas étiré.
+  // (bord le plus long ≤ 512 px), avec un rayon de flou proportionnel à la
+  // diagonale affichée puis mis à l'échelle du canvas pour rendre le même flou
+  // relatif à l'écran une fois le canvas étiré (mobile et PC).
   function drawClueBlur(img, blur) {
     const ctx = clueCanvasContext(blur);
     if (!ctx) return false;
@@ -355,6 +381,7 @@
     } catch (_) { /* layout indispo */ }
     const dispW = rect.width > 0 ? rect.width : Math.min(nw, CLUE_BLUR_MAX_EDGE);
     const dispH = rect.height > 0 ? rect.height : (dispW * nh) / nw;
+    const radius = clueBlurRadius(dispW, dispH);
     const scale = Math.min(1, CLUE_BLUR_MAX_EDGE / dispW);
     const cw = Math.max(1, Math.round(dispW * scale));
     const ch = Math.max(1, Math.round(dispH * scale));
@@ -363,7 +390,7 @@
       blur.height = ch;
       ctx.clearRect(0, 0, cw, ch);
       if (canvasFilterSupported(ctx)) {
-        ctx.filter = `blur(${(CLUE_MAX_BLUR * scale).toFixed(2)}px)`;
+        ctx.filter = `blur(${(radius * scale).toFixed(2)}px)`;
         ctx.drawImage(img, 0, 0, cw, ch);
         ctx.filter = 'none';
         blur.style.filter = '';
@@ -371,7 +398,7 @@
         // Canvas sans `ctx.filter` : flou CSS statique sur le canvas basse
         // résolution (jamais animé, contrairement à l'ancien filtre plein format).
         ctx.drawImage(img, 0, 0, cw, ch);
-        blur.style.filter = `blur(${CLUE_MAX_BLUR}px)`;
+        blur.style.filter = `blur(${radius.toFixed(2)}px)`;
       }
       blur.hidden = false;
       return true;
@@ -382,6 +409,7 @@
 
   function showClueImage(img, url, onError) {
     if (!img) return;
+    stopClueReveal(img);
     const frame = clueFrame(img);
     const blur = clueBlurLayer(img);
     const layered = !!(frame && blur && clueCanvasContext(blur));
@@ -389,6 +417,7 @@
     clueLoadTokens.set(img, token);
     const fail = () => {
       if (clueLoadTokens.get(img) !== token) return;
+      stopClueReveal(img);
       img.onerror = null;
       img.onload = null;
       img.hidden = true;
@@ -422,6 +451,7 @@
 
   function clearClueImage(img) {
     if (!img) return;
+    stopClueReveal(img);
     const frame = clueFrame(img);
     const blur = clueBlurLayer(img) || (frame && typeof frame.querySelector === 'function'
       ? frame.querySelector('.clue-layer--blur') : null);
@@ -440,17 +470,94 @@
     img.style.filter = '';
   }
 
+  function stopClueReveal(img) {
+    if (!img) return;
+    const st = clueReveals.get(img);
+    if (!st) return;
+    clueReveals.delete(img);
+    try { if (st.anim && typeof st.anim.cancel === 'function') st.anim.cancel(); } catch (_) {}
+  }
+
+  function pauseClueReveal(img) {
+    const st = clueReveals.get(img);
+    if (!st) return;
+    st.paused = true;
+    try { if (st.anim && typeof st.anim.pause === 'function') st.anim.pause(); } catch (_) {}
+  }
+
+  function startClueAnimation(img, totalSec, elapsedSec) {
+    if (!img || typeof img.animate !== 'function') return false;
+    if (!clueBlurLayer(img)) return false;
+    const total = Number(totalSec);
+    if (!(total > 0) || !Number.isFinite(total)) return false;
+    const elapsed = Math.max(0, Math.min(total, Number(elapsedSec) || 0));
+    const remainingMs = Math.max(0, (total - elapsed) * 1000);
+    if (remainingMs <= 0) return false;
+    const from = elapsed / total;
+    // Opacité initiale posée sans transition ; l'animation Web Animations prend
+    // ensuite le relais sur le compositeur et suit l'horloge réelle.
+    img.style.transitionDuration = '0s';
+    img.style.opacity = from.toFixed(3);
+    let anim = null;
+    try {
+      anim = img.animate(
+        [{ opacity: from }, { opacity: 1 }],
+        { duration: remainingMs, easing: 'linear', fill: 'forwards' },
+      );
+    } catch (_) {
+      anim = null;
+    }
+    if (!anim) return false;
+    clueReveals.set(img, { anim, total, paused: false });
+    return true;
+  }
+
+  // Aligne le dé-floutage sur le temps de manche : au premier appel (départ,
+  // snapshot ou reprise) il démarre une animation linéaire qui dure exactement
+  // le temps restant à partir du temps déjà écoulé, puis les ticks du minuteur
+  // ne la recalent plus (elle suit l'horloge réelle). À 0 restant, l'image est
+  // figée nette sans transition.
+  function syncClueReveal(img, remaining, total) {
+    if (!img || img.hidden) return;
+    const totalSec = Number(total);
+    if (!(totalSec > 0) || !Number.isFinite(totalSec)) return;
+    const ratio = clueRatio(remaining, totalSec);
+    if (ratio <= 0) {
+      stopClueReveal(img);
+      applyClueBlur(img, 0, totalSec);
+      return;
+    }
+    if (!clueBlurLayer(img) || typeof img.animate !== 'function') {
+      applyClueBlur(img, remaining, totalSec);
+      return;
+    }
+    const elapsed = (1 - ratio) * totalSec;
+    const st = clueReveals.get(img);
+    if (st) {
+      if (st.paused) {
+        try {
+          st.anim.currentTime = elapsed * 1000;
+          if (typeof st.anim.play === 'function') st.anim.play();
+        } catch (_) {}
+        st.paused = false;
+      }
+      return;
+    }
+    if (!startClueAnimation(img, totalSec, elapsed)) {
+      applyClueBlur(img, remaining, totalSec);
+    }
+  }
+
   function applyClueBlur(img, remaining, total) {
     if (!img || img.hidden) return;
-    const { ratio, blurPx, reveal } = clueProgress(remaining, total);
+    const { ratio, reveal } = clueProgress(remaining, total);
     if (clueBlurLayer(img)) {
-      // Aux bornes exactes (début/fin) et en mouvement réduit, on saute la
-      // transition : net pile à 0 restant, aucun fondu à l'apparition.
-      const snap = ratio <= 0 || ratio >= 1 || prefersReducedMotion();
-      img.style.transitionDuration = snap ? '0s' : '';
+      if (ratio <= 0) stopClueReveal(img);
       img.style.opacity = reveal.toFixed(3);
       return;
     }
+    const maxBlur = clueRadiusFor(img);
+    const blurPx = maxBlur * ratio;
     img.style.filter = blurPx > 0 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
   }
 
@@ -501,7 +608,8 @@
   window.App = {
     $, $$, show, escapeHtml, OPTION_SHAPES, toast, renderLeaderboard, renderDistribution,
     Sound, playCountdown, confetti, renderPodium, renderAwards, toggleTheme,
-    clueProgress, showClueImage, clearClueImage, applyClueBlur,
+    clueProgress, clueBlurRadius, showClueImage, clearClueImage, applyClueBlur,
+    syncClueReveal, pauseClueReveal, stopClueReveal,
     progressScale, setProgressBar,
   };
 })();

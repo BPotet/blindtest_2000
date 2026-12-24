@@ -5,6 +5,7 @@
 
   const state = {
     code: null, playerId: null, pseudo: null, answered: false, lastChoice: null, timer: null,
+    timerAlign: null, roundTotal: 0,
     awaiting: false, mode: 'solo', teamId: null, teamName: null,
     options: [], myVote: null, teamLocked: false, teamAnswerIndex: null, teamVoted: 0, streak: 0, paused: false,
     autoNextTimer: null,
@@ -258,21 +259,48 @@
   function lbId() { return state.mode === 'teams' ? state.teamId : state.playerId; }
 
   // --- Minuteur visible (compte à rebours côté joueur) --------------------
-  function startTimer(total) {
+  // `remainingSeconds` peut être fractionnaire (snapshot/reconnexion en cours
+  // de manche) : on affiche l'entier supérieur comme l'hôte et on aligne le
+  // premier tick sur la prochaine seconde pleine, puis on décrémente chaque
+  // seconde. `totalSeconds` reste la durée pleine de la manche pour que le
+  // ratio de l'indice visuel soit le même que sur l'hôte.
+  function startTimer(remainingSeconds, totalSeconds) {
     clearInterval(state.timer);
-    let remaining = total;
+    clearTimeout(state.timerAlign);
+    const totalNum = Number(totalSeconds);
+    const remainingNum = Number(remainingSeconds);
+    const total = totalNum > 0 ? totalNum : Math.max(1, remainingNum || 1);
+    state.roundTotal = total;
+    let remaining = Math.max(0, Number.isFinite(remainingNum) ? remainingNum : total);
     updateTimer(remaining, total);
-    state.timer = setInterval(() => {
-      remaining -= 1;
-      updateTimer(remaining, total);
-      if (remaining <= 0) {
-        clearInterval(state.timer);
-        onTimeout();
-      }
-    }, 1000);
+    if (remaining <= 0) { onTimeout(); return; }
+    const schedule = () => {
+      state.timer = setInterval(() => {
+        remaining = Math.max(0, remaining - 1);
+        updateTimer(remaining, total);
+        if (remaining <= 0) {
+          clearInterval(state.timer);
+          onTimeout();
+        }
+      }, 1000);
+    };
+    const frac = remaining - Math.floor(remaining);
+    if (frac > 0.001) {
+      state.timerAlign = setTimeout(() => {
+        state.timerAlign = null;
+        remaining = Math.floor(remaining);
+        updateTimer(remaining, total);
+        if (remaining <= 0) { onTimeout(); return; }
+        schedule();
+      }, Math.max(1, frac * 1000));
+    } else {
+      remaining = Math.round(remaining);
+      schedule();
+    }
   }
   function updateTimer(remaining, total) {
-    const secs = Math.max(0, remaining);
+    const raw = Math.max(0, Number(remaining) || 0);
+    const secs = Math.ceil(raw);
     const t = $('#q-timer');
     if (t) {
       t.textContent = secs;
@@ -280,13 +308,17 @@
     }
     const bar = $('#q-bar');
     if (bar) {
-      window.App.setProgressBar(bar, remaining, total);
+      window.App.setProgressBar(bar, secs, total);
       const wrap = bar.closest('.progress');
       if (wrap) wrap.classList.toggle('progress--warn', secs > 0 && secs <= 5);
     }
-    window.App.applyClueBlur($('#q-image'), remaining, total);
+    window.App.syncClueReveal($('#q-image'), raw, total);
   }
-  function stopTimer() { clearInterval(state.timer); }
+  function stopTimer() {
+    clearInterval(state.timer);
+    clearTimeout(state.timerAlign);
+    state.timerAlign = null;
+  }
   function onTimeout() {
     if (state.answered) return;
     state.answered = true;
@@ -301,7 +333,9 @@
   // message fantôme ne doit rester visible pendant l'attente/le décompte.
   function resetQuestionVisuals() {
     clearInterval(state.timer);
+    clearTimeout(state.timerAlign);
     state.timer = null;
+    state.timerAlign = null;
     const timerEl = $('#q-timer');
     if (timerEl) {
       timerEl.textContent = '--';
@@ -442,7 +476,7 @@
     return s ? s[0].toUpperCase() : '?';
   }
 
-  function enterQuestion(pr) {
+  function enterQuestion(pr, remainingSeconds) {
     clearAutoNext();
     state.paused = false;
     state.answered = false;
@@ -483,7 +517,8 @@
     }
     renderOptions(pr.options);
     setupRoundAudio(pr); // son sur le téléphone si l'hôte l'a activé
-    startTimer(pr.durationSeconds);
+    const remaining = Number.isFinite(remainingSeconds) ? remainingSeconds : pr.durationSeconds;
+    startTimer(remaining, pr.durationSeconds);
   }
 
   // --- Événements Socket --------------------------------------------------
@@ -513,7 +548,7 @@
     state.teamName = p.teamName || null;
     state.playerAudio = !!p.playerAudio;
     if (p.state === 'playing' && p.publicRound) {
-      enterQuestion(p.publicRound);
+      enterQuestion(p.publicRound, p.remainingSeconds);
       if (p.alreadyAnswered) lockOptions('Réponse déjà envoyée ✓ En attente des autres…');
     } else if (p.state === 'playing' && p.loading) {
       stopTimer();
@@ -590,6 +625,7 @@
   socket.on(BT_EVENTS.ROUND_PAUSED, () => {
     state.paused = true;
     stopTimer();
+    window.App.pauseClueReveal($('#q-image'));
     $$('#q-options .option').forEach((b) => { b.disabled = true; });
     const lockBtn = $('#team-lock-btn');
     if (lockBtn) lockBtn.disabled = true;
@@ -598,7 +634,7 @@
 
   socket.on(BT_EVENTS.ROUND_RESUMED, (p) => {
     state.paused = false;
-    startTimer(Math.max(1, p.remainingSeconds || 1));
+    startTimer(Math.max(1, p.remainingSeconds || 1), state.roundTotal || undefined);
     const canAnswer = state.mode === 'teams' ? !state.teamLocked : !state.answered;
     if (canAnswer) {
       $$('#q-options .option').forEach((b) => { b.disabled = false; });

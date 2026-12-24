@@ -28,6 +28,19 @@ interface ClueStyle {
   transitionDuration: string;
 }
 
+interface FakeAnimation {
+  keyframes: Array<{ opacity: number }>;
+  options: { duration: number; easing: string; fill: string };
+  currentTime: number;
+  paused: boolean;
+  canceled: boolean;
+  playCalls: number;
+  pauseCalls: number;
+  play(): void;
+  pause(): void;
+  cancel(): void;
+}
+
 interface FakeImg {
   hidden: boolean;
   src: string;
@@ -38,6 +51,7 @@ interface FakeImg {
   complete: boolean;
   style: ClueStyle;
   dataset: Record<string, string>;
+  animate?: (keyframes: Array<{ opacity: number }>, options: { duration: number; easing: string; fill: string }) => FakeAnimation;
   closest(sel: string): unknown;
   removeAttribute(name: string): void;
   getBoundingClientRect(): { width: number; height: number };
@@ -74,7 +88,11 @@ interface FakeFrame {
 
 interface AppClue {
   clueProgress(remaining: unknown, total: unknown): ClueProgress;
+  clueBlurRadius(dispW: unknown, dispH: unknown): number;
   applyClueBlur(img: FakeImg | null, remaining: unknown, total: unknown): void;
+  syncClueReveal(img: FakeImg | null, remaining: unknown, total: unknown): void;
+  pauseClueReveal(img: FakeImg | null): void;
+  stopClueReveal(img: FakeImg | null): void;
   showClueImage(img: FakeImg | null, url: string, onError?: () => void): void;
   clearClueImage(img: FakeImg | null): void;
   progressScale(remaining: unknown, total: unknown): number;
@@ -93,11 +111,13 @@ interface MakeImgOpts {
   failDraw?: boolean;
   rectWidth?: number;
   rectHeight?: number;
+  animate?: boolean;
 }
 
 function makeImg(opts: MakeImgOpts = {}) {
   const usesCanvas = opts.canvas !== false;
   const draws: FakeDrawCall[] = [];
+  const animations: FakeAnimation[] = [];
   let ctx: FakeCtx | null = null;
   if (usesCanvas) {
     const base: FakeCtx = {
@@ -144,7 +164,25 @@ function makeImg(opts: MakeImgOpts = {}) {
     removeAttribute(name: string) { if (name === 'src') this.src = ''; },
     getBoundingClientRect() { return { width: rectWidth, height: rectHeight }; },
   };
-  return { img, frame, blur, draws };
+  if (opts.animate) {
+    img.animate = (keyframes, options) => {
+      const anim: FakeAnimation = {
+        keyframes: keyframes.map((k) => ({ opacity: k.opacity })),
+        options: { ...options },
+        currentTime: 0,
+        paused: false,
+        canceled: false,
+        playCalls: 0,
+        pauseCalls: 0,
+        play() { anim.paused = false; anim.playCalls += 1; },
+        pause() { anim.paused = true; anim.pauseCalls += 1; },
+        cancel() { anim.canceled = true; },
+      };
+      animations.push(anim);
+      return anim;
+    };
+  }
+  return { img, frame, blur, draws, animations };
 }
 
 beforeEach(() => {
@@ -206,40 +244,128 @@ describe('applyClueBlur — deux couches et cas limites', () => {
     app.applyClueBlur(null, 5, 10);
   });
 
-  it('pilote l\'opacité de la couche nette avec transition entre les ticks', () => {
+  it('pilote directement l\'opacité de la couche nette (sans transition CSS)', () => {
     const { img, blur } = makeImg();
     app.applyClueBlur(img, 5, 10);
     expect(img.style.opacity).toBe('0.500');
-    expect(img.style.transitionDuration).toBe('');
     // Le flou est statique sur sa propre couche, jamais ré-animé en filter.
     expect(img.style.filter).toBe('');
     expect(blur.style.filter).toBeUndefined();
   });
 
-  it('saute la transition au début et à la fin (net pile à 0 restant)', () => {
+  it('borne l\'opacité au début et à la fin (net pile à 0 restant)', () => {
     const { img } = makeImg();
     app.applyClueBlur(img, 10, 10);
     expect(img.style.opacity).toBe('0.000');
-    expect(img.style.transitionDuration).toBe('0s');
     app.applyClueBlur(img, 0, 10);
     expect(img.style.opacity).toBe('1.000');
-    expect(img.style.transitionDuration).toBe('0s');
   });
 
-  it('respecte prefers-reduced-motion en désactivant la transition', () => {
+  it('garde la même animation en mouvement réduit (la transition CSS a été supprimée)', () => {
     reducedMotion = true;
-    const { img } = makeImg();
-    app.applyClueBlur(img, 5, 10);
-    expect(img.style.opacity).toBe('0.500');
-    expect(img.style.transitionDuration).toBe('0s');
+    const { img, animations } = makeImg({ animate: true });
+    app.syncClueReveal(img, 10, 10);
+    expect(animations).toHaveLength(1);
+    expect(animations[0].options).toEqual({ duration: 10000, easing: 'linear', fill: 'forwards' });
+    app.syncClueReveal(img, 0, 10);
+    expect(img.style.opacity).toBe('1.000');
   });
 
-  it('conserve un repli filter si les deux couches sont absentes', () => {
+  it('conserve un repli filter proportionnel si les deux couches sont absentes', () => {
     const { img } = makeImg({ layered: false });
     app.applyClueBlur(img, 5, 10);
-    expect(img.style.filter).toBe('blur(10.0px)');
+    expect(img.style.filter).toBe('blur(10.1px)');
     app.applyClueBlur(img, 0, 10);
     expect(img.style.filter).toBe('none');
+  });
+});
+
+describe('clueBlurRadius — flou initial proportionnel à l\'image affichée', () => {
+  it('rend le même flou relatif sur mobile 375 et PC 1920', () => {
+    const mobile = app.clueBlurRadius(313, 176);
+    const desktop = app.clueBlurRadius(845, 475);
+    const ratioMobile = mobile / Math.hypot(313, 176);
+    const ratioDesktop = desktop / Math.hypot(845, 475);
+    expect(ratioMobile).toBeCloseTo(0.055, 4);
+    expect(ratioDesktop).toBeCloseTo(ratioMobile, 4);
+    expect(desktop / mobile).toBeGreaterThan(2.5);
+    expect(app.clueBlurRadius(0, 0)).toBe(20);
+    expect(app.clueBlurRadius(10, 10)).toBe(6); // borne basse
+    expect(app.clueBlurRadius(4000, 3000)).toBe(96); // borne haute
+  });
+});
+
+describe('syncClueReveal — animation pilotée par le temps réel', () => {
+  it('démarre une animation linéaire de toute la durée au premier tick', () => {
+    const { img, animations } = makeImg({ animate: true });
+    app.syncClueReveal(img, 10, 10);
+    expect(animations).toHaveLength(1);
+    expect(animations[0].keyframes).toEqual([{ opacity: 0 }, { opacity: 1 }]);
+    expect(animations[0].options).toEqual({ duration: 10000, easing: 'linear', fill: 'forwards' });
+    expect(img.style.opacity).toBe('0.000');
+    expect(img.style.transitionDuration).toBe('0s');
+  });
+
+  it('ne redémarre pas l\'animation aux ticks suivants (elle suit l\'horloge réelle)', () => {
+    const { img, animations } = makeImg({ animate: true });
+    app.syncClueReveal(img, 10, 10);
+    animations[0].currentTime = 1200;
+    app.syncClueReveal(img, 9, 10);
+    app.syncClueReveal(img, 8, 10);
+    expect(animations).toHaveLength(1);
+    expect(animations[0].canceled).toBe(false);
+    expect(animations[0].currentTime).toBe(1200);
+  });
+
+  it('rejoint la manche en cours depuis le temps déjà écoulé (snapshot/refresh)', () => {
+    const { img, animations } = makeImg({ animate: true });
+    app.syncClueReveal(img, 6.5, 10);
+    expect(animations).toHaveLength(1);
+    expect(animations[0].keyframes[0].opacity).toBeCloseTo(0.35, 3);
+    expect(animations[0].options.duration).toBeCloseTo(6500, 0);
+    expect(img.style.opacity).toBe('0.350');
+  });
+
+  it('met en pause puis reprend exactement au temps restant', () => {
+    const { img, animations } = makeImg({ animate: true });
+    app.syncClueReveal(img, 10, 10);
+    animations[0].currentTime = 2300;
+    app.pauseClueReveal(img);
+    expect(animations[0].paused).toBe(true);
+    expect(animations[0].pauseCalls).toBe(1);
+    app.syncClueReveal(img, 7, 10);
+    expect(animations[0].currentTime).toBeCloseTo(3000, 0);
+    expect(animations[0].playCalls).toBe(1);
+    expect(animations[0].paused).toBe(false);
+  });
+
+  it('fige l\'image nette à 0 restant et annule l\'animation', () => {
+    const { img, animations } = makeImg({ animate: true });
+    app.syncClueReveal(img, 10, 10);
+    app.syncClueReveal(img, 0, 10);
+    expect(animations[0].canceled).toBe(true);
+    expect(img.style.opacity).toBe('1.000');
+  });
+
+  it('replie sur un pilotage direct sans Web Animations', () => {
+    const { img } = makeImg({ animate: false });
+    app.syncClueReveal(img, 10, 10);
+    expect(img.style.opacity).toBe('0.000');
+    app.syncClueReveal(img, 5, 10);
+    expect(img.style.opacity).toBe('0.500');
+    app.syncClueReveal(img, 0, 10);
+    expect(img.style.opacity).toBe('1.000');
+  });
+
+  it('annule l\'animation au changement ou nettoyage d\'image', () => {
+    const { img, animations } = makeImg({ animate: true });
+    app.syncClueReveal(img, 10, 10);
+    app.showClueImage(img, 'https://example.test/clue.png');
+    expect(animations[0].canceled).toBe(true);
+    app.syncClueReveal(img, 10, 10);
+    expect(animations).toHaveLength(2);
+    app.clearClueImage(img);
+    expect(animations[1].canceled).toBe(true);
   });
 });
 
@@ -266,73 +392,81 @@ describe('showClueImage / clearClueImage — préparation, pré-flou canvas et e
     expect(failed).toBe(1);
   });
 
-  it('pré-floute une seule fois dans un canvas basse résolution sans filter CSS', () => {
-    // Grand écran PC : image affichée 800×450, canvas plafonné à 512 px de large
-    // et rayon de flou mis à l\'échelle (20 × 512/800 = 12,80 px) pour rendre
-    // le même blur(20px) CSS une fois étiré.
+  it('pré-floute une seule fois dans un canvas basse résolution avec un rayon proportionnel à l\'écran', () => {
+    // Grand écran PC : image affichée 800×450, canvas plafonné à 512 px de
+    // large ; le rayon (5,5 % de la diagonale affichée) est mis à l'échelle du
+    // canvas pour rendre le même flou relatif une fois étiré.
     const { img, blur, draws } = makeImg({ rectWidth: 800, rectHeight: 450 });
+    const radius = app.clueBlurRadius(800, 450);
+    const scale = 512 / 800;
     app.showClueImage(img, 'https://example.test/clue.png');
     expect(blur.width).toBe(1);
     img.onload?.();
     expect(draws).toHaveLength(1);
     expect(blur.width).toBe(512);
     expect(blur.height).toBe(288);
-    expect(draws[0].filter).toBe('blur(12.80px)');
+    expect(draws[0].filter).toBe(`blur(${(radius * scale).toFixed(2)}px)`);
     expect(blur.style.filter).toBe('');
     expect(img.style.filter).toBe('');
     expect(img.style.opacity).toBe('0');
   });
 
-  it('conserve blur(20px) à l\'échelle sur mobile (canvas non plafonné)', () => {
+  it('conserve le même flou relatif sur mobile (canvas non plafonné)', () => {
     const { img, blur, draws } = makeImg({ rectWidth: 300, rectHeight: 168 });
+    const radius = app.clueBlurRadius(300, 168);
     app.showClueImage(img, 'https://example.test/clue.png');
     img.onload?.();
     expect(blur.width).toBe(300);
     expect(blur.height).toBe(168);
-    expect(draws[0].filter).toBe('blur(20.00px)');
+    expect(draws[0].filter).toBe(`blur(${radius.toFixed(2)}px)`);
+    expect(radius / Math.hypot(300, 168)).toBeCloseTo(0.055, 4);
   });
 
   it('replie sur un filter CSS statique du canvas si ctx.filter est indisponible', () => {
     const { img, blur, draws } = makeImg({ rectWidth: 300, rectHeight: 168, canvasFilter: false });
+    const radius = app.clueBlurRadius(300, 168);
     app.showClueImage(img, 'https://example.test/clue.png');
     img.onload?.();
     expect(draws).toHaveLength(1);
     expect(draws[0].filter).toBe('');
-    expect(blur.style.filter).toBe('blur(20px)');
+    expect(blur.style.filter).toBe(`blur(${radius.toFixed(2)}px)`);
     expect(img.style.opacity).toBe('0');
   });
 
   it('replie sur un flou direct de l\'image si le canvas 2D est indisponible', () => {
     const { img, frame, blur } = makeImg({ canvas: false });
+    const maxBlur = app.clueBlurRadius(320, 180).toFixed(1);
     app.showClueImage(img, 'https://example.test/clue.png');
     expect(frame.dataset.clueFallback).toBe('1');
     expect(blur.hidden).toBe(true);
     expect(img.style.opacity).toBe('');
     expect(img.style.transitionDuration).toBe('');
-    expect(img.style.filter).toBe('blur(20px)');
+    expect(img.style.filter).toBe(`blur(${maxBlur}px)`);
     app.applyClueBlur(img, 5, 10);
-    expect(img.style.filter).toBe('blur(10.0px)');
+    expect(img.style.filter).toBe('blur(10.1px)');
   });
 
   it('replie sur un flou direct de l\'image si le dessin canvas échoue', () => {
     const { img, frame, blur } = makeImg({ failDraw: true });
+    const maxBlur = app.clueBlurRadius(320, 180).toFixed(1);
     app.showClueImage(img, 'https://example.test/clue.png');
     img.onload?.();
     expect(frame.dataset.clueFallback).toBe('1');
     expect(blur.hidden).toBe(true);
     expect(img.style.opacity).toBe('');
-    expect(img.style.filter).toBe('blur(20px)');
+    expect(img.style.filter).toBe(`blur(${maxBlur}px)`);
     app.applyClueBlur(img, 5, 10);
-    expect(img.style.filter).toBe('blur(10.0px)');
+    expect(img.style.filter).toBe('blur(10.1px)');
     expect(img.style.opacity).toBe('');
   });
 
   it('repli sans les deux couches : flou direct et pas de couche nette masquée', () => {
     const { img } = makeImg({ layered: false });
+    const maxBlur = app.clueBlurRadius(320, 180).toFixed(1);
     app.showClueImage(img, 'https://example.test/clue.png');
     expect(img.style.opacity).toBe('');
     expect(img.style.transitionDuration).toBe('');
-    expect(img.style.filter).toBe('blur(20px)');
+    expect(img.style.filter).toBe(`blur(${maxBlur}px)`);
     expect(img.src).toBe('https://example.test/clue.png');
   });
 
@@ -386,12 +520,15 @@ describe('Contrat DOM/CSS de l\'indice progressif', () => {
     }
   });
 
-  it('anime l\'opacité (compositeur) et plus le filtre flou', () => {
+  it('pilote l\'opacité par animation temporelle et plus par transition/filter CSS', () => {
     expect(css).not.toMatch(/transition:\s*filter\b/);
     expect(css.match(/\.round-media-img\s*\{([^}]*)\}/)?.[1]).toMatch(/position:\s*relative/);
     const sharp = css.match(/\.clue-layer--sharp\s*\{([^}]*)\}/);
     const blur = css.match(/\.clue-layer--blur\s*\{([^}]*)\}/);
-    expect(sharp?.[1]).toMatch(/transition:\s*opacity\s+1s\s+linear/);
+    // Plus de transition d'opacité CSS : le rythme est le même partout, y
+    // compris quand la règle globale prefers-reduced-motion neutralise les
+    // transitions décoratives.
+    expect(sharp?.[1]).not.toMatch(/transition:/);
     expect(sharp?.[1]).toMatch(/will-change:\s*opacity/);
     expect(blur?.[1]).not.toMatch(/filter:\s*blur/);
     expect(blur?.[1]).toMatch(/position:\s*absolute/);

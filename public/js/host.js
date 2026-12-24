@@ -691,13 +691,16 @@
       }
       runCountdown();
       socket.emit(BT_EVENTS.HOST_RESUME_ROUND, { remainingSeconds: state.remaining });
+      window.App.syncClueReveal($('#round-image'), state.remaining, state.total);
       pauseBtn.textContent = '⏸ Pause';
       pauseBtn.setAttribute('aria-pressed', 'false');
       if (status) status.textContent = '';
       presentPaused(false);
+      presentTimer(state.remaining, state.total);
     } else {
       state.paused = true;
       clearInterval(state.timer);
+      window.App.pauseClueReveal($('#round-image'));
       try { if (state.yt) state.yt.pauseVideo(); } catch (_) {}
       const audio = previewAudioEl();
       if (audio) { try { audio.pause(); } catch (_) {} }
@@ -734,7 +737,7 @@
     if (barWrap) barWrap.classList.toggle('progress--warn', low);
     const lowEl = $('#round-low');
     if (lowEl) lowEl.hidden = !low;
-    window.App.applyClueBlur($('#round-image'), remaining, total);
+    window.App.syncClueReveal($('#round-image'), remaining, total);
     presentTimer(remaining, total);
   }
 

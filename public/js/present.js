@@ -101,7 +101,7 @@
     if (barWrap) barWrap.classList.toggle('progress--warn', low);
     const lowEl = $('#p-round-low');
     if (lowEl) lowEl.hidden = !low;
-    window.App.applyClueBlur($('#p-round-image'), remaining, total);
+    window.App.syncClueReveal($('#p-round-image'), remaining, total);
   }
 
   function setPaused(paused) {
@@ -204,7 +204,10 @@
 
     answers(m) { $('#p-answer-count').textContent = `${m.answered} / ${m.playerCount}`; },
 
-    paused(m) { setPaused(m.paused); },
+    paused(m) {
+      setPaused(m.paused);
+      if (m.paused) window.App.pauseClueReveal($('#p-round-image'));
+    },
 
     result(m) {
       mode = m.mode || mode;

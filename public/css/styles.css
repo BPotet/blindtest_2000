@@ -895,7 +895,9 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
 .clue-layer--sharp {
   position: relative; z-index: 1;
   opacity: 1;
-  transition: opacity 1s linear;
+  /* Pas de transition CSS : la progression est pilotée par le temps réel de
+     la manche (Web Animations, horloge indépendante du tick du minuteur), ce
+     qui garde exactement le même rythme même avec prefers-reduced-motion. */
   will-change: opacity;
 }
 .clue-layer--blur {
