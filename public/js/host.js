@@ -2077,7 +2077,7 @@
   function optionInput(n, i, value, checked) {
     return (
       `<div class="option-input-row">` +
-      `<input type="radio" name="correct-${n}" value="${i}" aria-label="Bonne réponse : proposition ${i + 1}" ${checked ? 'checked' : ''} />` +
+      `<label class="option-radio-hit"><input type="radio" name="correct-${n}" value="${i}" aria-label="Bonne réponse : proposition ${i + 1}" ${checked ? 'checked' : ''} /></label>` +
       `<span class="option-swatch" data-c="${i % 6}" aria-hidden="true">${OPTION_SHAPES[i % 6]}</span>` +
       `<input class="r-opt" aria-label="Proposition ${i + 1}" placeholder="Proposition ${i + 1}" value="${escapeHtml(value || '')}" />` +
       `</div>`
@@ -2790,6 +2790,14 @@
       if (resultEl) {
         resultEl.textContent = `✅ ${summary}`;
         resultEl.hidden = false;
+      }
+      if (mobileNavQuery.matches) {
+        // Mobile : le panneau docké défile jusqu'au récapitulatif et au bouton
+        // de fermeture (en-tête collant) au lieu de rester sur les réglages.
+        requestAnimationFrame(() => {
+          const panel = $('#ai-panel');
+          if (panel) panel.scrollTop = panel.scrollHeight;
+        });
       }
       toast(
         `✅ Quiz généré (${rounds.length} manche${rounds.length > 1 ? 's' : ''}) — relis et enregistre.`,
@@ -4820,7 +4828,12 @@
     setAiOpen(opening);
     if (opening) {
       $('#ai-error').textContent = '';
-      if (state.aiGeneration) $('#ai-theme').focus();
+      if (state.aiGeneration) {
+        // Sur mobile, ne pas focaliser le champ thème : le clavier s'ouvrirait
+        // et ferait défiler le panneau au-delà de ses réglages.
+        if (mobileNavQuery.matches) scrollTargetIntoView(p);
+        else $('#ai-theme').focus();
+      }
     }
   };
   const closeAiBtn = $('#close-ai');
@@ -4883,8 +4896,10 @@
     railGenerateBtn.addEventListener('click', () => {
       if (!state.aiGeneration) return;
       setAiOpen(true, { keepBuilder: true });
+      const panel = $('#ai-panel');
+      if (panel) panel.scrollTop = 0;
       const theme = $('#ai-theme');
-      if (theme && !theme.disabled) theme.focus();
+      if (theme && !theme.disabled && !mobileNavQuery.matches) theme.focus();
     });
   }
   const railImportBtn = $('#rail-import');

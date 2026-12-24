@@ -1028,9 +1028,22 @@
     const me = leaderboard.find((e) => e.playerId === lbId());
     $('#final-avatar').textContent = avatarInitial(state.mode === 'teams' ? (state.teamName || state.pseudo) : state.pseudo);
     $('#final-rank').textContent = me ? `#${me.rank}` : '—';
-    $('#final-score').textContent = me
-      ? `${me.score} points${state.mode === 'teams' ? ` · 👥 ${me.pseudo}` : ''}`
-      : '—';
+    const finalScore = $('#final-score');
+    finalScore.textContent = '';
+    if (me) {
+      const points = document.createElement('span');
+      points.className = 'final-score__points';
+      points.textContent = `${me.score} points`;
+      finalScore.appendChild(points);
+      if (state.mode === 'teams' && me.pseudo) {
+        const team = document.createElement('span');
+        team.className = 'final-score__team';
+        team.textContent = `👥 ${me.pseudo}`;
+        finalScore.appendChild(team);
+      }
+    } else {
+      finalScore.textContent = '—';
+    }
     window.App.renderPodium($('#player-podium'), leaderboard, lbId());
     const rest = leaderboard.slice(3);
     if (rest.length) renderLeaderboard($('#final-board'), rest, lbId());

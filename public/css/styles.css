@@ -293,6 +293,23 @@ input, select {
 }
 input::placeholder { color: var(--text-muted); opacity: 0.75; }
 input:focus, select:focus { border-color: var(--accent-2); }
+/* Cases à cocher / radios : ne pas hériter du gabarit plein-champ des champs
+   texte (sinon une checkbox devient un immense rectangle qui casse le panneau). */
+input[type="checkbox"], input[type="radio"] {
+  width: 18px; height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent-2);
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+/* Pages joueur / écran public : respecter l'encoche et les coins arrondis. */
+body:not([data-screen]) {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
 /* Anneau de focus clavier visible sur tous les contrôles (boutons, liens, options). */
 button:focus-visible, a:focus-visible, summary:focus-visible, [tabindex]:focus-visible,
 input:focus-visible, select:focus-visible {
@@ -684,14 +701,26 @@ input:focus-visible, select:focus-visible { outline-offset: 1px; }
 .toast {
   position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
-  background: var(--surface-2); color: var(--text); padding: 12px 20px; border-radius: 999px;
+  background: var(--surface-2); color: var(--text); padding: 12px 20px; border-radius: 16px;
   border: 1px solid var(--line-strong);
-  font-weight: 600; box-shadow: var(--shadow); z-index: 50; max-width: min(90vw, 520px);
-  text-align: center; animation: fade 0.18s ease;
+  font-weight: 600; box-shadow: var(--shadow); z-index: 50; max-width: min(92vw, 520px);
+  text-align: center; animation: fade 0.18s ease; overflow-wrap: anywhere; line-height: 1.35;
 }
 .toast--success { background: #14532d; color: #f0fdf4; border-color: #4ade80; }
 .toast--error { background: #7f1d1d; color: #fef2f2; border-color: #fca5a5; }
 :root[data-theme="light"] .toast { border-color: var(--line-strong); }
+/* Éditeur ouvert : le toast passe au-dessus de la barre d'enregistrement collante. */
+body.host-editor-open .toast {
+  bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  z-index: 170;
+}
+/* Panneau IA docké : réglages sur 2 colonnes pour ne pas écraser les champs. */
+#ai-panel.ai-panel--result-docked .field-row { flex-wrap: wrap; }
+#ai-panel.ai-panel--result-docked .field-row > div { flex: 1 1 calc(50% - 5px); }
+#ai-panel .panel-head h3,
+#import-panel .panel-head h3 { min-width: 0; }
+#ai-panel .panel-head .btn,
+#import-panel .panel-head .btn { flex-shrink: 0; white-space: nowrap; }
 
 /* Répartition des réponses (fin de manche) */
 .dist { display: grid; gap: 10px; }
@@ -2236,4 +2265,159 @@ body.host-editor-open #ai-panel.ai-panel--result-docked {
 }
 @media (max-width: 560px) {
   .write-answer__field input { font-size: 16px; }
+}
+
+/* --------------------------------------------------------------------------
+   Passe mobile : cibles 44 px, modale de salle, panneau IA, safe-areas et
+   fin de partie joueur (complète les règles responsive ci-dessus).
+   -------------------------------------------------------------------------- */
+.option-radio-hit {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; flex-shrink: 0; cursor: pointer;
+}
+.final-rank-row > div { min-width: 0; }
+.final-score {
+  display: flex; flex-direction: column; align-items: flex-end; gap: 2px;
+  font-size: clamp(18px, 6vw, 32px); line-height: 1.15; overflow-wrap: anywhere;
+}
+.final-score__points { white-space: nowrap; }
+.final-score__team {
+  font-size: 0.58em; font-weight: 700; line-height: 1.25; color: var(--text-muted);
+  overflow-wrap: anywhere; max-width: 100%;
+}
+
+@media (max-width: 1023px) {
+  /* Barre mobile : hauteur fixe 56 px (alignée sur le top du #builder) + safe-area. */
+  .host-mobilebar {
+    height: calc(56px + env(safe-area-inset-top, 0px));
+    min-height: calc(56px + env(safe-area-inset-top, 0px));
+    padding: calc(5px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 5px calc(12px + env(safe-area-inset-left, 0px));
+  }
+  .host-mobilebar .icon-btn { width: 46px; height: 46px; flex-shrink: 0; }
+  .host-main {
+    padding-top: 14px;
+    padding-left: calc(14px + env(safe-area-inset-left, 0px));
+    padding-right: calc(14px + env(safe-area-inset-right, 0px));
+    padding-bottom: calc(40px + env(safe-area-inset-bottom, 0px));
+  }
+  body[data-screen="screen-login"] .host-main { padding: 0; }
+  body[data-screen="screen-login"] .app.host-shell {
+    padding-top: calc(clamp(16px, 4vw, 40px) + env(safe-area-inset-top, 0px));
+    padding-right: calc(clamp(16px, 4vw, 40px) + env(safe-area-inset-right, 0px));
+    padding-bottom: clamp(16px, 4vw, 40px);
+    padding-left: calc(clamp(16px, 4vw, 40px) + env(safe-area-inset-left, 0px));
+  }
+  .host-sidebar {
+    padding-top: calc(14px + env(safe-area-inset-top, 0px));
+    padding-right: calc(12px + env(safe-area-inset-right, 0px));
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+  }
+  #builder.builder3 { top: calc(56px + env(safe-area-inset-top, 0px)); }
+  #builder .builder3__mobilehead {
+    padding-left: calc(10px + env(safe-area-inset-left, 0px));
+    padding-right: calc(10px + env(safe-area-inset-right, 0px));
+  }
+  #builder .builder3__tabs {
+    padding-left: calc(10px + env(safe-area-inset-left, 0px));
+    padding-right: calc(10px + env(safe-area-inset-right, 0px));
+  }
+  #builder .rail-scroll,
+  #builder .editor-scroll {
+    padding-left: calc(14px + env(safe-area-inset-left, 0px));
+    padding-right: calc(14px + env(safe-area-inset-right, 0px));
+  }
+  #builder .editor-savebar,
+  #builder #pane-rounds > .editor-savebar {
+    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+    padding-right: calc(12px + env(safe-area-inset-right, 0px));
+    padding-bottom: calc(9px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Toast au-dessus de la barre d'enregistrement (et du panneau IA docké). */
+  body.host-editor-open .toast {
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    z-index: 170;
+    max-width: calc(100vw - 24px);
+    padding: 10px 14px;
+    font-size: 13.5px;
+  }
+  /* Panneau IA docké mobile : en-tête collant, intro masquée, compact. */
+  body.host-editor-open #ai-panel.ai-panel--result-docked > p.muted { display: none; }
+  body.host-editor-open #ai-panel.ai-panel--result-docked .panel-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: -14px -14px 8px;
+    padding: 10px 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+  }
+  body.host-editor-open #ai-panel.ai-panel--result-docked .panel-head h3 { font-size: 16px; line-height: 1.25; min-width: 0; }
+  body.host-editor-open #ai-panel.ai-panel--result-docked .panel-head .btn { flex-shrink: 0; white-space: nowrap; padding: 8px 10px; }
+  #ai-panel .panel-head h3,
+  #import-panel .panel-head h3 { font-size: 17px; line-height: 1.25; min-width: 0; }
+  #ai-panel .panel-head .btn,
+  #import-panel .panel-head .btn { flex-shrink: 0; white-space: nowrap; }
+
+  /* Cibles tactiles ≥44 px même sur tablettes/paysage sans pointeur coarse. */
+  .btn, .btn--sm, .chip-btn, .icon-btn, .builder-round__ctrls .btn { min-height: 44px; }
+  .icon-btn, .builder-round__ctrls .btn, .chip-kick { min-width: 44px; min-height: 44px; }
+  .chip-kick { display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+  .ai-skip-verify__label { min-height: 44px; align-items: flex-start; padding: 8px 0; margin: 4px 0; }
+  .ai-skip-verify__label input[type="checkbox"] { margin-top: 6px; }
+
+  /* Éviter le zoom iOS sur les champs de l'éditeur (téléphones en paysage inclus). */
+  #builder input,
+  #builder select,
+  #builder textarea,
+  #builder #ai-chat .ai-chat__composer textarea { font-size: 16px; }
+  #builder #quiz-title { font-size: 16px; }
+  #builder #ai-chat .ai-chat__composer textarea { min-height: 72px; }
+}
+
+@media (pointer: coarse) {
+  .btn, .btn--sm, .chip-btn, .icon-btn, .builder-round__ctrls .btn { min-height: 44px; }
+  .icon-btn, .builder-round__ctrls .btn, .chip-kick { min-width: 44px; min-height: 44px; }
+  .chip-kick { display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+  .ai-skip-verify__label { min-height: 44px; align-items: flex-start; padding: 8px 0; margin: 4px 0; }
+  .ai-skip-verify__label input[type="checkbox"] { margin-top: 6px; }
+}
+
+@media (max-width: 560px) {
+  /* Écran public : égaliseur au-dessus du libellé pour éviter un texte en colonne. */
+  .present-audio {
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+    padding: 8px 12px;
+  }
+  .present-audio .eq { height: 38px; }
+  .present-audio .audio-stage__label { font-size: 16px; }
+  .brand { gap: 8px; }
+  .brand__logo { font-size: 22px; }
+  .modal-overlay {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) calc(10px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));
+    align-items: flex-end;
+  }
+  .modal {
+    max-height: calc(100dvh - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    padding: 16px 14px;
+  }
+  #room-config-modal .modal { padding-bottom: 0; }
+  #room-config-modal .mode-select { margin: 4px 0 10px; gap: 8px; }
+  #room-config-modal .modal > .btn-row {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    margin: 12px -14px 0;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+  }
+  #room-config-modal .modal > .btn-row .btn { flex: 1 1 100%; }
+  /* Panneau IA accueil : les 4 réglages s'empilent pour ne pas tronquer les libellés. */
+  #ai-panel .field-row > div { flex: 1 1 100%; }
+  .final-rank-row { gap: 10px; }
+  .feedback-rank { gap: 10px; }
 }
