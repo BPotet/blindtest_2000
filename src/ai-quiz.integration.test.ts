@@ -79,6 +79,18 @@ const unknownTrack = candidate({
   answerLabel: 'Artiste Inconnu — Morceau Introuvable',
 });
 
+function batchCandidate(i: number, overrides: Record<string, unknown> = {}) {
+  return candidate({
+    title: `Titre ${i}`,
+    artist: `Artiste ${i}`,
+    question: `Quel est le morceau ${i} ?`,
+    options: [`Titre ${i}`, `Leurre A ${i}`, `Leurre B ${i}`, `Leurre C ${i}`],
+    correctIndex: 0,
+    answerLabel: `Artiste ${i} — Titre ${i}`,
+    ...overrides,
+  });
+}
+
 function imageCandidate(overrides: Record<string, unknown> = {}) {
   return {
     title: 'Tour Eiffel',
@@ -212,8 +224,13 @@ describe('Génération IA — serveur configuré', () => {
     | 'image_success'
     | 'image_unavailable'
     | 'song_success'
-    | 'song_only_reference';
+    | 'song_only_reference'
+    | 'batch_success'
+    | 'partial_failure_auth';
   const llmFetch = vi.fn();
+  let batchCallIndex = 0;
+  let batchActive = 0;
+  let batchMaxActive = 0;
   const youtubeSearch = vi.fn();
   const previewFetch = vi.fn();
   const imageFetch = vi.fn();
@@ -262,6 +279,24 @@ describe('Génération IA — serveur configuré', () => {
       throw new Error(`URL d'image inattendue : ${String(input)}`);
     });
     llmFetch.mockImplementation(async () => {
+      if (llmMode === 'batch_success' || llmMode === 'partial_failure_auth') {
+        const callIndex = batchCallIndex;
+        batchCallIndex += 1;
+        batchActive += 1;
+        batchMaxActive = Math.max(batchMaxActive, batchActive);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        batchActive -= 1;
+        if (llmMode === 'partial_failure_auth' && callIndex === 1) {
+          return jsonResponse({ error: 'unauthorized' }, 401);
+        }
+        const start = callIndex * 15 + 1;
+        return jsonResponse(
+          llmEnvelope(
+            Array.from({ length: 15 }, (_, idx) => batchCandidate(start + idx)),
+            'Quiz long',
+          ),
+        );
+      }
       if (llmMode === 'unauthorized') return jsonResponse({ error: 'unauthorized' }, 401);
       if (llmMode === 'no_rounds') return jsonResponse(llmEnvelope([unknownTrack]));
       if (llmMode === 'image_success') {
@@ -320,6 +355,9 @@ describe('Génération IA — serveur configuré', () => {
   beforeEach(() => {
     llmMode = 'success';
     aiRng = () => 0.999999;
+    batchCallIndex = 0;
+    batchActive = 0;
+    batchMaxActive = 0;
     llmFetch.mockClear();
     youtubeSearch.mockClear();
     previewFetch.mockClear();
@@ -380,6 +418,67 @@ describe('Génération IA — serveur configuré', () => {
     expect(body.count).toBe(2);
     expect(body.rounds).toHaveLength(2);
     expect(llmFetch).toHaveBeenCalledTimes(12);
+  });
+
+  it('génère 30 manches par deux lots parallèles bornés à 15 candidats', async () => {
+    llmMode = 'batch_success';
+    const res = await fetch(`http://localhost:${port}/api/quizzes/generate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Forwarded-For': '198.51.100.50',
+      },
+      body: JSON.stringify({ theme: 'Tubes pop', count: 30, skipVerification: true }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.requestedCount).toBe(30);
+    expect(body.count).toBe(30);
+    expect(body.rounds).toHaveLength(30);
+    expect(new Set(body.rounds.map((round: any) => round.answerLabel)).size).toBe(30);
+    expect(body.sources).toMatchObject({ preview: 0, youtube: 0, unverified: 30 });
+    expect(previewFetch).not.toHaveBeenCalled();
+    expect(youtubeSearch).not.toHaveBeenCalled();
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(batchMaxActive).toBe(2);
+    const prompts = llmFetch.mock.calls.map((call) =>
+      String(
+        JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).messages[1].content,
+      ),
+    );
+    expect(prompts).toHaveLength(2);
+    for (const prompt of prompts) {
+      expect(prompt).toContain('Il reste 30 manches');
+      expect(prompt).toContain('Propose 15 candidats');
+    }
+  });
+
+  it('conserve les 15 manches réussies quand le second lot parallèle échoue définitivement', async () => {
+    llmMode = 'partial_failure_auth';
+    const res = await fetch(`http://localhost:${port}/api/quizzes/generate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Forwarded-For': '198.51.100.51',
+      },
+      body: JSON.stringify({ theme: 'Tubes pop', count: 30, skipVerification: true }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.requestedCount).toBe(30);
+    expect(body.count).toBe(15);
+    expect(body.rounds).toHaveLength(15);
+    expect(body.rounds[0]).toMatchObject({
+      audioMissing: true,
+      answerLabel: 'Artiste 1 — Titre 1',
+    });
+    expect(body.sources).toMatchObject({ preview: 0, youtube: 0, unverified: 15 });
+    // Un 401 est fatal : aucun lot de remplacement n'est relancé.
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(batchMaxActive).toBe(2);
+    expect(JSON.stringify(body)).not.toContain('sk-test-ne-doit-pas-fuiter');
   });
 
   it('renvoie un brouillon preview + repli YouTube, puis persiste via /api/quizzes', async () => {

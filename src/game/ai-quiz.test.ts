@@ -18,6 +18,8 @@ import {
   AI_QUIZ_MAX_ROUNDS,
   AI_MAX_CANDIDATES,
   AI_GENERATION_TIMEOUT_MS,
+  AI_GENERATION_TOTAL_BUDGET_MS,
+  AI_LLM_MAX_PARALLEL_BATCHES,
   AI_CANDIDATE_RESOLUTION_CONCURRENCY,
   SYSTEM_PROMPT,
   IMAGE_SYSTEM_PROMPT,
@@ -124,6 +126,7 @@ function makeGenerator(
     maxLlmCalls?: number;
     maxRetries?: number;
     timeoutMs?: number;
+    generationBudgetMs?: number;
     imageResolver?: ImageResolver;
     youtubeValidator?: YouTubeValidator;
     logger?: (entry: QuizGenerationLogEntry) => void;
@@ -150,6 +153,7 @@ function makeGenerator(
     maxRetries: opts.maxRetries ?? 0,
     retryDelayMs: 0,
     timeoutMs: opts.timeoutMs ?? 5000,
+    generationBudgetMs: opts.generationBudgetMs,
     imageResolver: opts.imageResolver,
     logger: opts.logger,
   });
@@ -189,6 +193,7 @@ function makeCatalogueGenerator(
   opts: {
     maxLlmCalls?: number;
     timeoutMs?: number;
+    generationBudgetMs?: number;
     rng?: () => number;
     logger?: (entry: QuizGenerationLogEntry) => void;
   } = {},
@@ -212,6 +217,7 @@ function makeCatalogueGenerator(
     maxRetries: 0,
     retryDelayMs: 0,
     timeoutMs: opts.timeoutMs ?? 5000,
+    generationBudgetMs: opts.generationBudgetMs,
     logger: opts.logger,
   });
 }
@@ -876,11 +882,13 @@ describe('QuizGenerator — dédoublonnage et remplacement borné', () => {
 describe('QuizGenerator — génération de 20 à 100 manches par lots', () => {
   it('expose une limite de 100 manches et des lots LLM bornés', () => {
     expect(AI_QUIZ_MAX_ROUNDS).toBe(100);
-    expect(AI_MAX_CANDIDATES).toBe(30);
+    expect(AI_MAX_CANDIDATES).toBe(15);
     expect(AI_GENERATION_TIMEOUT_MS).toBe(60_000);
+    expect(AI_GENERATION_TOTAL_BUDGET_MS).toBe(180_000);
+    expect(AI_LLM_MAX_PARALLEL_BATCHES).toBe(3);
   });
 
-  it('génère 30 manches en lots successifs avec avoid complet et déduplication', async () => {
+  it('génère 30 manches en vagues parallèles avec avoid complet et déduplication', async () => {
     const allIndices = Array.from({ length: 34 }, (_, idx) => idx + 1);
     const firstBatch = [
       ...Array.from({ length: 13 }, (_, idx) => batchCandidate(idx + 1)),
@@ -920,13 +928,14 @@ describe('QuizGenerator — génération de 20 à 100 manches par lots', () => {
       String(JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).messages[1].content),
     );
     expect(prompts[0]).toContain('Il reste 30 manches');
-    expect(prompts[0]).toContain('Propose 30 candidats');
-    expect(prompts[1]).toContain('Il reste 17 manches');
-    expect(prompts[1]).toContain('Propose 19 candidats');
-    expect(prompts[1]).toContain('Artiste 1 — Titre 1');
+    expect(prompts[0]).toContain('Propose 15 candidats');
+    expect(prompts[1]).toContain('Il reste 30 manches');
+    expect(prompts[1]).toContain('Propose 15 candidats');
+    expect(prompts[2]).toContain('Il reste 2 manches');
     expect(prompts[2]).toContain('Propose 4 candidats');
-    // Tous les morceaux déjà tentés (au-delà de 25) figurent dans avoid.
+    // Tous les morceaux déjà tentés (lots parallèles fusionnés) figurent dans avoid.
     expect(prompts[2]).toContain('Artiste 30 — Titre 30');
+    expect(prompts[2]).toContain('Artiste 1 — Titre 1');
     expect(prompts[2]).toContain('Artiste 14 — Inconnu 14');
   });
 
@@ -964,20 +973,28 @@ describe('QuizGenerator — génération de 20 à 100 manches par lots', () => {
       String(JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).messages[1].content),
     );
     expect(prompts[0]).toContain('Il reste 100 manches');
-    expect(prompts[0]).toContain('Propose 30 candidats');
-    expect(prompts[1]).toContain('Propose 30 candidats');
-    expect(prompts[1]).toContain('Artiste 15 — Titre 15');
-    expect(prompts[2]).toContain('Propose 30 candidats');
-    expect(prompts[2]).toContain('Artiste 30 — Titre 30');
-    expect(prompts[2]).toContain('Artiste 1 — Titre 1');
-    expect(prompts[5]).toContain('Il reste 25 manches');
-    expect(prompts[5]).toContain('Propose 27 candidats');
-    expect(prompts[5]).toContain('Artiste 75 — Titre 75');
+    expect(prompts[0]).toContain('Propose 15 candidats');
+    expect(prompts[1]).toContain('Il reste 100 manches');
+    expect(prompts[1]).toContain('Propose 15 candidats');
+    expect(prompts[2]).toContain('Il reste 100 manches');
+    expect(prompts[2]).toContain('Propose 15 candidats');
+    expect(prompts[3]).toContain('Il reste 55 manches');
+    expect(prompts[3]).toContain('Propose 15 candidats');
+    expect(prompts[3]).toContain('Artiste 45 — Titre 45');
+    expect(prompts[3]).toContain('Artiste 1 — Titre 1');
+    expect(prompts[4]).toContain('Il reste 55 manches');
+    expect(prompts[5]).toContain('Il reste 55 manches');
+    expect(prompts[5]).toContain('Propose 15 candidats');
     // Dernier lot : 10 manches manquantes + marge de 2 candidats.
     expect(prompts[6]).toContain('Il reste 10 manches');
     expect(prompts[6]).toContain('Propose 12 candidats');
     expect(prompts[6]).toContain('Artiste 90 — Titre 90');
     expect(prompts[6]).toContain('Artiste 1 — Titre 1');
+    for (const prompt of prompts) {
+      const match = prompt.match(/Propose (\d+) candidats/);
+      expect(match).not.toBeNull();
+      expect(Number(match![1])).toBeLessThanOrEqual(AI_MAX_CANDIDATES);
+    }
   });
 
   it('conserve les manches déjà résolues si un lot ultérieur dépasse le timeout à 100 manches', async () => {
@@ -3592,12 +3609,14 @@ describe('QuizGenerator — garde-fou global anti-doublon inter-manches', () => 
     expect(IMAGE_SYSTEM_PROMPT).toContain('deux manches ne doivent jamais porter le même morceau/œuvre');
   });
 
-  it('génère 25 manches en un seul appel LLM et journalise les temps par phase', async () => {
+  it('génère 25 manches en deux lots parallèles et journalise les temps par phase', async () => {
     const logs: QuizGenerationLogEntry[] = [];
-    const rounds = Array.from({ length: 25 }, (_, idx) => batchCandidate(idx + 1));
+    const firstBatch = Array.from({ length: 15 }, (_, idx) => batchCandidate(idx + 1));
+    const secondBatch = Array.from({ length: 10 }, (_, idx) => batchCandidate(idx + 16));
     const llmFetch = vi
       .fn()
-      .mockResolvedValueOnce(llmReply(envelope(rounds, 'Quiz 25')));
+      .mockResolvedValueOnce(llmReply(envelope(firstBatch, 'Quiz 25')))
+      .mockResolvedValueOnce(llmReply(envelope(secondBatch, 'Quiz 25')));
     const generator = makeCatalogueGenerator(
       llmFetch,
       Array.from({ length: 25 }, (_, idx) => idx + 1),
@@ -3606,19 +3625,20 @@ describe('QuizGenerator — garde-fou global anti-doublon inter-manches', () => 
 
     const result = await generator.generate({ theme: 'Quiz 25', count: 25 });
 
-    expect(llmFetch).toHaveBeenCalledTimes(1);
+    expect(llmFetch).toHaveBeenCalledTimes(2);
     expect(result.count).toBe(25);
     expect(result.rounds).toHaveLength(25);
     expect(result.skipped).toEqual([]);
     expect(new Set(result.rounds.map((round) => round.answerLabel)).size).toBe(25);
     const allOptions = result.rounds.flatMap((round) => round.options);
     expect(new Set(allOptions.map(optionDuplicateKey)).size).toBe(allOptions.length);
-    const firstPrompt = String(
-      JSON.parse(String((llmFetch.mock.calls[0] as unknown as [string, RequestInit])[1].body))
-        .messages[1].content,
+    const prompts = llmFetch.mock.calls.map((call) =>
+      String(JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).messages[1].content),
     );
-    expect(firstPrompt).toContain('Il reste 25 manches');
-    expect(firstPrompt).toContain('Propose 29 candidats');
+    expect(prompts[0]).toContain('Il reste 25 manches');
+    expect(prompts[0]).toContain('Propose 15 candidats');
+    expect(prompts[1]).toContain('Il reste 25 manches');
+    expect(prompts[1]).toContain('Propose 15 candidats');
 
     expect(logs).toHaveLength(1);
     expect(logs[0]).toMatchObject({
@@ -3626,7 +3646,7 @@ describe('QuizGenerator — garde-fou global anti-doublon inter-manches', () => 
       level: 'info',
       requestedCount: 25,
       count: 25,
-      llmCalls: 1,
+      llmCalls: 2,
       maxLlmCalls: 7,
     });
     const timings = logs[0]!.timings!;
@@ -3634,17 +3654,480 @@ describe('QuizGenerator — garde-fou global anti-doublon inter-manches', () => 
     expect(timings.llmMs).toBeGreaterThanOrEqual(0);
     expect(timings.resolutionMs).toBeGreaterThanOrEqual(0);
     expect(timings.totalMs).toBeGreaterThanOrEqual(0);
-    expect(timings.batches).toHaveLength(1);
+    expect(timings.batches).toHaveLength(2);
     expect(timings.batches[0]).toMatchObject({
       index: 0,
-      candidateCount: 29,
+      candidateCount: 15,
       missing: 25,
-      produced: 25,
+      produced: 15,
+      status: 'ok',
+    });
+    expect(timings.batches[1]).toMatchObject({
+      index: 1,
+      candidateCount: 15,
+      missing: 25,
+      produced: 10,
+      status: 'ok',
     });
     expect(timings.batches[0]!.llmMs).toBeGreaterThanOrEqual(0);
     expect(timings.batches[0]!.resolutionMs).toBeGreaterThanOrEqual(0);
     expect(timings.totalMs).toBeGreaterThanOrEqual(
       timings.referenceMs + timings.llmMs + timings.resolutionMs - 5,
     );
+  });
+});
+
+describe('QuizGenerator — vagues parallèles, timeouts et préservation partielle', () => {
+  function abortableHangingFetch() {
+    return vi.fn(
+      (_url: unknown, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          const fail = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          if (signal?.aborted) fail();
+          else signal?.addEventListener('abort', fail, { once: true });
+        }),
+    );
+  }
+
+  it('ne réessaie jamais un timeout dans le client même avec maxRetries 5 et loggue les diagnostics', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    const llmFetch = abortableHangingFetch();
+    const generator = makeGenerator(llmFetch, {
+      previews: {},
+      maxRetries: 5,
+      timeoutMs: 15,
+      logger: (entry) => logs.push(entry),
+    });
+
+    let caught: LLMGenerationError | undefined;
+    try {
+      await generator.generate({ theme: 'Queen', count: 1 });
+    } catch (err) {
+      caught = err as LLMGenerationError;
+    }
+    expect(caught).toBeInstanceOf(LLMGenerationError);
+    expect(caught).toMatchObject({
+      name: 'LLMGenerationError',
+      message: "Le service d'IA n'a pas répondu à temps.",
+      diagnostic: {
+        failureType: 'llm_timeout',
+        code: 'timeout',
+        details: { attempt: 1, maxAttempts: 6, reason: 'attempt_timeout', timeoutMs: 15 },
+      },
+    });
+    // Un seul appel HTTP a été tenté : pas de seconde tentative aveugle de 60 s.
+    expect(llmFetch).toHaveBeenCalledTimes(1);
+    expect(logs).toHaveLength(1);
+    const errorLog = logs[0]!;
+    expect(errorLog).toMatchObject({
+      event: 'ai_quiz_generation',
+      level: 'error',
+      code: 'timeout',
+      error: 'LLMGenerationError',
+      llmCalls: 1,
+      count: 0,
+      details: {
+        llm: {
+          failureType: 'llm_timeout',
+          code: 'timeout',
+          details: { attempt: 1, reason: 'attempt_timeout' },
+        },
+      },
+    });
+    expect(errorLog.timings?.batches).toEqual([
+      expect.objectContaining({
+        index: 0,
+        candidateCount: 5,
+        missing: 1,
+        produced: 0,
+        status: 'failed',
+        errorCode: 'timeout',
+        attempts: 1,
+      }),
+    ]);
+    expect(errorLog.timings!.llmMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('génère 30 manches en une vague de 2 appels parallèles sans doubler llmMs', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    let nextCall = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const llmFetch = vi.fn(async () => {
+      const callIndex = nextCall;
+      nextCall += 1;
+      const start = callIndex === 0 ? 1 : 16;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      await gate;
+      return llmReply(
+        envelope(
+          Array.from({ length: 15 }, (_, idx) => batchCandidate(start + idx)),
+          'Quiz 30',
+        ),
+      );
+    });
+    const generator = makeCatalogueGenerator(
+      llmFetch,
+      Array.from({ length: 30 }, (_, idx) => idx + 1),
+      { logger: (entry) => logs.push(entry), timeoutMs: 5000 },
+    );
+
+    const pending = generator.generate({ theme: 'Quiz 30', count: 30 });
+    // Les deux lots de la vague doivent être en vol simultanément.
+    await vi.waitFor(() => expect(llmFetch).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    release();
+    const result = await pending;
+
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(result.count).toBe(30);
+    expect(result.rounds).toHaveLength(30);
+    expect(result.skipped).toEqual([]);
+    const prompts = llmFetch.mock.calls.map((call) =>
+      String(JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).messages[1].content),
+    );
+    expect(prompts[0]).toContain('Il reste 30 manches');
+    expect(prompts[0]).toContain('Propose 15 candidats');
+    expect(prompts[1]).toContain('Il reste 30 manches');
+    expect(prompts[1]).toContain('Propose 15 candidats');
+
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      level: 'info',
+      count: 30,
+      llmCalls: 2,
+      maxLlmCalls: 7,
+    });
+    const timings = logs[0]!.timings!;
+    expect(timings.batches).toHaveLength(2);
+    expect(timings.batches.map((batch) => batch.status)).toEqual(['ok', 'ok']);
+    expect(timings.batches.map((batch) => batch.produced)).toEqual([15, 15]);
+    const batchLlmTotal = timings.batches.reduce((sum, batch) => sum + batch.llmMs, 0);
+    const maxBatchLlm = Math.max(...timings.batches.map((batch) => batch.llmMs));
+    expect(batchLlmTotal).toBeGreaterThanOrEqual(60);
+    // llmMs mesure le temps mural de la vague (proche du lot le plus long),
+    // pas la somme des deux appels parallèles.
+    expect(timings.llmMs).toBeLessThanOrEqual(maxBatchLlm + 30);
+    expect(timings.llmMs).toBeLessThan(batchLlmTotal);
+  });
+
+  it('conserve le lot réussi puis relance les manches manquantes après le timeout d un autre lot', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    let callIndex = 0;
+    const llmFetch = vi.fn((_url: unknown, init?: RequestInit) => {
+      const index = callIndex;
+      callIndex += 1;
+      if (index === 0) {
+        return Promise.resolve(
+          llmReply(
+            envelope(
+              Array.from({ length: 15 }, (_, i) => batchCandidate(i + 1)),
+              'Quiz 30',
+            ),
+          ),
+        );
+      }
+      if (index === 1) return abortableHangingFetch()(_url, init);
+      if (index === 2) {
+        return Promise.resolve(
+          llmReply(
+            envelope(
+              Array.from({ length: 15 }, (_, i) => batchCandidate(i + 16)),
+              'Quiz 30',
+            ),
+          ),
+        );
+      }
+      throw new Error('appel LLM inattendu');
+    });
+    const generator = makeCatalogueGenerator(
+      llmFetch,
+      Array.from({ length: 30 }, (_, idx) => idx + 1),
+      { timeoutMs: 30, logger: (entry) => logs.push(entry) },
+    );
+
+    const result = await generator.generate({ theme: 'Quiz 30', count: 30 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(3);
+    expect(result.count).toBe(30);
+    expect(result.rounds).toHaveLength(30);
+    expect(result.skipped).toEqual([]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      level: 'info',
+      count: 30,
+      llmCalls: 3,
+      maxLlmCalls: 7,
+    });
+    const batches = logs[0]!.timings!.batches;
+    expect(batches).toHaveLength(3);
+    expect(batches[0]).toMatchObject({ index: 0, status: 'ok', produced: 15, candidateCount: 15 });
+    expect(batches[1]).toMatchObject({
+      index: 1,
+      status: 'failed',
+      produced: 0,
+      errorCode: 'timeout',
+      attempts: 1,
+    });
+    expect(batches[2]).toMatchObject({
+      index: 2,
+      status: 'ok',
+      produced: 15,
+      candidateCount: 15,
+      missing: 15,
+    });
+  });
+
+  it('conserve les manches partielles quand le nouvel essai des manquantes expire aussi', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    let callIndex = 0;
+    const hanging = abortableHangingFetch();
+    const llmFetch = vi.fn((_url: unknown, init?: RequestInit) => {
+      const index = callIndex;
+      callIndex += 1;
+      if (index === 0) {
+        return Promise.resolve(
+          llmReply(
+            envelope(
+              Array.from({ length: 15 }, (_, i) => batchCandidate(i + 1)),
+              'Quiz 30',
+            ),
+          ),
+        );
+      }
+      if (index === 1 || index === 2) return hanging(_url, init);
+      throw new Error('appel LLM inattendu');
+    });
+    const generator = makeCatalogueGenerator(
+      llmFetch,
+      Array.from({ length: 30 }, (_, idx) => idx + 1),
+      { timeoutMs: 25, logger: (entry) => logs.push(entry) },
+    );
+
+    const result = await generator.generate({ theme: 'Quiz 30', count: 30 });
+
+    expect(llmFetch).toHaveBeenCalledTimes(3);
+    expect(result.requestedCount).toBe(30);
+    expect(result.count).toBe(15);
+    expect(result.rounds).toHaveLength(15);
+    expect(result.skipped).toEqual([]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      level: 'warn',
+      count: 15,
+      requestedCount: 30,
+      llmCalls: 3,
+    });
+    const batches = logs[0]!.timings!.batches;
+    expect(batches.map((batch) => batch.status)).toEqual(['ok', 'failed', 'failed']);
+    expect(batches[1]).toMatchObject({ errorCode: 'timeout', attempts: 1, produced: 0 });
+    expect(batches[2]).toMatchObject({ errorCode: 'timeout', attempts: 1, produced: 0 });
+  });
+
+  it('plafonne une tentative par le budget global de génération et préserve les manches partielles', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    let callIndex = 0;
+    const hanging = abortableHangingFetch();
+    const llmFetch = vi.fn((_url: unknown, init?: RequestInit) => {
+      const index = callIndex;
+      callIndex += 1;
+      if (index === 0) {
+        return Promise.resolve(
+          llmReply(
+            envelope(
+              Array.from({ length: 15 }, (_, i) => batchCandidate(i + 1)),
+              'Quiz 30',
+            ),
+          ),
+        );
+      }
+      if (index >= 1) return hanging(_url, init);
+      throw new Error('appel LLM inattendu');
+    });
+    const generator = makeCatalogueGenerator(
+      llmFetch,
+      Array.from({ length: 30 }, (_, idx) => idx + 1),
+      { timeoutMs: 500, generationBudgetMs: 50, logger: (entry) => logs.push(entry) },
+    );
+
+    const startedAt = Date.now();
+    const result = await generator.generate({ theme: 'Quiz 30', count: 30 });
+    const elapsed = Date.now() - startedAt;
+
+    // Le budget global (50 ms) prime sur le timeout par tentative (500 ms).
+    expect(elapsed).toBeLessThan(300);
+    expect(llmFetch.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(result.requestedCount).toBe(30);
+    expect(result.count).toBe(15);
+    expect(result.rounds).toHaveLength(15);
+    expect(logs).toHaveLength(1);
+    const batches = logs[0]!.timings!.batches;
+    expect(batches[0]).toMatchObject({ status: 'ok', produced: 15 });
+    expect(batches[1]).toMatchObject({
+      status: 'failed',
+      produced: 0,
+      errorCode: 'timeout',
+      attempts: 1,
+    });
+  });
+
+  it('fusionne et déduplique les lots parallèles (doublon de manche et 3e occurrence d option)', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    const sharedDecoyRound = (i: number, decoy: string) =>
+      candidate({
+        title: `Titre ${i}`,
+        artist: `Artiste ${i}`,
+        options: [`Titre ${i}`, decoy, `Leurre B ${i}`, `Leurre C ${i}`],
+        correctIndex: 0,
+        answerLabel: `Artiste ${i} — Titre ${i}`,
+      });
+    const firstLot = [
+      sharedDecoyRound(1, 'Leurre Partagé'),
+      sharedDecoyRound(2, 'Leurre Partagé (Live)'),
+      batchCandidate(3),
+      batchCandidate(4),
+      batchCandidate(5),
+      batchCandidate(6),
+    ];
+    const duplicateRound = candidate({
+      title: 'Titre 1',
+      artist: 'Artiste 1',
+      options: ['Titre 1', 'Autre Leurre A', 'Autre Leurre B', 'Autre Leurre C'],
+      correctIndex: 0,
+      answerLabel: 'Artiste 1 — Titre 1',
+    });
+    const secondLot = [
+      duplicateRound,
+      sharedDecoyRound(7, 'Leurre Partagé - Remastered 2011'),
+      ...Array.from({ length: 10 }, (_, idx) => batchCandidate(idx + 8)),
+    ];
+    const llmFetch = vi
+      .fn()
+      .mockResolvedValueOnce(llmReply(envelope(firstLot, 'Mix 16')))
+      .mockResolvedValueOnce(llmReply(envelope(secondLot, 'Mix 16')));
+    const generator = makeGenerator(llmFetch, {
+      previews: {},
+      logger: (entry) => logs.push(entry),
+      maxLlmCalls: 4,
+    });
+
+    const result = await generator.generate({
+      theme: 'Mix 16',
+      count: 16,
+      skipVerification: true,
+    });
+
+    expect(llmFetch).toHaveBeenCalledTimes(2);
+    expect(result.count).toBe(16);
+    expect(result.rounds).toHaveLength(16);
+    expect(new Set(result.rounds.map((round) => round.answerLabel)).size).toBe(16);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        title: 'Titre 1',
+        reason: 'duplicate',
+        failureCode: 'duplicate_round',
+        conflictOccurrences: 2,
+      }),
+      expect.objectContaining({
+        title: 'Titre 7',
+        reason: 'duplicate_option_limit',
+        failureCode: 'duplicate_option_limit',
+        conflictOccurrences: 3,
+      }),
+    ]);
+    const sharedKey = optionDuplicateKey('Leurre Partagé');
+    expect(
+      result.rounds
+        .flatMap((round) => round.options)
+        .filter((option) => optionDuplicateKey(option) === sharedKey),
+    ).toHaveLength(2);
+    const prompts = llmFetch.mock.calls.map((call) =>
+      String(JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).messages[1].content),
+    );
+    expect(prompts[0]).toContain('Il reste 16 manches');
+    expect(prompts[0]).toContain('Propose 12 candidats');
+    expect(prompts[1]).toContain('Il reste 16 manches');
+    expect(prompts[1]).toContain('Propose 12 candidats');
+    const finalLog = logs.at(-1)!;
+    expect(finalLog.timings?.batches.map((batch) => batch.produced)).toEqual([6, 10]);
+    expect(finalLog.details?.duplicateGuard).toMatchObject({
+      acrossQuizRejected: 2,
+      duplicateOptionLimitRejected: 1,
+      duplicateRoundRejected: 1,
+    });
+  });
+
+  it('borne à 3 lots parallèles et 15 candidats par appel pour 100 manches', async () => {
+    const logs: QuizGenerationLogEntry[] = [];
+    let callIndex = 0;
+    let active = 0;
+    let maxActive = 0;
+    const prompts: string[] = [];
+    const llmFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const index = callIndex;
+      callIndex += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      prompts.push(
+        String(JSON.parse(String(init?.body)).messages[1].content),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      active -= 1;
+      const start = index * 15 + 1;
+      return llmReply(
+        envelope(
+          Array.from({ length: 15 }, (_, idx) => batchCandidate(start + idx)),
+          'Quiz 100',
+        ),
+      );
+    });
+    const generator = makeGenerator(llmFetch, {
+      previews: {},
+      maxLlmCalls: undefined,
+      logger: (entry) => logs.push(entry),
+    });
+
+    const result = await generator.generate({
+      theme: 'Mix 100',
+      count: 100,
+      skipVerification: true,
+    });
+
+    expect(llmFetch).toHaveBeenCalledTimes(7);
+    expect(maxActive).toBe(AI_LLM_MAX_PARALLEL_BATCHES);
+    expect(result.count).toBe(100);
+    expect(result.rounds).toHaveLength(100);
+    expect(result.skipped).toEqual([]);
+    expect(prompts).toHaveLength(7);
+    for (const prompt of prompts) {
+      const match = prompt.match(/Propose (\d+) candidats/);
+      expect(match).not.toBeNull();
+      expect(Number(match![1])).toBeLessThanOrEqual(AI_MAX_CANDIDATES);
+    }
+    expect(prompts[0]).toContain('Il reste 100 manches');
+    expect(prompts[0]).toContain('Propose 15 candidats');
+    expect(prompts[1]).toContain('Il reste 100 manches');
+    expect(prompts[2]).toContain('Il reste 100 manches');
+    expect(prompts[3]).toContain('Il reste 55 manches');
+    expect(prompts[4]).toContain('Il reste 55 manches');
+    expect(prompts[5]).toContain('Il reste 55 manches');
+    expect(prompts[6]).toContain('Il reste 10 manches');
+    expect(prompts[6]).toContain('Propose 12 candidats');
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      level: 'warn',
+      count: 100,
+      requestedCount: 100,
+      llmCalls: 7,
+      maxLlmCalls: 12,
+    });
+    expect(logs[0]!.timings!.batches).toHaveLength(7);
+    expect(
+      logs[0]!.timings!.batches.every(
+        (batch) => batch.status === 'ok' && batch.candidateCount <= AI_MAX_CANDIDATES,
+      ),
+    ).toBe(true);
   });
 });
