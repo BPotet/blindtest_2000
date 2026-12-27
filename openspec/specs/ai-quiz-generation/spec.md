@@ -70,25 +70,38 @@ et `/api/register` sans jamais exposer la clé.
 ### Requirement: Appel LLM OpenAI-compatible borné et validé
 Le serveur SHALL appeler une API OpenAI-compatible via `fetch` natif
 (`OPENAI_API_KEY`, `OPENAI_MODEL` défaut `gpt-4o-mini`, `OPENAI_BASE_URL`
-défaut `https://api.openai.com/v1`), par lots bornés de candidats (au plus 30
-candidats par appel LLM, afin qu'une génération de 25 manches tienne en un seul
-appel tout en restant bornée pour la limite de sortie du modèle) et dans un
-timeout adapté (60 s par tentative de génération par défaut ; l'édition
-conversationnelle conserve 45 s par défaut), avec 5 retries par défaut
-(1 tentative initiale + 5 retries, soit 6 tentatives HTTP au plus) sur erreurs
-réseau/429/5xx, timeout, réponses vides/inexploitables ou JSON/schéma invalide,
-avec backoff/délais bornés et un garde-fou de durée totale (120 s par défaut)
-pour la chaîne complète des tentatives et replis. Le nombre total d'appels LLM
+défaut `https://api.openai.com/v1`), par lots bornés de candidats (au plus 15
+candidats par appel LLM, format fiable pour la limite de sortie du modèle et
+la latence) et dans un timeout adapté (60 s par tentative de génération par
+défaut ; l'édition conversationnelle conserve 45 s par défaut), avec 5 retries
+par défaut (1 tentative initiale + 5 retries, soit 6 tentatives HTTP au plus)
+sur erreurs réseau/429/5xx, réponses vides/inexploitables ou JSON/schéma
+invalide, avec backoff/délais bornés et un garde-fou de durée totale (120 s
+par défaut) pour la chaîne complète des tentatives et replis. Un timeout de
+tentative (abandon du fetch) ne SHALL jamais être retenté aveuglément dans le
+même appel : il remonte immédiatement comme erreur `timeout` (`failureType:
+"llm_timeout"`, `code: "timeout"`, diagnostic `attempt`/`maxAttempts`/
+`timeoutMs`/`totalTimeoutMs`/`reason`), afin de ne pas enchaîner deux
+tentatives de 60 s (120 s sans progrès). Pour les demandes dépassant 15
+manches, le générateur SHALL lancer des vagues de lots parallèles bornées à 3
+appels simultanés au plus (`AI_LLM_MAX_PARALLEL_BATCHES`), en répartissant les
+manches manquantes entre les lots d'une vague ; chaque lot demande
+`min(15, cible + 4)` candidats à la première vague puis `min(15, cible + 2)`
+aux vagues suivantes. La génération SHALL être bornée par un budget mural
+global de 180 s (`AI_GENERATION_TOTAL_BUDGET_MS`) couvrant toutes les vagues,
+relances et tentatives : chaque appel est plafonné par le budget restant et,
+à épuisement, les manches déjà résolues sont conservées (ou l'erreur réelle
+est remontée si aucune manche n'a été produite). Le nombre total d'appels LLM
 SHALL être borné et proportionné au nombre demandé, en indexant le budget sur
-des lots historiques de 15 manches pour préserver la marge de réparation :
+des lots de 15 manches pour préserver la marge de réparation :
 `max(6, ceil(count/15) + 5)` (6 appels par défaut jusqu'à 15 manches, puis 7
 jusqu'à 30, 8 jusqu'à 45, 9 jusqu'à 60, 10 jusqu'à 75, 11 jusqu'à 90 et 12
 jusqu'à 100 manches), plafonné à 15 même si un réglage explicite est fourni ;
 en mode chanson de référence, un appel de réserve supplémentaire est accordé
-(+1 plafonné à 15). Un appel de génération demande `min(30, manquantes + 4)`
-candidats au premier lot puis `min(30, manquantes + 2)` aux lots suivants. La validation d'un lot SHALL disposer de 5 tentatives
-supplémentaires après la réponse initiale (6 appels au total), dans la limite
-du budget d'appels et du timeout total. La sortie SHALL être validée par un
+(+1 plafonné à 15). Chaque vague consomme un appel par lot lancé. La
+validation d'un lot SHALL disposer de 5 tentatives supplémentaires après la
+réponse initiale (6 appels au total pour un lot unique), dans la limite du
+budget d'appels, du budget global et du timeout total. La sortie SHALL être validée par un
 schéma zod strict ; les manches invalides (options vides, dupliquées ou
 quasi identiques, `correctIndex` hors bornes, option correcte incohérente avec
 le titre) SHALL être écartées. Les options QCM finales SHALL être 4
@@ -136,7 +149,7 @@ artiste) SHALL être écarté avec `reason: "duplicate"`, `failureCode:
 valides du lot ; aucun dépassement de 2 occurrences ni doublon de manche ne
 SHALL jamais figurer dans un brouillon final. Le compteur d'occurrences par
 texte normalisé SHALL être mis à jour progressivement après chaque manche
-retenue et couvrir les lots successifs ainsi que les opérations du chat. Quand
+retenue et couvrir les lots successifs ou parallèles ainsi que les opérations du chat. Quand
 un lot LLM est écarté pour un doublon intra-manche ou global et qu'il reste des
 manches à produire dans le budget d'appels borné, le serveur SHALL effectuer une
 réparation ciblée en rappelant au LLM, dans le prompt utilisateur suivant,
@@ -210,8 +223,10 @@ sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
 
 #### Scenario: Réponse invalide ou en erreur
 - **WHEN** le LLM renvoie du JSON invalide, un schéma non conforme, un timeout
-  ou une erreur HTTP
-- **THEN** l'endpoint répond 502 avec un message contrôlé, sans exposer la clé
+  ou une erreur HTTP et qu'aucune manche n'a pu être produite
+- **THEN** l'endpoint répond 502 avec un message contrôlé, sans exposer la clé ;
+  un timeout n'est jamais retenté aveuglément dans le même appel et les lots
+  déjà valides conservent leurs manches
 
 #### Scenario: Propositions homogènes en titres seuls
 - **WHEN** le LLM renvoie une proposition correcte préfixée par l'artiste (par
@@ -279,13 +294,15 @@ sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
   contient jamais deux manches identiques (même titre canonique et même
   artiste)
 
-#### Scenario: Limite de 2 occurrences et doublon de manche comptés entre lots successifs
+#### Scenario: Limite de 2 occurrences et doublon de manche comptés entre lots successifs ou parallèles
 - **WHEN** une génération multi-lots (par exemple 40 manches) reçoit dans un
-  lot ultérieur une 2e occurrence d'une proposition déjà retenue dans un lot
-  précédent puis une 3e occurrence dans un autre lot, ou propose une manche
-  déjà présente (même titre canonique et même artiste)
-- **THEN** le compteur global par texte normalisé est mis à jour progressivement
-  entre les lots : la 2e occurrence est acceptée, la 3e est rejetée avec
+  lot ultérieur ou dans un autre lot parallèle de la même vague une 2e
+  occurrence d'une proposition déjà retenue dans un lot précédent puis une 3e
+  occurrence dans un autre lot, ou propose une manche déjà présente (même
+  titre canonique et même artiste)
+- **THEN** les lots d'une vague sont fusionnés dans l'ordre déterministe des
+  lots et le compteur global par texte normalisé est mis à jour
+  progressivement : la 2e occurrence est acceptée, la 3e est rejetée avec
   `duplicate_option_limit` et un doublon de manche avec
   `failureCode: "duplicate_round"`, sans supprimer les manches déjà valides ;
   la génération continue dans le budget d'appels borné et aucune manche ni
@@ -295,11 +312,12 @@ sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
 - **WHEN** le LLM renvoie 5 réponses successives invalides (JSON/schéma ou
   doublons) puis une réponse valide au 6e appel
 - **THEN** la génération utilise cette 6e réponse et aboutit, avec 5 retries de
-  validation au plus (6 appels) et sans dépasser le budget ni le timeout total
+  validation au plus (6 appels) et sans dépasser le budget d'appels ni le
+  budget global de génération
 
 #### Scenario: Quiz long sans doublon ni dépassement de budget
 - **WHEN** l'hôte demande 40 manches et que le LLM renvoie des lots au contenu
-  unique (y compris sur plusieurs lots successifs)
+  unique (y compris sur plusieurs lots successifs ou parallèles)
 - **THEN** la génération aboutit à 40 manches sans doublon global ni
   dépassement du budget d'appels (8 appels par défaut pour 40 manches) et les
   logs `duplicateGuard` distinguent rejets intra-manche et inter-manches avec
@@ -307,11 +325,33 @@ sans image (`imageMissing: true`) sans jamais exposer d'URL non vérifiée.
 
 #### Scenario: Demande de 20 à 100 manches
 - **WHEN** l'hôte demande 20, 30, 50, 75 ou 100 manches
-- **THEN** le générateur découpe la demande en lots successifs bornés (au plus
-  30 candidats par appel ; 25 manches peuvent être demandées en un seul appel),
-  transmet à chaque lot la liste complète des morceaux
-  déjà tentés/évités, déduplique entre les lots et exécute au plus le nombre
-  d'appels borné proportionné à la demande, sans jamais dépasser 100 manches
+- **THEN** le générateur répartit la demande en vagues de lots parallèles
+  bornées (au plus 3 appels simultanés et au plus 15 candidats par appel ;
+  12 manches ou moins tiennent en un seul appel, 25 ou 30 manches en une vague
+  de 2 lots, 100 manches en 3 vagues bornées), transmet à chaque lot la liste
+  complète des morceaux déjà tentés/évités (instantané commun avant la vague,
+  complété après fusion/déduplication dans l'ordre des lots), fusionne et
+  déduplique globalement entre lots, et exécute au plus le nombre d'appels
+  borné proportionné à la demande, sans jamais dépasser 100 manches
+
+#### Scenario: Timeout d'un lot sans doublement aveugle et préservation partielle
+- **WHEN** une vague parallèle (par exemple 30 manches en 2 lots de 15) obtient
+  un lot valide et qu'un autre lot dépasse son timeout de tentative
+- **THEN** le client LLM ne relance pas le lot expiré dans le même appel
+  (aucune seconde tentative intégrale de 60 s), le lot valide est conservé et
+  fusionné, les manches manquantes peuvent être relancées dans une nouvelle
+  vague uniquement s'il reste du budget d'appels et du budget global mural
+  (180 s) ; un échec fatal (4xx définitif), un budget épuisé ou une vague sans
+  progrès arrête les relances et renvoie les manches partielles déjà
+  résolues (ou l'erreur réelle si aucune manche n'a été produite)
+
+#### Scenario: Dépassement du budget global de génération
+- **WHEN** les appels LLM consomment le budget global mural de 180 s avant
+  d'atteindre le nombre demandé
+- **THEN** chaque tentative en cours est plafonnée par le temps restant, aucun
+  nouvel appel n'est lancé au-delà du budget, les manches déjà résolues sont
+  renvoyées (ou l'erreur `timeout` réelle est remontée si aucune manche n'a été
+  produite), et le log indique les lots en échec avec `errorCode: "timeout"`
 
 ### Requirement: Mode chanson de référence fiabilisé (audio)
 En mode `mode: "song"` et `mediaMode: "audio"`, le serveur SHALL identifier la
@@ -403,26 +443,41 @@ trouvés). Les prompts audio SHALL demander des métadonnées catalogue de base
 principal ou collectif pour une collaboration) en plus de l'orthographe exacte. Le mode chanson SHALL disposer d'un appel LLM de réserve supplémentaire
 par rapport au mode thème (budget proportionnel au mode thème + 1, plafonné à
 15, un réglage explicite restant prioritaire). Un lot dont la réponse est du
-JSON invalide/tronqué ou ne respecte pas le schéma SHALL être retenté jusqu'à
-5 fois après la réponse initiale (6 appels au total) tant que le budget
-d'appels et le timeout total (120 s) le permettent, avec un rappel de tentative
-dans le prompt ; les erreurs HTTP/auth/réseau conservent leur traitement
-existant. Si aucune manche n'a pu être produite, l'erreur 422 SHALL conserver le
-message de base et l'inclure dans un bilan enrichi des raisons d'écart
-(`reference_excluded`, `no_audio_source`, `duplicate`, etc.), avec un indice de
-format « Titre — Artiste » lorsque la référence n'a pas pu être identifiée.
+JSON invalide/tronqué ou ne respecte pas le schéma SHALL être retenté par une
+vague suivante avec un rappel de tentative jusqu'à 5 fois après la réponse
+initiale (6 appels au total pour un lot unique), tant que le budget d'appels et
+le budget global (180 s) le permettent ; les erreurs HTTP/réseau/429/5xx
+conservent leurs retries bornés (5 retries, timeout total 120 s par chaîne),
+tandis qu'un timeout de tentative remonte immédiatement dans le client sans
+être retenté, et qu'une erreur fatale (400/401/403) arrête les vagues. Les
+manches déjà produites par les lots valides d'une vague SHALL être conservées :
+les manches manquantes ne sont relancées que si la vague a produit au moins une
+manche, que l'erreur n'est pas fatale et qu'il reste du budget d'appels et du
+budget global ; une erreur opérationnelle sans aucune manche remonte l'erreur
+réelle (502) sans empiler de lots à vide. Si aucune manche n'a pu être produite,
+l'erreur 422 SHALL conserver le message de base et l'inclure dans un bilan
+enrichi des raisons d'écart (`reference_excluded`, `no_audio_source`,
+`duplicate`, etc.), avec un indice de format « Titre — Artiste » lorsque la
+référence n'a pas pu être identifiée.
 
 Chaque génération SHALL émettre un log diagnostique structuré préfixé
 `[ai-quiz]` (succès, succès partiel ou échec) contenant le mode, `mediaMode`, le
 nombre demandé/obtenu, le nombre d'appels LLM, la durée, les temps par phase
 `timings` (`referenceMs` pour la résolution de la chanson de référence, `llmMs`
-cumulé des appels LLM, `resolutionMs` cumulé de la résolution des candidats,
-`totalMs` et `batches` listant pour chaque lot `{ index, candidateCount,
-missing, llmMs, resolutionMs, produced }`), les sources, le décompte des raisons
+cumulé du temps mural des vagues d'appels LLM — un lot parallèle compte une
+fois, pas la somme des lots —, `resolutionMs` cumulé de la résolution des
+candidats, `totalMs` et `batches` listant pour chaque lot `{ index,
+candidateCount, missing, llmMs, resolutionMs, produced, status?, errorCode?,
+attempts? }` avec `status: "ok" | "failed"`, `errorCode` d'échec éventuel et
+`attempts` = tentative HTTP atteinte), les sources, le décompte des raisons
 d'écart, la référence bornée et le code d'erreur éventuel ; `timings` SHALL être
-présent sur les logs de succès comme d'erreur ; en génération sans vérification
-il SHALL inclure `skipVerification: true` et `missingAudioCount`, sans jamais
-exposer la clé API ni de secret (valeurs bornées/expurgées). Le détail diagnostique `details.resolution` SHALL lister,
+présent sur les logs de succès comme d'erreur ; un succès partiel (lot en échec
+et `count < requestedCount`) est journalisé en `warn`, un succès complet
+récupéré en `info`, et un échec `LLMGenerationError` inclut
+`details.llm = { failureType, code?, userReason?, details? }` ; en génération
+sans vérification il SHALL inclure `skipVerification: true` et
+`missingAudioCount`, sans jamais exposer la clé API ni de secret (valeurs
+bornées/expurgées). Le détail diagnostique `details.resolution` SHALL lister,
 à plat et dans la limite de 100 entrées, une entrée par tentative avec
 l'identité du candidat (`title`, `artist`, `outcome`, `skipReason` et
 `failureCode` éventuel) et les champs de tentative (`stage`, `attempt`,
@@ -521,11 +576,11 @@ de la référence.
 
 #### Scenario: Lot LLM illisible retenté
 - **WHEN** un appel LLM renvoie un JSON invalide, tronqué ou un schéma hors
-  contrat et qu'il reste du budget d'appels
-- **THEN** l'appel est compté, un lot de remplacement est demandé avec un
+  contrat et qu'il reste du budget d'appels et du budget global
+- **THEN** l'appel est compté, une vague de remplacement est demandée avec un
   rappel de tentative, et la génération réussit si le lot suivant est valide ;
   l'erreur 502 contrôlée est renvoyée si le budget est épuisé sans réponse
-  exploitable
+  exploitable, tandis que les manches déjà obtenues sont conservées
 
 #### Scenario: Mode image avec mode chanson
 - **WHEN** la requête combine `mode: "song"` et `mediaMode: "image"`
@@ -646,20 +701,31 @@ preview/YouTube) n'est jamais déclenchée.
 
 ### Requirement: Dédoublonnage et remplacement borné
 La génération SHALL demander au LLM des candidats de réserve par lots bornés
-(au plus 30 candidats par appel), ignorer les doublons (titre/artiste
-normalisés ou fournisseur+id déjà retenus) y compris entre les lots, et si le
-nombre demandé n'est pas atteint, effectuer d'autres lots tant que le plafond
-d'appels proportionné à la demande n'est pas atteint (6 appels par défaut
+(au plus 15 candidats par appel, lancés par vagues parallèles bornées à 3 lots
+simultanés pour les demandes longues), ignorer les doublons (titre/artiste
+normalisés ou fournisseur+id déjà retenus) y compris entre les lots d'une même
+vague et entre vagues, et si le nombre demandé n'est pas atteint, effectuer
+d'autres vagues tant que le plafond d'appels proportionné à la demande et le
+budget global (180 s) ne sont pas atteints (6 appels par défaut
 jusqu'à 15 manches, puis 7 jusqu'à 30, 8 jusqu'à 45, 9 jusqu'à 60, 10 jusqu'à
 75, 11 jusqu'à 90, 12 jusqu'à 100, plafond explicite 15 ; formule
-`max(6, ceil(count/15) + 5)`, budget indexé sur des lots historiques de 15
+`max(6, ceil(count/15) + 5)`, budget indexé sur des lots de 15
 manches, +1 en mode chanson plafonné à 15). Chaque lot SHALL recevoir en
 `avoid` tous les morceaux déjà proposés ou écartés (sans troncature à 25) afin
-de couvrir 100 manches. Le dédoublonnage SHALL aussi appliquer la règle globale
-sur l'ensemble du quiz, y compris entre lots successifs et via le registre
-partagé : une proposition normalisée (bonne réponse ou leurre, toutes options
-confondues) peut apparaître au maximum 2 fois au total (jamais 3, compteur mis à
-jour progressivement), la réutilisation leurre ↔ bonne réponse dans un sens
+de couvrir 100 manches ; les lots d'une même vague partagent un instantané
+`avoid` avant leur lancement, puis l'`avoid` est complété par la fusion
+déterministe de leurs réponses dans l'ordre des lots. En cas d'échec
+opérationnel d'un lot, les manches des lots valides SHALL être conservées ; les
+manches manquantes ne sont relancées dans une nouvelle vague que si la vague a
+produit au moins une manche, que l'erreur n'est pas fatale (4xx définitif), et
+qu'il reste du budget d'appels et du budget global ; sinon la génération
+renvoie les manches partielles déjà résolues (ou l'erreur réelle si aucune
+manche n'a été produite). Le dédoublonnage SHALL aussi appliquer la règle globale
+sur l'ensemble du quiz, y compris entre lots successifs ou parallèles et via le
+registre partagé : une proposition normalisée (bonne réponse ou leurre, toutes
+options confondues) peut apparaître au maximum 2 fois au total (jamais 3,
+compteur mis à jour progressivement dans l'ordre déterministe de fusion des
+lots), la réutilisation leurre ↔ bonne réponse dans un sens
 comme dans l'autre étant autorisée tant que le total reste ≤ 2 ; deux manches ne
 peuvent jamais partager le même titre canonique et le même artiste
 (`duplicate_round`). Une
@@ -677,9 +743,10 @@ Pour les manches image, l'identité de dédoublonnage est normalisée sur
 #### Scenario: Remplacement borné
 - **WHEN** les premiers candidats ne peuvent pas être résolus
 - **THEN** le serveur consomme les candidats suivants puis redemande des
-  remplaçants au LLM par lots successifs dans le plafond d'appels prévu ; il
-  renvoie les manches résolues (même partielles) ou une erreur 422 si aucune ne
-  l'est
+  remplaçants au LLM par vagues de lots bornés dans le plafond d'appels et le
+  budget global prévus ; il renvoie les manches résolues (même partielles,
+  notamment après timeout ou échec fatal d'un lot) ou une erreur 422 si aucune
+  ne l'est
 
 ### Requirement: Manches image sans audio et résolution sûre des images
 En mode `mediaMode: "image"`, le serveur SHALL demander au LLM des manches

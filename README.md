@@ -315,9 +315,10 @@ compléter ».
   est transmise avec `resolved: false` pour guider l'IA et exclure la référence.
   Le mode chanson bénéficie d'un appel LLM de réserve supplémentaire (budget
   thème + 1, plafonné à 15) et les lots au JSON invalide/tronqué, au schéma
-  hors contrat ou en doublon sont retentés jusqu'à 5 fois après la réponse
-  initiale (6 appels au total), avec un rappel de tentative dans la limite du
-  budget et d'un timeout total de 120 s. En vérification stricte, les candidats sont résolus par fenêtres
+  hors contrat ou en doublon sont retentés par une vague suivante jusqu'à 5
+  fois après la réponse initiale (6 appels au total pour un lot unique), avec
+  un rappel de tentative dans la limite du budget d'appels et du budget global
+  mural de 180 s. En vérification stricte, les candidats sont résolus par fenêtres
   bornées (4 candidats maximum en parallèle, instantané du registre anti-doublon
   par candidat) puis fusionnés dans l'ordre déterministe des propositions ; les
   variantes de recherche preview d'un candidat partent en parallèle si la
@@ -325,11 +326,15 @@ compléter ».
   inchangés ; chaque recherche candidate demande 12 résultats sur une fenêtre
   brute élargie à 25). Chaque génération émet un log structuré `[ai-quiz]`
   (mode, compte, appels LLM, durée,`timings` par phase — `referenceMs`,
-  `llmMs`, `resolutionMs`, `totalMs` et `batches` avec `{ index,
-  candidateCount, missing, llmMs, resolutionMs, produced }` — présents sur les
-  logs de succès comme d'erreur, sources, raisons d'écart, référence bornée,
-  code d'erreur, plus `skipVerification`/`missingAudioCount` sans vérification,
-  et `details.resolution` aplati — une entrée par tentative avec
+  `llmMs` (temps mural cumulé des vagues parallèles, un lot parallèle compte
+  une fois), `resolutionMs`, `totalMs` et `batches` avec `{ index,
+  candidateCount, missing, llmMs, resolutionMs, produced, status?, errorCode?,
+  attempts? }` — présents sur les logs de succès comme d'erreur, sources,
+  raisons d'écart, référence bornée, code d'erreur, plus
+  `skipVerification`/`missingAudioCount` sans vérification, un succès partiel
+  journalisé en `warn`, et `details.llm` (`failureType`, `code`,
+  `userReason`, `details`) sur un échec `LLMGenerationError`, et
+  `details.resolution` aplati — une entrée par tentative avec
   titre/artiste, `outcome`, `skipReason`, `failureCode`, `stage`, `status`,
   `query`, fournisseur effectif, `resultsCount`, `matchingCount`, `code`,
   `reason`, `detail`, et en cas d'erreur fournisseur `httpStatus`,
@@ -430,10 +435,18 @@ compléter ».
   exemples dynamiques du conflit et la règle des 2 occurrences maximum) est
   ajouté au prompt de la tentative suivante, et le brouillon final ne contient
   jamais 3 occurrences d'une même proposition, deux manches identiques (même
-  titre canonique et même artiste), ni un QCM dupliqué ou ambigu. Les erreurs de validation/HTTP sont retentées jusqu'à 5 fois après
-  la réponse initiale (6 tentatives au total) dans la limite du budget et d'un
-  timeout total de 120 s (échec 422 si aucune manche valide). Les URL audio
-  fournies par le LLM ne sont
+  titre canonique et même artiste), ni un QCM dupliqué ou ambigu. Les erreurs de
+  validation (JSON/schéma) sont retentées par une vague suivante jusqu'à 5 fois
+  après la réponse initiale (6 tentatives au total pour un lot unique), et les
+  erreurs HTTP/réseau/429/5xx sont retentées jusqu'à 5 fois dans le client
+  (timeout total 120 s par chaîne), le tout dans la limite du budget d'appels
+  et du budget global mural de 180 s (échec 422 si aucune manche valide). Un
+  timeout de tentative n'est jamais retenté aveuglément dans le même appel ;
+  les manches déjà produites par les lots valides sont conservées, et les
+  manches manquantes ne sont relancées que si la vague a progressé, que
+  l'erreur n'est pas fatale (4xx définitif) et qu'il reste budget et appels
+  (sinon renvoi des manches partielles, ou de l'erreur réelle si aucune manche
+  n'a été produite). Les URL audio fournies par le LLM ne sont
   **jamais** utilisées : seuls les identifiants résolus par les API musicales
   le sont. En mode image, seules les propositions `imageUrl`/`imageQuery`
   validées par le résolveur d'images sûr sont renseignées dans `image` ; une
@@ -492,23 +505,33 @@ compléter ».
   retenu que si la vidéo passe la **validation serveur** (lecture intégrée +
   piste audio détectée) : une vidéo illisible, sans son ou non vérifiable est
   écartée avec `youtube_unavailable`, jamais conservée sans preuve. Pour couvrir jusqu'à 100 manches sans dépasser la limite de sortie du
-  LLM, le serveur demande des lots bornés (au plus 30 candidats par appel ; 25
-  manches peuvent être demandées en un seul appel) avec un timeout de 60 s par
-  tentative de génération (l'édition conversationnelle conserve 45 s), une liste
-  `avoid` complète des morceaux déjà tentés (sans troncature à 25) et un nombre
-  d'appels plafonné et proportionné à la demande, indexé sur des lots
-  historiques de 15 manches (6 appels par défaut jusqu'à 15 manches, puis 7
-  jusqu'à 30, 8 jusqu'à 45, 9 jusqu'à 60, 10 jusqu'à 75, 11 jusqu'à 90, 12
-  jusqu'à 100, plafond explicite 15 ; formule `max(6, ceil(count/15) + 5)`, +1
-  en mode chanson plafonné à 15) ; chaque lot demande `min(30, manquantes + 4)`
-  candidats au premier appel puis `min(30, manquantes + 2)` aux suivants ;
-  retries bornés (5 retries par défaut, soit 6
-  tentatives HTTP au plus, timeout total 120 s) avec backoff exponentiel et
-  jitter sur 429/5xx/réseau/timeout et réponses
-  HTTP 200 vides ou inexploitables (jamais 401/403), chaque retry variant la
-  requête (rappel système de tentative, abandon de `response_format` après une
-  réponse vide/inexploitable) et repli optionnel sur `OPENAI_FALLBACK_MODELS`.
-  Aucune manche sans audio vérifié n'est renvoyée par défaut. Avec
+  LLM, le serveur demande des lots bornés (au plus 15 candidats par appel) et,
+  pour les demandes longues, lance des vagues de lots parallèles bornées à 3
+  appels simultanés au plus en répartissant les manches manquantes entre les
+  lots ; chaque lot demande `min(15, cible + 4)` candidats à la première vague
+  puis `min(15, cible + 2)` aux suivantes, avec un timeout de 60 s par tentative
+  de génération (l'édition conversationnelle conserve 45 s), une liste `avoid`
+  complète des morceaux déjà tentés (sans troncature à 25, instantané commun de
+  la vague puis complété après fusion déterministe des lots), un budget global
+  mural de 180 s couvrant toutes les vagues et un nombre d'appels plafonné et
+  proportionné à la demande, indexé sur des lots de 15 manches (6 appels par
+  défaut jusqu'à 15 manches, puis 7 jusqu'à 30, 8 jusqu'à 45, 9 jusqu'à 60, 10
+  jusqu'à 75, 11 jusqu'à 90, 12 jusqu'à 100, plafond explicite 15 ; formule
+  `max(6, ceil(count/15) + 5)`, +1 en mode chanson plafonné à 15). Les lots
+  d'une vague sont fusionnés et dédupliqués dans l'ordre déterministe des lots
+  avec le registre global (règle des 2 occurrences et doublons de manche
+  compris) ; chaque appel est plafonné par le budget global restant. Les
+  retries HTTP sont bornés (5 retries par défaut, soit 6 tentatives HTTP au
+  plus, timeout total 120 s par chaîne) avec backoff exponentiel et jitter sur
+  429/5xx/réseau et réponses HTTP 200 vides ou inexploitables (jamais
+  401/403), chaque retry variant la requête (rappel système de tentative,
+  abandon de `response_format` après une réponse vide/inexploitable) et repli
+  optionnel sur `OPENAI_FALLBACK_MODELS` ; un timeout de tentative remonte
+  immédiatement sans être retenté dans le même appel (fini les 2 × 60 s
+  aveugles). Un lot en échec n'efface pas les manches des autres lots : les
+  manches partielles sont renvoyées, et les manquantes ne sont relancées que si
+  la vague a progressé, que l'erreur n'est pas fatale (4xx définitif) et qu'il
+  reste budget et appels. Aucune manche sans audio vérifié n'est renvoyée par défaut. Avec
   `skipVerification: true` (mode audio uniquement), aucune résolution
   preview/YouTube n'est lancée : les manches au QCM valide sont conservées sans
   extrait (`audioMissing: true`, `youtube: ""`, `missingAudio`,
@@ -626,10 +649,11 @@ puis supprime le fil côté serveur sans toucher au brouillon. Détails UI/UX da
   - Fiabilité LLM : les réponses HTTP 200 vides ou déguisées (`choices: []`,
     `content: ""`/`null`, `finish_reason: "length"` sans contenu, absence de
     `choices`, `error` fournisseur dans un corps 200, `reasoning_content` seul
-    sans JSON exploitable) ainsi que les 429/5xx/timeouts/erreurs réseau et le
-    JSON de corps invalide sont retryés avec 5 retries par défaut (6 tentatives
-    HTTP au plus), un timeout total de 120 s et un backoff borné ; si
-    `reasoning_content` contient le JSON final exploitable, il est utilisé. En
+    sans JSON exploitable) ainsi que les 429/5xx/erreurs réseau et le JSON de
+    corps invalide sont retryés avec 5 retries par défaut (6 tentatives HTTP au
+    plus), un timeout total de 120 s et un backoff borné ; un timeout de
+    tentative n'est pas retenté aveuglément dans le même appel et remonte
+    immédiatement. Si `reasoning_content` contient le JSON final exploitable, il est utilisé. En
     cas d'épuisement (et des replis éventuels), la route renvoie `502`
     `ai_chat_failed` avec `code`/`failureType` `llm_empty_response` (ou
     `llm_provider_error`), le message contrôlé « Le service d'IA n'a pas
